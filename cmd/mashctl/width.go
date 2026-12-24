@@ -27,6 +27,21 @@ func pathFail(msgFormat, headline, path string) *cliframe.Error {
 	return e
 }
 
+// epNoteKept adds to a refusal that the staged key file at pending is still there. No remedy is given: the file may be
+// the only copy of another endpoint's seed.
+func epNoteKept(e *cliframe.Error, pending string) *cliframe.Error {
+	c := *e
+	c.Msg = e.Msg + "; the staged key file " + pending + " was kept"
+	if wide(c.Msg) {
+		head := e.Text
+		if head == "" {
+			head = e.Msg
+		}
+		return c.WithPathText(head+"\nthe staged key file was kept:\n  "+pending, pending)
+	}
+	return &c
+}
+
 // setupFailf is an error about the setup file at shown: "<file>: <msg>" on one line, or, when that passes 80 columns,
 // "setup file: <msg>" with the file on a line of its own below.
 func setupFailf(shown, format string, a ...any) *cliframe.Error {

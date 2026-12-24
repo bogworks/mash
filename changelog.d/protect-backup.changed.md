@@ -8,5 +8,9 @@ file or a link to one), a file that cannot be read, and a private-key file (one
 that holds an nkey seed or a PEM private key and is not a creds or join file)
 are still refused, and a file that appears while the command runs is not
 replaced. `reissue` without `--out` still refuses a creds file that is not the
-endpoint's current one
+endpoint's current one. A `PATH.pending` file may hold the only copy of
+another endpoint's seed: `create` and `reissue` remove it only when the same run
+made it or has finished with it, a `create` that is refused because the address
+is taken or deleted names the file that stayed, and `reissue --public-key`
+refuses when the file there is not a rotation marker
 ([ADR 0213](https://github.com/bogworks/mash/blob/main/docs/decisions/0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md)).

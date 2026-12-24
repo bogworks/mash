@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // seedOf is the seed line of a new key of the kind create makes.
@@ -454,5 +457,123 @@ func TestEndpointReissueFileThatAppears(t *testing.T) {
 	}
 	if string(mustRead(t, p)) != text || len(bakFiles(t, p)) != 0 {
 		t.Error("the file was moved or changed")
+	}
+}
+
+// Endpoint A, stopped after enrolment, has its live seed only in <out>.pending. Nothing a run for another address B does
+// with the same --out removes or changes it, with the path free or with an old join file there.
+func TestEndpointStagedSeedOfAnotherEndpointStays(t *testing.T) {
+	b := ad("other-b")
+	dir := t.TempDir()
+	_, pubFile, _ := epKey(t, dir, "k")
+	n := 0
+	for name, c := range map[string]struct {
+		args  []string
+		says  string // part of the refusal
+		names bool   // the refusal names the kept file
+	}{
+		"create taken":     {[]string{"endpoint", "create", b.String()}, b.String() + " already exists", true},
+		"create dry run":   {[]string{"endpoint", "create", b.String(), "--dry-run"}, b.String() + " already exists", true},
+		"reissue":          {[]string{"endpoint", "reissue", b.String()}, "already issued to another address", false},
+		"reissue public":   {[]string{"endpoint", "reissue", b.String(), "--public-key", pubFile}, "not a rotation marker", true},
+		"public, dry run":  {[]string{"endpoint", "reissue", b.String(), "--public-key", pubFile, "--dry-run"}, "not a rotation marker", true},
+		"reissue, dry run": {[]string{"endpoint", "reissue", b.String(), "--dry-run"}, "already issued to another address", false},
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, old file %v", name, old), func(t *testing.T) {
+				h := newFleetEnv(t) // one each: the test server has room for a few endpoints only
+				fakeRevoke(t, nil)
+				h.seed(b)
+				n++
+				p := filepath.Join(dir, fmt.Sprintf("s%d.join", n))
+				a := ad(fmt.Sprintf("seed-a%d", n))
+				if code := killAt(h, &epAfterEnroll, "endpoint", "create", a.String(), "--out", p); code != -1 {
+					t.Fatalf("not stopped: %d", code)
+				}
+				if old {
+					mustWrite(t, p, []byte("an old join file\n"))
+				}
+				staged := mustRead(t, p+".pending")
+				so, se, code := h.run(append(c.args, "--out", p)...)
+				if code != 1 || so != "" || !strings.Contains(flat(se), c.says) {
+					t.Errorf("%d %q %q", code, so, se)
+				}
+				if c.names && (!strings.Contains(se, p+".pending") || strings.Contains(se, "rm ")) {
+					t.Errorf("the kept file is not named: %q", se)
+				}
+				if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, staged) {
+					t.Errorf("A's staged seed was removed or changed: %v", err)
+				}
+				if old && string(mustRead(t, p)) != "an old join file\n" {
+					t.Error("the old join file changed")
+				}
+			})
+		}
+	}
+}
+
+// A create over a creds file in the config folder, with no staged key, writes under the creds lock: while another run
+// holds it, nothing is changed.
+func TestEndpointCreateOverAFileTakesTheLock(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("lk-nobody")
+	out := h.creds(a)
+	mustWrite(t, out, []byte("an old file\n"))
+	holdLock(t, out+".lock")
+	prev := epLockWait
+	epLockWait = 20 * time.Millisecond
+	t.Cleanup(func() { epLockWait = prev })
+	records, issued := len(h.records()), len(h.issued())
+	so, se, code := h.run("endpoint", "create", a.String())
+	if code != 1 || so != "" || !strings.Contains(flat(se), "holds the lock") {
+		t.Errorf("%d %q %q", code, so, se)
+	}
+	if string(mustRead(t, out)) != "an old file\n" || len(bakFiles(t, out)) != 0 || !gone(t, out+".pending") || len(h.records()) != records || len(h.issued()) != issued {
+		t.Error("something changed under another run's lock")
+	}
+}
+
+// A reissue that finds the staged key of an earlier run and is then refused, or overtaken by another run, did not make
+// that key and did not finish with it: it stays.
+func TestEndpointReissueKeepsAnEarlierStagedKey(t *testing.T) {
+	for name, c := range map[string]struct {
+		stop func(h *fleetEnv, a sap.Address)
+		says string
+	}{
+		"future issued": {func(h *fleetEnv, a sap.Address) {
+			rec, _ := h.record(a)
+			epBeforeRevokeCheck = func() { h.recordIssuedAt(rec.User, time.Now().Add(time.Hour)) }
+		}, "issued"},
+		"superseded": {func(h *fleetEnv, a sap.Address) {
+			epBeforeVerify = func() {
+				rec, _ := h.record(a)
+				_, other := h.e.Mint(h.t, ad("other"))
+				if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, other); err != nil {
+					h.t.Error(err)
+				}
+			}
+		}, "another reissue changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("earlier")
+			h.seed(a)
+			p := filepath.Join(t.TempDir(), "e.join")
+			if code := killAt(h, &epAfterStage, "endpoint", "reissue", a.String(), "--out", p); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			staged := mustRead(t, p+".pending")
+			t.Cleanup(func() { epBeforeRevokeCheck, epBeforeVerify = nil, nil })
+			c.stop(h, a)
+			so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p)
+			if code != 1 || so != "" || !strings.Contains(flat(se), c.says) {
+				t.Errorf("%d %q %q", code, so, se)
+			}
+			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, staged) {
+				t.Errorf("the staged key was removed or changed: %v", err)
+			}
+		})
 	}
 }

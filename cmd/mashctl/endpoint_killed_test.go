@@ -95,6 +95,11 @@ func killAt(h *fleetEnv, hook *func(), args ...string) (code int) {
 	return code
 }
 
+// keptErr is the text of a refusal that names the staged key file it kept (a temporary path: it has its own line).
+func keptErr(msg, pending string) string {
+	return "error: " + msg + "\nthe staged key file was kept:\n  " + pending + "\n"
+}
+
 // issuedFor is how many issue records name a.
 func issuedFor(h *fleetEnv, a sap.Address) int {
 	n := 0
@@ -239,7 +244,7 @@ func TestEndpointCreateCredsExist(t *testing.T) {
 	}
 	oldCreds, _ := os.ReadFile(h.creds(a))
 	so, se, code = h.run(args...)
-	if code != 1 || so != "" || se != "error: "+a.String()+" already exists\n" {
+	if code != 1 || so != "" || se != keptErr(a.String()+" already exists", pending) {
 		t.Fatalf("other key: %d %q %q", code, so, se)
 	}
 	if b, _ := os.ReadFile(h.creds(a)); string(b) != string(oldCreds) || len(bakFiles(t, h.creds(a))) != 0 {

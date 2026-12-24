@@ -182,7 +182,7 @@ error: --public-key needs --out, the join file to write
 hint: mashctl endpoint create --help
 ```
 
-**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, or every credential of the account was cancelled, the credential in an output file the first run wrote no longer works, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
+**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, or every credential of the account was cancelled, the credential in an output file the first run wrote no longer works, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A run removes a `.pending` file only when it made the file itself or has finished with it (the output holds that key and the directory names it): a refused run leaves a file an earlier run staged, which may be the only copy of another endpoint's seed when the two used one `--out` path. A `create` refused because the address is taken or deleted names the file that stayed. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
 
 ## mashctl endpoint reissue
 
@@ -329,7 +329,8 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `this machine's clock is behind the revocation of the key ...` | 1 | The server would refuse a credential signed now, so none is written. Correct this machine's clock, then run the same command again. |
 | `the staged key ... was revoked` | 1 | The key staged in the `.pending` file was revoked: remove the file and run again. |
 | `another reissue of ADDRESS holds the lock` | 1 | The detail names its pid and host when readable. Run again later. A `.lock` directory made by an earlier mash is reported the same way; if no reissue is running, remove it once by hand. |
-| `another run that writes the credentials of ADDRESS holds the lock` | 1 | create, finishing a killed run after a renewal: a reissue, a renewal or a delivery is writing the creds file. Run again later. A `.lock` directory is handled as above. |
+| `... is not a rotation marker; it was kept and nothing was changed` | 1 | `reissue --public-key`: `PATH.pending` holds something else, such as another endpoint's staged seed. Use another `--out` path, or first finish the run that left the file. |
+| `another run that writes the credentials of ADDRESS holds the lock` | 1 | create, when a creds file is already in the config folder: a reissue, a renewal or a delivery is writing it. Run again later. A `.lock` directory is handled as above. |
 | `another run changed ... or its .pending file` | 1 | create, in the same case: the files changed before it had the lock. Nothing was changed. Run the command again. |
 | `the creds file ... is not this endpoint's current creds`, `... exists but ...` | 1 | reissue: the creds file here is not this endpoint's. Move it aside, as the hint says. |
 | `another reissue changed ADDRESS's key while this one ran` | 1 | The file this run wrote was removed. Run the command again. |

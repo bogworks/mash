@@ -315,6 +315,58 @@ func epKeyUnchanged(ctx context.Context, adm *admin.Admin, addr sap.Address, pub
 // reading of it. A test replaces it.
 var epRevokeNow = time.Now
 
+// The rule for <out>.pending, the staged seed or rotation marker: a run removes it only if it made it in this run, or
+// if it has finished (the output holds that key and the directory names it). epDropStaged and epDropMarker remove it
+// only while it still holds what the caller means, because another run may have written the file since. The one other
+// replacement is of a rotation marker by the next --public-key rotation that uses the same output path.
+
+// epDropStaged removes the pending file when it holds the seed of pub.
+func epDropStaged(pending, pub string) {
+	if pub != "" && epStagedPub(pending) == pub {
+		os.Remove(pending)
+	}
+}
+
+// epDropMarker removes the pending file of outPath when it is the rotation marker of pub and addr.
+func epDropMarker(outPath, pub string, addr sap.Address) {
+	if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
+		os.Remove(outPath + ".pending")
+	}
+}
+
+// epForeignPending refuses a --public-key rotation when something other than a rotation marker is at <outPath>.pending:
+// a staged seed, say, which may be the only copy of another endpoint's live key. Nil when nothing is there or a marker.
+func epForeignPending(outPath string) *epFail {
+	pending := outPath + ".pending"
+	fi, err := os.Lstat(pending)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil && fi.Mode().IsRegular() {
+		if b, rerr := os.ReadFile(pending); rerr == nil {
+			defer clear(b)
+			if l := strings.Split(string(b), "\n"); len(l) > 1 && nkeys.IsValidPublicUserKey(l[0]) {
+				if a, aerr := sap.ParseAddress(l[1]); aerr == nil && (bytes.Equal(b, epMarker(l[0], a, false)) || bytes.Equal(b, epMarker(l[0], a, true))) {
+					return nil
+				}
+			}
+		}
+	}
+	return &epFail{bare: pathFail("%s is not a rotation marker; it was kept and nothing was changed",
+		"not a rotation marker: the file was kept and nothing was changed", pending)}
+}
+
+// epSeedPub is the public key of seed, or "" when it is no seed.
+func epSeedPub(seed []byte) string {
+	kp, err := nkeys.FromSeed(seed)
+	if err != nil {
+		return ""
+	}
+	defer kp.Wipe()
+	pub, _ := kp.PublicKey()
+	return pub
+}
+
 // epStagedPub is the public key of the seed in the pending file, or "" when there is none or it holds no seed.
 func epStagedPub(pending string) string {
 	b, err := ctlkeys.ReadOwnedFile(pending, "staged seed")
@@ -489,6 +541,7 @@ type epLooked struct {
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
 	lost     []string  // the earlier keys that a server still accepts
+	staged   string    // the key in the pending file, "" with none: written and replace speak of it
 }
 
 // look is every check of a reissue that comes before its first change, for the real run, which holds the lock of the
@@ -539,6 +592,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			}
 			k.cutoff = after
 		}
+		k.staged = stagedPub
 		staged := stagedPub != "" && stagedPub == old
 		if r.join {
 			// Nothing is installed here: the join file is the output, and only the staged key of a killed run may
@@ -572,6 +626,11 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	} else {
 		if appeared {
 			return k, appearedFail(outPath)
+		}
+		if !resume {
+			if f := epForeignPending(outPath); f != nil {
+				return k, f
+			}
 		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
@@ -725,7 +784,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
 		// in between is finished by the same command, which finds the marker.
-		os.Remove(marker)
+		if f := epForeignPending(outPath); f != nil { // again: a run that takes no lock may have written it since
+			return "", 0, nil, f
+		}
+		os.Remove(marker) // nothing, or a rotation marker
 		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
@@ -737,6 +799,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, nil, epStageFail(pending, err)
 		}
 		defer clear(seed)
+		if pub != k.staged { // the staged key is not the one look read: what the output holds is not it
+			written, replace = false, false
+		}
 		if epAfterStage != nil {
 			epAfterStage()
 		}
@@ -749,10 +814,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	undoStaged := func() {
 		if makeKey {
 			if made && !keyRecorded {
-				os.Remove(pending)
+				epDropStaged(pending, pub)
 			}
 		} else if !resume {
-			os.Remove(marker)
+			epDropMarker(outPath, pub, addr)
 		}
 	}
 	if gen == 0 {
@@ -833,7 +898,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err := cancelLost()
 		var fi *epFutureIssuedError
 		if (errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning)) && !makeKey && !resume {
-			os.Remove(marker)
+			epDropMarker(outPath, pub, addr)
 		}
 		switch {
 		case errors.As(err, &fi):
@@ -917,11 +982,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if err != nil {
 		var fi *epFutureIssuedError
 		if errors.As(err, &fi) {
-			if makeKey {
-				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
-			} else if !resume {
-				os.Remove(marker)
-			}
+			undoStaged() // a refusal changed nothing
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
 		}
 		if errors.Is(err, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
@@ -945,17 +1006,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
 				// The marker of a rotation that did not start is removed.
 				if !makeKey && !resume && rotating {
-					os.Remove(marker)
+					epDropMarker(outPath, pub, addr)
 				}
 				return "", 0, nil, r.clockBehind(ref.Code, ref.Detail)
 			}
-			if makeKey {
-				if !keyRecorded {
-					os.Remove(pending) // a refusal changed nothing: the staged key is not needed
-				}
-			} else if !resume {
-				os.Remove(marker)
-			}
+			undoStaged() // a refusal changed nothing
 			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		}
 		if apply.Unapplied(err) {
@@ -986,7 +1041,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
 		if werr == nil {
-			os.Remove(marker)
+			epDropMarker(outPath, pub, addr) // made by this run, or a resume that has now finished
 		}
 	}
 	if errors.Is(werr, fs.ErrExist) {
@@ -1026,16 +1081,18 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	if cur != res.PublicKey {
 		os.Remove(outPath)
-		os.Remove(marker)
-		if makeKey {
-			os.Remove(pending)
+		// Not finished: only what this run made goes.
+		if !makeKey && !resume {
+			epDropMarker(outPath, pub, addr)
+		} else if made {
+			epDropStaged(pending, pub)
 		}
 		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed", addr), again: true}
 	}
 	if makeKey {
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
 		// before this point finds the staged key and finishes without revoking the key it installed.
-		os.Remove(pending)
+		epDropStaged(pending, res.PublicKey)
 	}
 	if gen > 0 && len(lost) > 0 {
 		// The account write of a policy revokes only the key it replaces. The earlier ones are cancelled once the new
@@ -1177,7 +1234,7 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 		return fmt.Errorf("the creds file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
 	}
 	if removePending {
-		os.Remove(pending)
+		epDropStaged(pending, epSeedPub(seed))
 	}
 	return nil
 }
