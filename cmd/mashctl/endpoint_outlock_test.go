@@ -180,8 +180,8 @@ func TestEndpointSharedOutputSecondRunWaits(t *testing.T) {
 	}
 }
 
-// The run that made the .pending file removes it when it is refused before anything was recorded or sent. It keeps it
-// after an unclear failure, and a run keeps the file an earlier run left, refused or not.
+// A run that is refused, so that its new key can never be used, removes the .pending file it made. It keeps it after an
+// unclear failure, and a run keeps the file an earlier run left, refused or not.
 func TestEndpointRefusedRunRemovesOnlyWhatItMade(t *testing.T) {
 	refusal := &enroll.Refusal{Code: enroll.CodeKeyRetired, Msg: "retired"}
 	behind := &enroll.Refusal{Code: enroll.CodeClockBehind, Msg: "behind"}

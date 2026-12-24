@@ -104,9 +104,10 @@ func epRealDir(dir string) string {
 }
 
 // epLockOutputs takes the locks of a run that writes outPath for addr: the lock of the creds file of the address, then
-// the lock of the output. Every run that writes an output takes both, so two runs on one file meet on one lock. One
-// file is locked once: two locks of one file block each other. Nothing is written into a lock file. The order is these
-// two, then the name and key locks.
+// the lock of the output. create and reissue take both, so two of their runs on one file meet on one lock. renew takes
+// only the creds lock of its own endpoint, so a run whose --out is another endpoint's own creds file does not meet that
+// endpoint's renew. One file is locked once: two locks of one file block each other. Nothing is written into a lock
+// file. The order is these two, then the name and key locks.
 func epLockOutputs(cfg config.Config, addr sap.Address, outPath string) (unlock func(), err error) {
 	var held []func()
 	unlock = func() {
@@ -154,8 +155,9 @@ func epStagedRevoked(pending string) error {
 
 // epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock, in
-// two cases: refused is true when this run made the file and was refused (ADR 0297); else the run made or resumes the
-// file, and it goes once the output, read back, holds the key. Every other run keeps it.
+// two cases: refused is true when a run that is refused, so that its new key can never be used, removes the .pending
+// file it made (ADR 0297); else the run made or resumes the file, and it goes once the output, read back, holds the key.
+// Every other run keeps it.
 func epRemovePending(outPath string, addr sap.Address, join bool, pub string, refused bool) {
 	pending := outPath + ".pending"
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
@@ -883,7 +885,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays.
 	keyRecorded := false
-	// undoMade removes the .pending file this run made, when a refusal leaves nothing to finish.
+	// undoMade: a run that is refused, so that its new key can never be used, removes the .pending file it made.
 	undoMade := func() {
 		if made && !(makeKey && keyRecorded) {
 			epRemovePending(outPath, addr, r.join, pub, true)
