@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -500,6 +501,16 @@ func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
 	want := a.String() + ": not deleted\n  only an earlier key was cancelled\n  " + recordKept + "\n"
 	if code != 1 || !strings.Contains(se, want) || strings.Contains(se, "nothing was changed") {
 		t.Errorf("exit %d, want %q in:\n%s", code, want, se)
+	}
+	// In JSON the two lines are two parts of the one error string, which holds no newline.
+	so, _, code := s.run("endpoint", "delete", a.String(), "--yes", "--json")
+	var got struct{ Error string }
+	if err := json.Unmarshal([]byte(so), &got); err != nil {
+		t.Fatalf("%v in %q", err, so)
+	}
+	want = a.String() + ": not deleted; only an earlier key was cancelled; " + recordKept + "; "
+	if code != 1 || !strings.Contains(got.Error, want) || strings.Contains(got.Error, "\n") {
+		t.Errorf("exit %d, want %q in: %q", code, want, got.Error)
 	}
 }
 
