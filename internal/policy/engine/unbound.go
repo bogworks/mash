@@ -6,12 +6,13 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/store"
 )
 
 // EndpointSource is what Unbound reads: the directory records, the issue record and the account's revocations, one read
-// each. *admin.Admin is the first two; Revocations is what the account record holds, user public key to the Unix time
-// it is revoked at.
+// each. *admin.Admin is the first two; Revocations is what the account record holds, the ID it names a user key by
+// (apply.RevocationKey) to the Unix time the key is revoked at.
 type EndpointSource interface {
 	List(ctx context.Context) ([]store.Record, []admin.BadRecord, error)
 	Issued(ctx context.Context) ([]store.Issued, bool, error)
@@ -72,7 +73,7 @@ func unboundEndpoint(byKey map[string]store.Issued, revs map[string]int64, k str
 	if !ok {
 		return true
 	}
-	rev, revoked := revs[k]
+	rev, revoked := revs[apply.RevocationKey(k)]
 	if i.RevokedAt != "" {
 		return false
 	}

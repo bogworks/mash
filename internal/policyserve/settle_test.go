@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 )
@@ -125,12 +126,22 @@ func TestSettledSenders(t *testing.T) {
 }
 
 func TestSettledSendersRevocation(t *testing.T) {
+	for name, alg := range map[string]nkeys.Alg{"ed25519": nkeys.AlgEd25519, "post-quantum": nkeys.AlgMLDSA44} {
+		t.Run(name, func(t *testing.T) { settledByRevocation(t, alg) })
+	}
+}
+
+func settledByRevocation(t *testing.T, alg nkeys.Alg) {
 	const a, gone = "o.g.a", "o.g.gone"
 	fx := newFx(t, a)
 	tm := map[string]jwt.Permissions{a: perms("x")}
 	issued := time.Unix(1000, 0)
-	k, _ := nkeys.CreateUser()
+	k, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, alg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	kp, _ := k.PublicKey()
+	id := apply.RevocationKey(kp) // what a revocation list names the key by
 	rec := []policyapply.IssueEntry{{Address: gone, PublicKey: kp, Purpose: policyapply.PurposeIssue, IssuedAt: issued}}
 	in := func(s1, s2 string, rec []policyapply.IssueEntry) SettleInput {
 		return SettleInput{Servers: 2, Account: fx.pub, JWTs: map[string]string{"s1": s1, "s2": s2},
@@ -139,7 +150,7 @@ func TestSettledSendersRevocation(t *testing.T) {
 	}
 	// The removed sender's signer is still held (a lagging server), so only revocation can settle it.
 	held := map[string]jwt.Permissions{a: perms("x"), gone: perms("x")}
-	rev := fx.token(t, held, map[string]int64{kp: issued.Unix()})
+	rev := fx.token(t, held, map[string]int64{id: issued.Unix()})
 	plain := fx.token(t, held, nil)
 	if got := SettledSenders(in(rev, rev, rec)); !got[gone] {
 		t.Fatalf("revoked on every server: %v", got)
@@ -147,7 +158,7 @@ func TestSettledSendersRevocation(t *testing.T) {
 	if got := SettledSenders(in(rev, plain, rec)); got[gone] {
 		t.Fatalf("one server without the revocation: %v", got)
 	}
-	early := fx.token(t, held, map[string]int64{kp: issued.Unix() - 1})
+	early := fx.token(t, held, map[string]int64{id: issued.Unix() - 1})
 	if got := SettledSenders(in(rev, early, rec)); got[gone] {
 		t.Fatalf("revocation earlier than the issue time: %v", got)
 	}

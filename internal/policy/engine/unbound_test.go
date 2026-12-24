@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nkeys"
+
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -171,5 +174,18 @@ func TestUnboundReturnsUnreadableRecords(t *testing.T) {
 		if !errors.Is(err, revErr) || !reflect.DeepEqual(got, bad) {
 			t.Errorf("got %v, %v; want %v, %v", got, err, bad, revErr)
 		}
+	}
+}
+
+// The account's revocations name a post-quantum key by its ID: one that is revoked is dead, not unbound.
+func TestUnboundFindsAPostQuantumKeysRevocation(t *testing.T) {
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	must(t, err)
+	pub, err := kp.PublicKey()
+	must(t, err)
+	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", pub)}, issued: []store.Issued{{PublicKey: pub, IssuedAt: issuedAt}},
+		revs: map[string]int64{apply.RevocationKey(pub): issuedUnix}}
+	if got, _, err := Unbound(context.Background(), f, "o"); err != nil || len(got) != 0 {
+		t.Fatalf("%v, %v", got, err)
 	}
 }
