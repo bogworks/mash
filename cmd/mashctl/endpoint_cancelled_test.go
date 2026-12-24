@@ -1431,9 +1431,13 @@ func TestEndpointDeleteAgainSecondListFails(t *testing.T) {
 }
 
 // An endpoint that fills the issue record does not stop a delete: the keys that the list would have named are not looked
-// at, and delete says so. The key in the marker is still looked at by itself.
+// at, so delete does not end as a success, and run again with more time it finds them. The key in the marker is still
+// looked at by itself.
 func TestEndpointDeleteWhenTheListTakesTooLong(t *testing.T) {
-	const line = "warning: not every earlier key of acme.demo.alice could be checked: the issue record could not be read in time"
+	const (
+		line  = "not every earlier key of acme.demo.alice could be checked in time; an old credential may still work"
+		again = " hint: MASH_ADMIN_TIMEOUT=5m0s mashctl endpoint delete acme.demo.alice"
+	)
 	slow := func(t *testing.T) {
 		t.Cleanup(func() { issueShare = adminShare })
 		issueShare = func(context.Context) time.Duration { return 0 }
@@ -1444,8 +1448,46 @@ func TestEndpointDeleteWhenTheListTakesTooLong(t *testing.T) {
 		key := w.key(againAlice)
 		slow(t)
 		r := w.run("endpoint", "delete", againAlice, "--yes")
-		if r.code != 0 || !strings.Contains(flat(r.errs), line) || !w.markedRevoked(key) {
+		if r.code != 1 || r.out != "" || flat(r.errs) != "error: acme.demo.alice is deleted, but "+line+again || !w.markedRevoked(key) {
 			t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+		}
+		r = w.run("endpoint", "delete", againAlice, "--yes") // it still cannot say that nothing is left
+		if r.code != 1 || flat(r.errs) != "error: acme.demo.alice is deleted, but "+line+again && flat(r.errs) != "error: no endpoint acme.demo.alice, but "+line+again {
+			t.Fatalf("again: %d %q %q", r.code, r.out, r.errs)
+		}
+	})
+	t.Run("an earlier key", func(t *testing.T) {
+		for _, json := range []bool{false, true} {
+			w := newAgainWorld(t)
+			w.do("endpoint", "create", againAlice)
+			key, creds := w.key(againAlice), w.keepCreds(againAlice)
+			w.do("endpoint", "reissue", againAlice)
+			w.setRevocation(key, 0) // another administrator's change undid it
+			slow(t)
+			args := []string{"endpoint", "delete", againAlice, "--yes"}
+			if json {
+				args = append(args, "--json")
+			}
+			if r := w.run(args...); r.code != 1 || !strings.Contains(flat(r.out+r.errs), line) || strings.Contains(r.out, `"deleted":true`) || strings.Contains(r.out, `"deleted": true`) {
+				t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+			}
+			if !w.accepts(creds) {
+				t.Fatal("the test needs an earlier key that still works")
+			}
+			issueShare = adminShare
+			if r := w.run(args...); r.code != 0 || w.accepts(creds) {
+				t.Fatalf("with more time: %d %q %q, accepted %v", r.code, r.out, r.errs, w.accepts(creds))
+			}
+		}
+	})
+	t.Run("reissue and dry run", func(t *testing.T) {
+		w := newAgainWorld(t)
+		w.do("endpoint", "create", againAlice)
+		slow(t)
+		for _, args := range [][]string{{"endpoint", "reissue", againAlice}, {"endpoint", "delete", againAlice, "--dry-run"}} {
+			if r := w.run(args...); r.code != 0 || strings.Count(flat(r.errs), "warning: "+line) != 1 {
+				t.Fatalf("%v: %d %q %q", args, r.code, r.out, r.errs)
+			}
 		}
 	})
 	t.Run("deleted", func(t *testing.T) {
@@ -1453,7 +1495,7 @@ func TestEndpointDeleteWhenTheListTakesTooLong(t *testing.T) {
 		fakeRevocations(t, lostOnly(key))
 		slow(t)
 		r := w.run("endpoint", "delete", againAlice)
-		if r.code != 0 || !strings.Contains(flat(r.errs), line) || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{key}) {
+		if r.code != 1 || !strings.Contains(flat(r.errs), line) || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{key}) {
 			t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
 		}
 	})

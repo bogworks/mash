@@ -92,9 +92,17 @@ func cancelBound(ctx context.Context, adm *admin.Admin, r store.Issued) time.Tim
 
 // warnDamaged says that damaged entries of the issue record may hide an earlier key of addr.
 func warnDamaged(stderr io.Writer, addr sap.Address, damaged []error) {
-	if len(damaged) > 0 {
+	switch {
+	case slices.Contains(damaged, errNotListed):
+		fmt.Fprintf(stderr, "warning: %s\n", notAllChecked(addr))
+	case len(damaged) > 0:
 		fmt.Fprintf(stderr, "warning: not every earlier key of %s could be checked: %s\n", addr, config.Clean(plainMsg(damaged[0].Error())))
 	}
+}
+
+// notAllChecked says what errNotListed means for addr.
+func notAllChecked(addr sap.Address) string {
+	return fmt.Sprintf("not every earlier key of %s could be checked in time; an old credential may still work", addr)
 }
 
 // latestTime is the latest of the RFC 3339 times that can be read, or the zero time.

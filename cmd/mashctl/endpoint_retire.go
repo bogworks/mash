@@ -85,6 +85,8 @@ type retireResult struct {
 	hadRecord      bool // the endpoint had a directory record: the lost keys are earlier keys of it
 	cancelOnly     bool // cancelling those keys was all there was to do
 
+	again string // set when not every earlier key could be checked in time: the command that does it
+
 	policy *policyDeleted // set when the account write ran under a policy
 }
 
@@ -248,7 +250,14 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	for _, k := range current { // the guarded removal cancels these
 		delete(keys, k)
 	}
-	warnDamaged(stderr, addr, damaged)
+	res := retireResult{}
+	if slices.Contains(damaged, errNotListed) {
+		res.again = fmt.Sprintf("MASH_ADMIN_TIMEOUT=%s %s", 10*limit.timeout(), opts.again)
+		notFound = cliframe.Failf("no endpoint %s, but %s", name, notAllChecked(addr)).WithWrap().WithHint(res.again)
+	}
+	if res.again == "" || opts.dryRun { // else the command does not end as a success and says it then
+		warnDamaged(stderr, addr, damaged)
+	}
 	if lost, kerr = stillAccepted(ctx, cfg, env, servers, keys, nil); kerr != nil {
 		if errors.Is(kerr, ctlkeys.ErrSigningKeyLost) {
 			return retireResult{}, failErr(kerr)
@@ -258,7 +267,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if user == "" && !cleanup && !credsToMove(credsPath) && len(lost) == 0 {
 		return retireResult{}, notFound
 	}
-	res := retireResult{cancelledAgain: len(lost), hadRecord: user != ""}
+	res.cancelledAgain, res.hadRecord = len(lost), user != ""
 	res.cancelOnly = user == "" && len(lost) > 0 && !cleanup && !credsToMove(credsPath)
 	if res.messages, res.hadInbox, err = adm.InboxCount(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
