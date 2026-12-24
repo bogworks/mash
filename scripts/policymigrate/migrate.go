@@ -536,7 +536,13 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 				"one more entry mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
 				"nothing was changed", e.Sender)
 		}
-		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))
+		// As endpoint renew: such a revocation cancels every credential recorded for the key, and a new one would undo it.
+		revoked := revokedAt(claims, e.Key)
+		if revoked > 0 && revoked >= t.Max.Unix() {
+			return refuse("", "the key of %s has a revocation dated %s, at or after its newest recorded credential, so the key was revoked; "+
+				"give the endpoint a new key with mashctl endpoint reissue; nothing was changed", e.Sender, time.Unix(revoked, 0).UTC().Format(time.RFC3339))
+		}
+		floor := max(t.Max.Unix(), revoked)
 		if floor-m.Clock.Now().Unix() > int64(maxWait/time.Second) {
 			return refuse("", "%s has an issue or revocation time more than %s ahead of this clock; check the clock; nothing was changed", e.Sender, maxWait)
 		}
