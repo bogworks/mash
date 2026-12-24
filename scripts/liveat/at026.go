@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,9 +47,10 @@ const (
 	heldText   = "a credential delivery could not be handled and will be retried"
 	lockedText = "locked by another writer"
 
-	// renewAllowance is what a run of renew may take besides its --wait: 30 s for the reads, the signing and the send,
-	// and the 90 s that each of the revocation and the read-back has (cmd/mashctl).
-	renewAllowance = 30*time.Second + 2*90*time.Second
+	// renewAllowance is what a run of renew may take besides its --wait: the 30 s that each of the two steps before the
+	// wait has (the first read; the read, signing and send under the lock), and the 90 s that each of the revocation and
+	// the read-back has (cmd/mashctl).
+	renewAllowance = 2*30*time.Second + 2*90*time.Second
 
 	// heldWindow is how long the old credential must stay accepted while the delivery waits for bob's held-off swap. A
 	// revocation is not at once: on this server a whole run of one takes about 25 s, so one look right after the delivery
@@ -216,7 +218,7 @@ func heldOff(log string) bool {
 }
 
 // finishedFirst says whether out, the --json answer of a run of renew, finishes the renewal whose credential was issued
-// at iat: nothing was signed again, and it is proved and the old credential cancelled.
+// at iat: nothing was signed again, it is proved, and the old credential is cancelled as of one second before iat.
 func finishedFirst(out string, iat int64) bool {
 	var j struct {
 		Iat       *int64  `json:"iat"`
@@ -224,7 +226,11 @@ func finishedFirst(out string, iat int64) bool {
 		Proved    bool    `json:"proved"`
 		RevokedAt *string `json:"revoked_at"`
 	}
-	return json.Unmarshal([]byte(out), &j) == nil && j.Signed != nil && !*j.Signed && j.Iat != nil && *j.Iat == iat && j.Proved && j.RevokedAt != nil
+	if json.Unmarshal([]byte(out), &j) != nil || j.Signed == nil || *j.Signed || j.Iat == nil || *j.Iat != iat || !j.Proved || j.RevokedAt == nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, *j.RevokedAt)
+	return err == nil && at.Unix() == iat-1
 }
 
 // isAuthViolation says whether err is the server refusing the credentials, not a failure to reach it.
@@ -234,6 +240,29 @@ func isAuthViolation(err error) bool {
 
 // refusalReports is how many report lines of a refused delivery a session or command output holds.
 func refusalReports(text string) int { return strings.Count(text, refusedMark) }
+
+// channelText is what a serve session was told: the content of each channel notification on its standard output. A log
+// line on standard error is not a notice to the session.
+func channelText(stdout string) string {
+	var out []string
+	for _, l := range strings.Split(stdout, "\n") {
+		var m struct {
+			Method string `json:"method"`
+			Params struct {
+				Content string `json:"content"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(l), &m) == nil && m.Method == "notifications/claude/channel" {
+			out = append(out, m.Params.Content)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// told waits up to d for a channel notification of the session p that holds text.
+func told(p *Proc, d time.Duration, text string) bool {
+	return p.WaitFor(d, func(o, _ string) bool { return strings.Contains(channelText(o), text) })
+}
 
 // ---- the live part ----------------------------------------------------------------------------------------------
 
@@ -369,13 +398,10 @@ func (s *at26) reportsAll(where, text string, fc []forgedCredential) {
 	s.a.C.Check("forged ("+where+"): every refusal says nothing was replaced", refusalReports(text) >= len(fc), strconv.Itoa(refusalReports(text))+" report lines")
 }
 
-// sessionRefusals waits for a serve session to report every forged delivery, in its output or its channel.
+// sessionRefusals waits for a serve session to be told of every forged delivery, and returns what it was told.
 func (s *at26) sessionRefusals(p *Proc, n int) string {
-	p.WaitFor(40*time.Second, func(o, e string) bool { return refusalReports(o) >= n || refusalReports(e) >= n })
-	if refusalReports(p.Stdout()) >= refusalReports(p.Stderr()) {
-		return p.Stdout()
-	}
-	return p.Stderr()
+	p.WaitFor(40*time.Second, func(o, _ string) bool { return refusalReports(channelText(o)) >= n })
+	return channelText(p.Stdout())
 }
 
 // renew runs mashctl endpoint renew for who from the mashctl host, with a command limit above its --wait.
@@ -519,7 +545,7 @@ func (s *at26) online(eps map[string]ep, bob, other credTarget) {
 	s.renewDone("online", rr)
 	after, err := readCredsState(eps["bob"].creds)
 	a.C.Check("online: bob's creds file holds a JWT for the same key (and the same seed) with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
-	a.C.Check("online: bob's serve reported taking the credential", p.WaitFor(10*time.Second, func(o, e string) bool { return strings.Contains(o, tookText) || strings.Contains(e, tookText) }), "")
+	a.C.Check("online: bob's serve reported taking the credential", told(p, 10*time.Second, tookText), "")
 	a.C.Check("online: the serve process is still running after the swap", !p.Exited(), "")
 	a.C.Check("order: after the proof, a connection with the new credential is accepted", s.connect(eps["bob"].creds) == nil, "")
 	refused, d := s.refusedWithin(old, 30*time.Second)
@@ -624,7 +650,7 @@ func (s *at26) offline(eps map[string]ep, carol, other credTarget) {
 		return
 	}
 	defer p.Stop()
-	a.C.Check("offline: at its next connect carol's serve takes the credential", p.WaitFor(40*time.Second, func(o, e string) bool { return strings.Contains(o, tookText) || strings.Contains(e, tookText) }), "")
+	a.C.Check("offline: at its next connect carol's serve takes the credential", told(p, 40*time.Second, tookText), "")
 	after, err := readCredsState(path)
 	a.C.Check("offline: carol's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
 	a.C.Check("order: the endpoint uses the new credential and nothing is proved yet: the old credential is still accepted", s.connect(old) == nil, "")
@@ -657,6 +683,8 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 	}
 	rr := s.renew("renew-dave-short", "alice.dev.dave", 3*time.Second)
 	s.renewNotProved("inbox only", rr)
+	// dave has run nothing since: a second run resumes the first and must stay unproved
+	s.renewNotProved("inbox only, run again before dave connects", s.renew("renew-dave-resume", "alice.dev.dave", 3*time.Second))
 	st, err := readCredsState(path)
 	a.C.Check("inbox: dave's creds file is unchanged until he runs a command", err == nil && st.Sum == before.Sum, errDetail(err))
 	a.C.Check("order: not proved, the old credential is still accepted", s.connect(old) == nil, "")
@@ -671,6 +699,7 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 	// An endpoint that runs only mash inbox is seen when a command of it is connected: the commands run back to back
 	// while renew waits.
 	stop := make(chan struct{})
+	var succeeded atomic.Int32
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -681,12 +710,16 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 				return
 			default:
 			}
-			a.Mash("dave-inbox-loop", s.he, env, "inbox")
+			if a.Mash("dave-inbox-loop", s.he, env, "inbox").Code == 0 {
+				succeeded.Add(1)
+			}
 		}
 	}()
 	rr = s.renew("renew-dave-again", "alice.dev.dave", 90*time.Second, "--json")
+	during := succeeded.Load() // before the loop is stopped: a command that ends later does not count
 	close(stop)
 	wg.Wait()
+	a.C.Check("inbox: at least one mash inbox of dave's succeeds while renew waits", during > 0, strconv.Itoa(int(during))+" succeeded")
 	s.renewFinished("inbox only, second run", rr, path, after)
 	refused, d := s.refusedWithin(old, 30*time.Second)
 	a.C.Check("order: after the proof, the old credential is refused", refused, d)

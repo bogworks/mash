@@ -228,17 +228,20 @@ func TestHeldOff(t *testing.T) {
 }
 
 func TestFinishedFirst(t *testing.T) {
-	good := `{"iat":7,"signed":false,"proved":true,"revoked_at":"2026-01-01T00:00:00Z"}`
+	good := `{"iat":7,"signed":false,"proved":true,"revoked_at":"1970-01-01T00:00:06Z"}`
 	if !finishedFirst(good, 7) {
 		t.Fatal("a finishing run is not seen")
 	}
 	for name, out := range map[string]string{
-		"signed anew":   strings.Replace(good, `"signed":false`, `"signed":true`, 1),
-		"no signed":     strings.Replace(good, `"signed":false,`, "", 1),
-		"another iat":   strings.Replace(good, `"iat":7`, `"iat":8`, 1),
-		"not proved":    strings.Replace(good, `"proved":true`, `"proved":false`, 1),
-		"not cancelled": strings.Replace(good, `"2026-01-01T00:00:00Z"`, "null", 1),
-		"not JSON":      "Renewed alice.dev.bob",
+		"signed anew":          strings.Replace(good, `"signed":false`, `"signed":true`, 1),
+		"no signed":            strings.Replace(good, `"signed":false,`, "", 1),
+		"another iat":          strings.Replace(good, `"iat":7`, `"iat":8`, 1),
+		"not proved":           strings.Replace(good, `"proved":true`, `"proved":false`, 1),
+		"not cancelled":        strings.Replace(good, `"1970-01-01T00:00:06Z"`, "null", 1),
+		"cancelled at the iat": strings.Replace(good, "00:06Z", "00:07Z", 1),
+		"cancelled too early":  strings.Replace(good, "00:06Z", "00:05Z", 1),
+		"cancelled at no time": strings.Replace(good, `1970-01-01T00:00:06Z`, "now", 1),
+		"not JSON":             "Renewed alice.dev.bob",
 	} {
 		if finishedFirst(out, 7) {
 			t.Errorf("%s counts as finishing the first run", name)
@@ -270,6 +273,18 @@ func TestIsAuthViolationAndRefusalReports(t *testing.T) {
 	two := "mash refused a credential delivery: a; nothing was replaced\nmash refused a credential delivery: b; nothing was replaced\n"
 	if refusalReports(two) != 2 || refusalReports(tookText) != 0 {
 		t.Error("the refusal reports are miscounted")
+	}
+}
+
+func TestChannelTextIsOnlyTheChannelNotifications(t *testing.T) {
+	stdout := `{"jsonrpc":"2.0","id":1,"result":{"content":"a reply"}}` + "\n" +
+		"mash[bob]: a log line\n" +
+		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"one"}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/message","params":{"content":"a log notice"}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"two"}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"cut sh`
+	if got := channelText(stdout); got != "one\ntwo" {
+		t.Errorf("%q", got)
 	}
 }
 

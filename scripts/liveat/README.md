@@ -66,7 +66,7 @@ scenario checks that none exists in either home. Four endpoints are made the con
    creds file and the old credential are untouched. When carol's serve next connects it takes the credential; the old credential is still accepted (used, not yet proved);
    a second run finishes the first (`--json`: `signed` false, the first run's iat; the installed credential unchanged): it proves it, cancels the old
    one, and the old creds are refused.
-3. Inbox only: the same for dave, who takes the credential on `mash inbox`; the second run is proved by commands of dave's that run back to back while renew waits.
+3. Inbox only: the same for dave, who takes the credential on `mash inbox`; a run again before dave connects stays unproved, and a later run is proved by commands of dave's that run back to back while renew waits.
 4. Wrong and forged deliveries (AT-023), on each of the three paths. Four crafted deliveries are published to the endpoint's mail subject with the
    admin creds, each otherwise as good as a real renewal: a credential named for another endpoint, for another account, with a bad signature, and for a
    public key that is not the local seed's. Each is reported refused for its own reason; the creds file is byte-identical, the endpoint still connects,
