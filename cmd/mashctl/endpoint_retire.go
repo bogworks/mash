@@ -273,8 +273,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, fail("%v", err)
 	}
 	unchanged := false // the run stopped before it cancelled the known keys
-	// notDeleted ends a run that has cancelled every known key when there may be others, and a dry run that would.
-	notDeleted := func() *cliframe.Error {
+	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would.
+	notAll := func() *cliframe.Error {
+		if more.retired {
+			return cliframe.Failf("%s %s deleted and its known %s cancelled, but %s, so it may have other keys, which no command can cancel now", name,
+				map[bool]string{false: "is", true: "would be"}[opts.dryRun], plural(len(current), "key", "keys"), plainMsg(more.why)).WithWrapAt(68).WithHint(more.hint)
+		}
 		hint := more.hint
 		if hint == "" {
 			hint = opts.again
@@ -291,7 +295,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(current, ", ")).WithWrapAt(68).WithHint(hint)
 	}
 	if opts.dryRun && more != nil {
-		return retireResult{}, notDeleted()
+		return retireResult{}, notAll()
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -441,7 +445,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if beforeRetireRevoke != nil {
 				beforeRetireRevoke()
 			}
-			if push != nil && more != nil {
+			if push != nil && more != nil && !more.retired {
 				// A stop after the engine's write would leave the policy without an endpoint that still exists.
 				unchanged = true
 				return errMoreKeys
@@ -457,7 +461,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				return fmt.Errorf("user key %s...: %w", ctl.ShortKey(current[0]), rerr)
 			}
 			revokedOK = true
-			if more != nil {
+			if more != nil && !more.retired {
 				return errMoreKeys // before anything is removed
 			}
 			return nil
@@ -488,7 +492,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				stop = fail("%v; %s", serr, ctl.NotRevoked)
 				return stop
 			}
-			if current, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, user, marked); err != nil {
+			if current, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, marked, user); err != nil {
 				stop = err
 				return stop
 			}
@@ -514,7 +518,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, stop
 		}
 		if errors.Is(err, errMoreKeys) {
-			return retireResult{}, notDeleted()
+			return retireResult{}, notAll()
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {
@@ -577,6 +581,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	}
 	if user == "" && !cleanup && res.renamedTo == "" && res.cancelledAgain == 0 {
 		return retireResult{}, notFound
+	}
+	if more != nil {
+		return retireResult{}, notAll()
 	}
 	return res, nil
 }

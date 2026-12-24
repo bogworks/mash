@@ -313,7 +313,7 @@ Deleting an endpoint fences the name, then removes the directory record and the 
 
 ### A key that the issue record hides
 
-The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, and every key that is known of it is cancelled, such a key may be a newer one of this endpoint. `mashctl endpoint delete` then stops and names it. A key that the signed directory record of another endpoint names is not among them.
+The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, such a key may be another one of this endpoint. `mashctl endpoint delete` then cancels the keys that it knows, removes nothing and names the others. A key that the signed directory record of another endpoint names is not among them.
 
 Choose the key that the endpoint's credentials file or its owner names. If nothing names one, take any of them. Then:
 
@@ -325,7 +325,7 @@ mashctl endpoint delete acme.dev.design
 
 The first command makes it the endpoint's key again, the second cancels it and removes the endpoint. A key that never belonged to anyone does no harm there.
 
-This works for one key: the name is retired afterwards, and the script refuses a retired name. **A key that was named and that you did not choose keeps working if it was ever a real one of this endpoint.** This takes all three together: the endpoint was reissued, its credentials file is not here, and it is not connected.
+This works for one key: the name is retired afterwards, and the script refuses a retired name. It refuses it too when an earlier `endpoint delete` stopped part-way; the next one then finishes the removal, names such keys and exits with 1. **A key that was named and that you did not choose keeps working if it was ever a real one of this endpoint.** This takes all three together: the endpoint was reissued, the credentials file with that key is not here, and nothing is connected with it.
 
 ### Creating and deleting endpoints
 
