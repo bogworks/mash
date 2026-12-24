@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -310,32 +311,86 @@ func TestPullHearsTheServer(t *testing.T) {
 	})
 }
 
-// A reply subject that is no message's does not stop the loop: it is an error of Metadata, for the handler to refuse.
+// A reply subject that is no message's does not stop the loop, and what came with it is not handled.
 func TestPullSurvivesAMalformedReply(t *testing.T) {
 	t.Parallel()
 	w := newPullWorld(t)
-	var errs []error
-	p := w.pull("S", pullExpires, pullHeartbeat, func(m jetstream.Msg) {
-		_, err := m.Metadata()
-		w.mu.Lock()
-		if err != nil {
-			errs = append(errs, err)
-		}
-		w.mu.Unlock()
-		_ = m.Term()
-		w.take(m)
-	})
-	replies := []string{ackPrefix, ackPrefix + "x", ackPrefix + "a.b.c.d.e.f.g.h.i.j.k.l.m", ackPrefix + ".......", ackPrefix + "S.c.x.y.z.t.p"}
+	p := w.pull("S", pullExpires, pullHeartbeat, w.take)
+	replies := []string{ackPrefix, ackPrefix + "x", ackPrefix + "a.b.c.d.e.f.g.h.i.j.k.l.m", ackPrefix + ".......", ackPrefix + "T.c.1.1.1.1.0", ackPrefix + "S.d.1.1.1.1.0"}
 	for _, r := range replies {
 		p.receive(&nats.Msg{Subject: "s.x", Reply: r, Sub: p.sub})
 		p.receive(&nats.Msg{Subject: "s.x", Reply: r})
 	}
 	w.publish(nil, "last")
-	soon(t, "the mail after them", func() bool { return w.nGot() == 2*len(replies)+1 })
+	soon(t, "the mail after them", func() bool { return w.nGot() > 0 })
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(errs) == 0 {
-		t.Error("no error for a reply subject that is none")
+	if !slices.Equal(w.got, []string{"last"}) {
+		t.Errorf("handled %q", w.got)
+	}
+}
+
+// The subject the loop listens on ends in 128 random bits. A NUID, which nc.NewInbox takes, can be computed from another
+// one of the same process, and every heartbeat carries one.
+func TestPullListensWhereNobodyCanGuess(t *testing.T) {
+	t.Parallel()
+	w := newPullWorld(t)
+	var last string
+	for range 2 {
+		p := w.pull("S", pullExpires, pullHeartbeat, w.take)
+		dot := strings.LastIndex(p.sub.Subject, ".")
+		tok := p.sub.Subject[dot+1:]
+		if raw, err := hex.DecodeString(tok); err != nil || len(raw) != 16 {
+			t.Errorf("the last token of %q is not 16 random bytes", p.sub.Subject)
+		}
+		if tok == last {
+			t.Errorf("the same token twice: %q", tok)
+		}
+		last = tok
+	}
+}
+
+// What another consumer delivers to the loop's subject is not handled, not acknowledged and not counted.
+func TestPullIgnoresWhatAnotherConsumerDelivers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := newPullWorld(t)
+	if _, err := w.js.CreateStream(ctx, jetstream.StreamConfig{Name: "OTHER", Subjects: []string{"o.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.js.Publish(ctx, "o.x", []byte("foreign")); err != nil {
+		t.Fatal(err)
+	}
+	p := w.pull("S", pullExpires, pullHeartbeat, w.take)
+	w.publish(nil, "one")
+	soon(t, "the first mail", func() bool { return w.nGot() == 1 })
+	asked := func() int { p.mu.Lock(); defer p.mu.Unlock(); return p.asked }
+	soon(t, "it is counted", func() bool { return asked() == pullMessages-1 })
+	for _, c := range []struct{ stream, consumer string }{{"OTHER", "c"}, {"S", "d"}} { // the same name, the same stream
+		cons, err := w.js.CreateConsumer(ctx, c.stream, jetstream.ConsumerConfig{Durable: c.consumer, AckPolicy: jetstream.AckExplicitPolicy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.nc.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+c.stream+"."+c.consumer, p.sub.Subject, []byte(`{"batch":1,"no_wait":true}`)); err != nil {
+			t.Fatal(err)
+		}
+		soon(t, "the delivery", func() bool { i, err := cons.Info(ctx); return err == nil && i.Delivered.Consumer == 1 })
+		if err := w.nc.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if i, err := cons.Info(ctx); err != nil || i.NumAckPending != 1 {
+			t.Errorf("%s %s: acknowledged: %+v %v", c.stream, c.consumer, i, err)
+		}
+	}
+	if n := asked(); n != pullMessages-1 {
+		t.Errorf("%d messages asked for, want %d", n, pullMessages-1)
+	}
+	w.publish(nil, "two")
+	soon(t, "the mail after them", func() bool { return w.nGot() > 1 })
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !slices.Equal(w.got, []string{"one", "two"}) {
+		t.Errorf("handled %q", w.got)
 	}
 }
 
@@ -525,6 +580,52 @@ func TestMailGoesOnAfterAMessageThatLooksLikeTheServers(t *testing.T) {
 			arrives(ev, "mail-four")
 			soon(t, "all acknowledged", none)
 		})
+	}
+}
+
+// Another endpoint has the server deliver mail of its own inbox to the subject a session listens on. The session does not
+// handle it, so the numbers of those messages are not on its list of refused mail, and its next mail arrives.
+func TestMailGoesOnAfterADeliveryFromAnotherInbox(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t, "a", "b", "c")
+	nc := f.e.ConnAs(t, f.creds["b"], tkey("b"))
+	c := f.client(t, "c")
+	mail := func(to, s string) {
+		t.Helper()
+		if _, err := c.Send(ctx, tdot(to), s, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := make(chan string, 100)
+	admin := f.e.Conn(t, f.e.AdminCreds)
+	if _, err := admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+taddr("a").InboxStream()+".*", func(m *nats.Msg) { inbox <- m.Reply }); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	ep, ev, logs, _, _ := serveLogged(t, f.cfgState("a", t.TempDir(), false), nil)
+	mail("a", "mail-one")
+	soon(t, "mail-one", func() bool { return strings.Contains(strings.Join(ev.all(), "\n"), "mail-one") })
+	const n = 3
+	for range n {
+		mail("b", "not for a")
+	}
+	stream := taddr("b").InboxStream()
+	if err := nc.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+store.Consumer, <-inbox, []byte(`{"batch":3,"no_wait":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	soon(t, "the delivery", func() bool { _, un := malformedConsumerState(t, f, "b"); return un == n })
+	mail("a", "mail-two")
+	soon(t, "mail-two", func() bool { return strings.Contains(strings.Join(ev.all(), "\n"), "mail-two") })
+	for i := range uint64(n) {
+		if ep.malformedListed(i + 1) {
+			t.Errorf("#%d is on the list of refused mail", i+1)
+		}
+	}
+	if all := strings.Join(ev.all(), "\n"); strings.Contains(all, "not for a") || strings.Contains(logs.String(), "refused") {
+		t.Errorf("delivered %s\nlog %s", all, logs.String())
 	}
 }
 

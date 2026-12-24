@@ -16,7 +16,10 @@ import (
 // The inbox consumer is read with mash's own pull loop. The library's (jetstream.Consumer's Consume, Messages, Fetch)
 // takes a stored message with an empty body and a Status header for a word of the server: one such mail ended the
 // delivery, across restarts too, because the library neither hands the message over nor acknowledges it. A pin id in any
-// mail did it as well. This loop tells the two apart by the reply subject, which only the server writes.
+// mail did it as well. This loop tells the two apart by three things. It listens on a subject that nobody can guess
+// (secretInbox), so what arrives comes from the server. A word of the server is sent to that subject itself; a stored
+// message keeps the subject it was stored under. And the reply subject of a stored message names the stream and the
+// consumer that delivered it: anybody may have the server deliver a message of another consumer to any subject.
 
 const (
 	// pullMessages is how many messages the loop has asked for at most, handled ones not counted.
@@ -32,7 +35,8 @@ const (
 // inboxPull reads one consumer. The handler runs for one message at a time, in the order of delivery.
 type inboxPull struct {
 	nc                 *nats.Conn
-	next               string // the subject that asks for messages
+	stream, consumer   string
+	inbox              string // the subject the loop listens on
 	expires, heartbeat time.Duration
 	handle             func(jetstream.Msg)
 	logf               func(string, ...any)
@@ -49,12 +53,12 @@ type inboxPull struct {
 
 // pullInbox starts to hand the messages of a consumer to handle.
 func pullInbox(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration, handle func(jetstream.Msg), logf func(string, ...any)) (*inboxPull, error) {
-	p := &inboxPull{nc: nc, next: "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + consumer, expires: expires, heartbeat: heartbeat,
+	p := &inboxPull{nc: nc, stream: stream, consumer: consumer, inbox: secretInbox(nc), expires: expires, heartbeat: heartbeat,
 		handle: handle, logf: logf, done: make(chan struct{})}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.status = nc.StatusChanged(nats.CONNECTED, nats.RECONNECTING)
-	sub, err := nc.Subscribe(nc.NewInbox(), p.receive)
+	sub, err := nc.Subscribe(p.inbox, p.receive)
 	if err != nil {
 		nc.RemoveStatusListener(p.status)
 		return nil, err
@@ -101,11 +105,14 @@ func (p *inboxPull) end() {
 
 // receive takes one message of the subscription: a stored one for the handler, or a word of the server about a request.
 func (p *inboxPull) receive(m *nats.Msg) {
+	stored := strings.HasPrefix(m.Reply, ackPrefix)
+	if stored && !p.ours(m) {
+		return // neither handled nor acknowledged, and no answer to a request
+	}
 	// Handling can take as long as it needs: the time to the next heartbeat runs only while the loop waits.
 	p.mu.Lock()
 	p.timer.Stop()
 	p.mu.Unlock()
-	stored := strings.HasPrefix(m.Reply, ackPrefix) && m.Subject != p.sub.Subject
 	if stored {
 		p.handle(storedMsg{m})
 	}
@@ -128,6 +135,12 @@ func (p *inboxPull) receive(m *nats.Msg) {
 		p.ask(pullMessages - max(p.asked, 0))
 	}
 	p.timer.Reset(2 * p.heartbeat)
+}
+
+// ours reports whether the server delivered m from the consumer this loop reads.
+func (p *inboxPull) ours(m *nats.Msg) bool {
+	md, err := m.Metadata()
+	return err == nil && md.Stream == p.stream && md.Consumer == p.consumer && m.Subject != p.inbox
 }
 
 // heard takes a word of the server. Its error is one that no further request can mend. The caller holds mu.
@@ -201,7 +214,7 @@ func (p *inboxPull) ask(n int) {
 		Batch     int           `json:"batch"`
 		Heartbeat time.Duration `json:"idle_heartbeat"`
 	}{p.expires, n, p.heartbeat})
-	_ = p.nc.PublishRequest(p.next, p.sub.Subject, body)
+	_ = p.nc.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+p.stream+"."+p.consumer, p.inbox, body)
 	p.asked += n
 }
 
