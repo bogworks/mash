@@ -499,7 +499,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 		case <-quit:
 		}
 	}
-	cc, err := cons.Consume(handler, jetstream.PullMaxMessages(100))
+	cc, err := pullInbox(e.nc, stream, store.Consumer, pullExpires, pullHeartbeat, handler, e.log.Printf)
 	if err != nil {
 		close(quit)
 		<-workerDone
