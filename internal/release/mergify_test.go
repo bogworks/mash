@@ -1068,7 +1068,7 @@ func TestMergify_releaseLinesQueue(t *testing.T) {
 }
 
 // The hold rule and the label rules act on a release line's pull request as on one into main. The rules are named, so
-// that one removed or renamed fails here, and all of a rule's base conditions are judged together.
+// that one removed or renamed fails here, and each one's only base condition is the group for main and the lines.
 func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 	m := loadMergify(t)
 	baseOf := func(conds []any) []any {
@@ -1102,14 +1102,8 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 		}
 		delete(rules, name)
 		b := baseOf(conds)
-		if b == nil {
-			t.Errorf("rule %q has no base condition", name)
-			continue
-		}
-		for base, want := range map[string]bool{"main": true, "release/0.6": true, "release/0.6.6": false, "pr/x/y": false} {
-			if got := evalCondition(t, b, map[string]string{"base": base}); got != want {
-				t.Errorf("rule %q, base %q: applies = %v, want %v", name, base, got, want)
-			}
+		if got, want := fmt.Sprint(b), fmt.Sprint([]any{map[string]any{"or": []any{"base = main", releaseBase}}}); got != want {
+			t.Errorf("rule %q: base conditions = %s, want only %s", name, got, want)
 		}
 	}
 	// The ejection notice has no base condition. Any other rule belongs in the list above.
