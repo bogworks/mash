@@ -57,16 +57,29 @@ func TestMain(m *testing.M) {
 			time.Sleep(time.Hour)
 		}
 	}
-	os.Exit(m.Run())
+	rc := m.Run()
+	if os.Getenv("FIXTURE_MODE") == "more after PASS" && !slices.Contains(os.Args, "-test.list") {
+		fmt.Println("printed after the tests")
+	}
+	os.Exit(rc)
 }
 
-func TestA(t *testing.T) { record(t.Name()) }
-func TestAB(t *testing.T) { record(t.Name()) }
+func TestA(t *testing.T) {
+	record(t.Name())
+	t.Log("log of a passed test\nits second line")
+	fmt.Println("printed by a passed test")
+}
+func TestAB(t *testing.T) {
+	record(t.Name())
+	t.Skip("log of a skipped test")
+}
 func TestGoesWrong(t *testing.T) {
 	record(t.Name())
 	switch os.Getenv("FIXTURE_MODE") {
 	case "fail":
-		t.Error("this test failed")
+		t.Log("logged before the failure")
+		t.Run("sub", func(t *testing.T) { t.Log("log of a passed subtest of the failed test") })
+		t.Error("this test failed\nand says more")
 	case "exit 0":
 		os.Exit(0)
 	case "exit 0 unseen":
@@ -95,7 +108,12 @@ import (
 	"testing"
 )
 
-func TestB(t *testing.T) { t.Run("sub", func(t *testing.T) { record(t.Name()) }) }
+func TestB(t *testing.T) {
+	t.Run("sub", func(t *testing.T) {
+		record(t.Name())
+		t.Log("log of a subtest of a passed test")
+	})
+}
 func FuzzC(f *testing.F) {
 	f.Add("one")
 	f.Add("two")
@@ -293,6 +311,7 @@ func TestRun_failures(t *testing.T) {
 		{"exit 0 misleading", "5m", "exited 0 without a result of"},
 		{"exit 0 as passed", "5m", "tests, the first TestGoesWrong"},
 		{"silent", "5m", "exited 0 without a result of"},
+		{"more after PASS", "5m", "exited 0 without the PASS line at the end"},
 		{"killed", "5m", "signal: killed"},
 		{"hang", "3s", "test timed out after 3s"},
 		{"stuck", "3s", "killed, still running 1s after its timeout"},
@@ -321,17 +340,56 @@ func TestRun_passes(t *testing.T) {
 	}
 }
 
-// The output of a failed part leaves out what go test without -v leaves out.
+// The output of a failed part leaves out what go test without -v leaves out, and keeps the rest.
 func TestRun_failureOutput(t *testing.T) {
 	newFixture(t, "fail")
-	_, out := parts("5m")
-	if !strings.Contains(out, "--- FAIL: TestGoesWrong") {
-		t.Errorf("the failed test is not named:\n%s", out)
+	// One part, so that the tests that pass and the one that fails share an output.
+	var b bytes.Buffer
+	w := &lockedWriter{w: &b}
+	rc := run([]string{"-split", "./slow", "-parts", "1", "-timeout", "5m", "./..."}, w, w)
+	out := b.String()
+	if rc != 1 {
+		t.Fatalf("exit %d, want 1:\n%s", rc, out)
 	}
-	for _, not := range []string{"\x16", "=== RUN", "--- PASS"} {
+	for _, want := range []string{"--- FAIL: TestGoesWrong", "printed by a passed test", "logged before the failure",
+		"log of a passed subtest of the failed test", "this test failed", "and says more"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, not := range []string{"\x16", "\x0f", "\x0e", "=== RUN", "--- PASS", "--- SKIP", "log of a passed test", "its second line",
+		"log of a skipped test", "log of a subtest of a passed test"} {
 		if strings.Contains(out, not) {
 			t.Errorf("the output has %q:\n%s", not, out)
 		}
+	}
+}
+
+// Only a log of a test that passed or was skipped is left out: not what looks like one outside any test, in a test that
+// did not end, after a change of test, or in the lines of a panic or a race report.
+func TestFailureOutput(t *testing.T) {
+	const m, log = mark, "    x_test.go:1: "
+	race := "==================\nWARNING: DATA RACE\nWrite at 0x00c by goroutine 8:\n  x.f()\n      /w/x_test.go:9 +0x44\n==================\n"
+	panics := "panic: boom\n\ngoroutine 7 [running]:\n\t/w/x_test.go:9 +0x25\n"
+	in := log + "before any test\n" +
+		m + "=== RUN   TestP\n" + log + "dropped\n        dropped too\n" + race + log + "dropped\n" + panics +
+		m + "=== RUN   TestF\n" + log + "of the failed test\n" +
+		m + "=== CONT  TestP\n" + log + "dropped\n" +
+		m + "=== NAME  TestF\n        kept, indented\n\x0f" + log + "error\x0e\n" +
+		m + "--- FAIL: TestF (0.00s)\n" + log + "after a result\n" +
+		m + "=== NAME  \n" + log + "between tests\n" +
+		"no newline" + m + "--- PASS: TestP (0.00s)\n" +
+		m + "=== RUN   TestUnended\n" + log + "of a test that did not end\n" + panics
+	want := log + "before any test\n" +
+		race + panics +
+		log + "of the failed test\n" +
+		"        kept, indented\n" + log + "error\n" +
+		"--- FAIL: TestF (0.00s)\n" + log + "after a result\n" +
+		log + "between tests\n" +
+		"no newline" +
+		log + "of a test that did not end\n" + panics
+	if got := string(failureOutput([]byte(in))); got != want {
+		t.Errorf("got\n%q\nwant\n%q", got, want)
 	}
 }
 
