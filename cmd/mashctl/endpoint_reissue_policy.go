@@ -45,7 +45,7 @@ func policyReissueStop(cfg config.Config, env func(string) string, ks *ctlkeys.A
 }
 
 // policyReissueRun connects to the engine and calls enrollRun under its ledger lock, with the loader of the endpoint's
-// scoped key (the credential is signed with it) and the function that revokes the old user key in the account on every
+// scoped key (the credential is signed with it) and the function that revokes user keys in the account on every
 // server. Every key the loader returned is wiped when enrollRun returns. The lock is held until then.
 //
 // out is what the write did (nil when it never succeeded); runErr is enrollRun's error (nil when it did not run or
@@ -73,8 +73,8 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 				loaded = append(loaded, kp)
 			}
 			return kp, err
-		}, func(ctx context.Context, user string, at time.Time, record func(context.Context) error) error {
-			w, err := write(ctx, user, at, record)
+		}, func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) error {
+			w, err := write(ctx, users, at, record)
 			if err != nil {
 				return err
 			}

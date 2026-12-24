@@ -3,10 +3,12 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/listset"
@@ -14,16 +16,17 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
-// fakeUserRevoker answers RevokeUser with done (the account already revokes the key, tok is the record the servers agree
+// fakeUserRevoker answers RevokeUsers with done (the account already revokes the key, tok is the record the servers agree
 // on) or, when done is false, with a new signed record tok to push.
 type fakeUserRevoker struct {
-	calls   int
-	users   []string
-	senders []string
-	tok     string
-	from    string // the record a new one is built from
-	done    bool
-	lose    string // the key the first read before a push says it would lose
+	calls    int
+	users    []string
+	senders  []string
+	keysOnly []bool
+	tok      string
+	from     string // the record a new one is built from
+	done     bool
+	lose     string // the key the first read before a push says it would lose
 }
 
 func (f *fakeUserRevoker) SignedFrom() string {
@@ -39,10 +42,11 @@ func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, strin
 	return f.SignedFrom(), lose, nil
 }
 func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
-func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, _ time.Time) (string, bool, error) {
+func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, _ time.Time, keysOnly bool) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
-	f.users = append(f.users, user)
+	f.users = append(f.users, users...)
+	f.keysOnly = append(f.keysOnly, keysOnly)
 	return f.tok, f.done, nil
 }
 
@@ -66,7 +70,7 @@ func newReissueWorld(t *testing.T, endpoints []string, servers ...string) *reiss
 
 func reissueOnce(user string) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
 	return func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-		_, err := write(ctx, user, time.Unix(100, 0), func(context.Context) error { return nil })
+		_, err := write(ctx, []string{user}, time.Unix(100, 0), func(context.Context) error { return nil })
 		return err
 	}
 }
@@ -153,7 +157,7 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 		if _, err := b.PublicKey(); err != nil {
 			t.Errorf("a second pair was wiped with the first: %v", err)
 		}
-		r, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return nil })
+		r, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0), func(context.Context) error { return nil })
 		wrote++
 		inRun = r
 		if !w.ledger.locked {
@@ -282,7 +286,7 @@ func TestReissueEndpointErrorsBeforeAndAfterThePush(t *testing.T) {
 
 type refusingRevoker struct{ fakeUserRevoker }
 
-func (*refusingRevoker) RevokeUser(context.Context, string, string, time.Time) (string, bool, error) {
+func (*refusingRevoker) RevokeUsers(context.Context, string, []string, time.Time, bool) (string, bool, error) {
 	return "", false, errors.New("the servers hold different records")
 }
 
@@ -399,7 +403,7 @@ func TestReissueRecordFailurePushesNothing(t *testing.T) {
 	stop := errors.New("not recorded")
 	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
 		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return stop })
+			_, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0), func(context.Context) error { return stop })
 			return err
 		})
 	var pe *PushError
@@ -431,7 +435,7 @@ func TestReissueLeaseLostDuringTheRecordPushesNothing(t *testing.T) {
 	w.rd.Ledger = losableLedger{w.ledger, &lost}
 	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
 		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { lost = true; return nil })
+			_, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0), func(context.Context) error { lost = true; return nil })
 			return err
 		})
 	if !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
@@ -446,10 +450,143 @@ func TestReissueRecordsAgainWhenTheWriteIsTriedAgain(t *testing.T) {
 	records := 0
 	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
 		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { records++; return nil })
+			_, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0), func(context.Context) error { records++; return nil })
 			return err
 		})
 	if err != nil || records != 2 || w.cl.pushes != 1 || w.ledger.replaced != 1 {
 		t.Fatalf("err = %v, records %d, pushes %d, replacements %d", err, records, w.cl.pushes, w.ledger.replaced)
 	}
+}
+
+// The write revokes earlier keys whose revocation the servers lost, so their loss does not refuse it. Any other lost
+// revocation still does, and so does one of them that mash dated after this write (#2880).
+func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
+	const target = "acme.dev.c"
+	key := func() string { u, _ := nkeys.CreateUser(); p, _ := u.PublicKey(); return p }
+	mine, other := key(), key()
+	for _, tc := range []struct {
+		name  string
+		users []string
+		at    time.Time
+		want  bool
+	}{
+		{"the lost key", []string{"UUSER", mine}, time.Unix(200, 0), true},
+		{"another lost key", []string{"UUSER", other}, time.Unix(200, 0), false},
+		{"dated after the write", []string{"UUSER", mine}, time.Unix(50, 0), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+			have := w.keyedToken(t, threeEndpoints...)
+			ac, err := jwt.DecodeAccountClaims(have)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ac.RevokeAt(mine, time.Unix(100, 0))
+			committed, err := ac.Encode(w.op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.commit(committed)
+			w.issued.recs = []store.Issued{{PublicKey: mine}}
+			w.rd.Ledger = w.ledger
+			w.cl = newFakeCluster(have, "s1", "s2")
+			w.rd.Cluster = w.cl
+			w.rev.from = have
+			_, err = reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation,
+				func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+					_, err := write(ctx, tc.users, tc.at, func(context.Context) error { return nil })
+					return err
+				})
+			var re *CreateRecordError
+			if tc.want {
+				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+					t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+				}
+				return
+			}
+			if !errors.As(err, &re) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+				t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+			}
+		})
+	}
+}
+
+// Earlier keys are cancelled by themselves under the caller's policy lock, in one push, and the record written becomes
+// the one in force. The endpoint need not exist any more.
+func TestCancelKeys(t *testing.T) {
+	ctx := context.Background()
+	at := time.Unix(200, 0)
+	world := func(t *testing.T) *reissueWorld {
+		w := newReissueWorld(t, []string{"acme.dev.a", "acme.ops.b"}, "s1", "s2")
+		w.commit(w.keyedToken(t, "acme.dev.a", "acme.ops.b"))
+		w.rd.Ledger = w.ledger
+		have, err := w.ledger.InForceJWT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.cl = newFakeCluster(have, "s1", "s2")
+		w.rd.Cluster = w.cl
+		w.rev.from = have
+		return w
+	}
+	unchanged := func(t *testing.T, w *reissueWorld) {
+		t.Helper()
+		if w.rev.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+			t.Errorf("revokes %d, pushes %d, replacements %d", w.rev.calls, w.cl.pushes, w.ledger.replaced)
+		}
+	}
+	t.Run("without the lock", func(t *testing.T) {
+		w := world(t)
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at); err == nil {
+			t.Error("cancelled without the policy lock")
+		}
+		unchanged(t, w)
+	})
+	t.Run("generation moved", func(t *testing.T) {
+		w := world(t)
+		unlock, err := w.ledger.Lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		var mv *CreateMovedError
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation+1, []string{"U1"}, at); !errors.As(err, &mv) {
+			t.Errorf("err = %v", err)
+		}
+		unchanged(t, w)
+	})
+	t.Run("pending generation", func(t *testing.T) {
+		w := world(t)
+		if err := w.ledger.SetPending(listset.Record{Generation: w.rec.Generation + 1}); err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := w.ledger.Lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		var pe *CreatePendingError
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at); !errors.As(err, &pe) {
+			t.Errorf("err = %v", err)
+		}
+		unchanged(t, w)
+	})
+	t.Run("two keys of a deleted endpoint", func(t *testing.T) {
+		w := world(t)
+		unlock, err := w.ledger.Lock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1", "U2"}, at)
+		if err != nil || got.Proved != 2 || got.Servers != 2 || got.Done {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		if !slices.Equal(w.rev.users, []string{"U1", "U2"}) || !slices.Equal(w.rev.keysOnly, []bool{true}) || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+			t.Errorf("users %v, keysOnly %v, pushes %d, replacements %d", w.rev.users, w.rev.keysOnly, w.cl.pushes, w.ledger.replaced)
+		}
+		if tok, err := w.ledger.InForceJWT(); err != nil || tok != w.rev.tok {
+			t.Errorf("the record in force is not the one written: %v", err)
+		}
+	})
 }

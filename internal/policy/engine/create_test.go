@@ -147,6 +147,13 @@ func (l *lockLedger) Lock(ctx context.Context) (func(), error) {
 	return func() { l.locked = false; unlock() }, nil
 }
 
+func (l *lockLedger) CheckLease(ctx context.Context) error {
+	if !l.locked {
+		return errors.New("CheckLease without the lock")
+	}
+	return l.ReceivedLedger.CheckLease(ctx)
+}
+
 func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d policyapply.InForceDetail) error {
 	if !l.locked {
 		return errors.New("ReplaceInForce without the lock")

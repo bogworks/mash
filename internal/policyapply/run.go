@@ -400,7 +400,8 @@ func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog,
 	if br != nil {
 		lost, lerr := br.LostRevocation(ctx, targetJWT)
 		if lerr == nil && lost != "" {
-			lerr = &LostRevocationError{Key: lost}
+			// Not a LostRevocationError: the first push was made.
+			lerr = fmt.Errorf("a server's copy of the account record revokes user key %s, and the target does not", lost)
 		}
 		if lerr != nil {
 			st.Failing = append(st.Failing, Failure{Check: CheckPush, Detail: "the target was not pushed again: " + lerr.Error()})

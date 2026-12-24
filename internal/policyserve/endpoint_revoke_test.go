@@ -2,6 +2,7 @@ package policyserve
 
 import (
 	"context"
+	"github.com/nats-io/nkeys"
 	"slices"
 	"strings"
 	"testing"
@@ -12,13 +13,13 @@ import (
 	"github.com/bogworks/mash/internal/apply"
 )
 
-// RevokeUser adds one revocation and changes nothing else; the endpoint's scoped key stays.
+// RevokeUsers adds one revocation and changes nothing else; the endpoint's scoped key stays.
 func TestRevokeUserAddsOnlyTheRevocation(t *testing.T) {
 	w, start, user := removeWorld(t) // start carries the endpoint's scoped key
 	time.Sleep(1100 * time.Millisecond)
 	iss := w.issuer(newMemCluster(start, "s1"))
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
-	tok, done, err := iss.RevokeUser(context.Background(), newSender, user, at)
+	tok, done, err := iss.RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil || done {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -54,11 +55,11 @@ func TestRevokeUserAddsOnlyTheRevocation(t *testing.T) {
 func TestRevokeUserRerunAfterAProvedPushRaisesTheRevocation(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
-	tok, done, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	tok, done, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil || done {
 		t.Fatalf("first: done %v err %v", done, err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at.Add(time.Hour))
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at.Add(time.Hour), false)
 	if err != nil || done || tok2 == tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
 	}
@@ -75,11 +76,11 @@ func TestRevokeUserRerunAfterAProvedPushRaisesTheRevocation(t *testing.T) {
 func TestRevokeUserRevocationAtOrAfterAtIsDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
-	tok, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	tok, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil || !done || tok2 != tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
 	}
@@ -97,7 +98,7 @@ func TestRevokeUserAnOlderRevocationIsRaised(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	out, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil || done || out == tok {
 		t.Fatalf("done %v err %v same %v", done, err, out == tok)
 	}
@@ -120,7 +121,7 @@ func TestRevokeUserNeverLowersARevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, late.Add(-2*time.Hour))
+	out, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, late.Add(-2*time.Hour), false)
 	if err != nil || !done || out != tok {
 		t.Fatalf("done %v err %v same %v", done, err, out == tok)
 	}
@@ -132,7 +133,7 @@ func TestRevokeUserNeverLowersARevocation(t *testing.T) {
 // An account without the endpoint's scoped key (never migrated) is refused.
 func TestRevokeUserWithoutScopedKeyRefused(t *testing.T) {
 	w, _, user := removeWorld(t)
-	_, done, err := w.issuer(newMemCluster(w.start, "s1")).RevokeUser(context.Background(), newSender, user, time.Now().Add(time.Hour))
+	_, done, err := w.issuer(newMemCluster(w.start, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, time.Now().Add(time.Hour), false)
 	if err == nil || done || !strings.Contains(err.Error(), "has no scoped key in the account") {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -151,7 +152,7 @@ func TestRevokeUserCarriesAForeignKeyNamedLikeTheEndpoint(t *testing.T) {
 	}
 	at := time.Now().Add(time.Hour)
 	from := reSign(t, w, start, foreign)
-	tok, done, err := w.issuer(newMemCluster(from, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	tok, done, err := w.issuer(newMemCluster(from, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil || done {
 		t.Fatalf("done %v, err %v", done, err)
 	}
@@ -161,7 +162,7 @@ func TestRevokeUserCarriesAForeignKeyNamedLikeTheEndpoint(t *testing.T) {
 	if parts := apply.ChangedParts(before, after); !slices.Equal(parts, []string{"revocations"}) {
 		t.Errorf("changed parts %v", parts)
 	}
-	_, _, err = w.issuer(newMemCluster(reSign(t, w, w.start, foreign), "s1")).RevokeUser(context.Background(), newSender, user, at)
+	_, _, err = w.issuer(newMemCluster(reSign(t, w, w.start, foreign), "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err == nil || !strings.Contains(err.Error(), "has no scoped key in the account") {
 		t.Errorf("without mash's key: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestRevokeUserRefusesItsKeyUnderAnotherScope(t *testing.T) {
 					ac.Revocations.Revoke(user, at)
 				}
 			})
-			tok, done, err := w.issuer(newMemCluster(from, "s1")).RevokeUser(context.Background(), newSender, user, at)
+			tok, done, err := w.issuer(newMemCluster(from, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 			if err == nil || done || tok != "" || !strings.Contains(err.Error(), "under another role or with no scope") {
 				t.Errorf("%s, revoked %v: done %v, err %v", name, revoked, done, err)
 			}
@@ -202,7 +203,7 @@ func TestRevokeUserMixedRefusedAtDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour)
 	time.Sleep(1100 * time.Millisecond)
-	pend, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	pend, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,7 @@ func TestRevokeUserMixedRefusedAtDone(t *testing.T) {
 	cl.jwts["s2"] = pend
 	iss := w.issuer(cl)
 	iss.Partial = &PartialState{InForce: start, Pending: pend}
-	_, done, err := iss.RevokeUser(context.Background(), newSender, user, at)
+	_, done, err := iss.RevokeUsers(context.Background(), newSender, []string{user}, at, false)
 	if err == nil || done || !strings.Contains(err.Error(), "the servers hold different records") {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -218,7 +219,42 @@ func TestRevokeUserMixedRefusedAtDone(t *testing.T) {
 
 func TestRevokeUserWrongOwnerRefused(t *testing.T) {
 	w, start, user := removeWorld(t)
-	if _, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), "bar.d.y", user, time.Now().Add(time.Hour)); err == nil || !strings.Contains(err.Error(), "not an endpoint of owner") {
+	if _, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(context.Background(), "bar.d.y", []string{user}, time.Now().Add(time.Hour), false); err == nil || !strings.Contains(err.Error(), "not an endpoint of owner") {
 		t.Errorf("wrong owner: %v", err)
+	}
+}
+
+// Several keys go in one record, each revoked at the same time; the write is done only when all of them are. The keys
+// of an endpoint that has no scoped key any more can be revoked with keysOnly alone.
+func TestRevokeUsersSeveralKeys(t *testing.T) {
+	ctx := context.Background()
+	w, start, user := removeWorld(t)
+	u, _ := nkeys.CreateUser()
+	earlier := pubOf(u)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	one, done, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(ctx, newSender, []string{user}, at, false)
+	if err != nil || done {
+		t.Fatalf("one key: done %v err %v", done, err)
+	}
+	both, done, err := w.issuer(newMemCluster(one, "s1")).RevokeUsers(ctx, newSender, []string{user, earlier}, at, false)
+	if err != nil || done {
+		t.Fatalf("one of two revoked: done %v err %v", done, err)
+	}
+	if got := decode(t, both).Revocations; got[user] != at.Unix() || got[earlier] != at.Unix() {
+		t.Errorf("revocations %v", got)
+	}
+	if _, done, err = w.issuer(newMemCluster(both, "s1")).RevokeUsers(ctx, newSender, []string{user, earlier}, at, false); err != nil || !done {
+		t.Errorf("both revoked: done %v err %v", done, err)
+	}
+	gone := w.issuer(newMemCluster(w.start, "s1")) // w.start has no scoped key for the endpoint
+	if _, _, err := gone.RevokeUsers(ctx, newSender, []string{user}, at, false); err == nil {
+		t.Error("a reissue went on without the scoped key")
+	}
+	tok, done, err := gone.RevokeUsers(ctx, newSender, []string{user, earlier}, at, true)
+	if err != nil || done {
+		t.Fatalf("keysOnly: done %v err %v", done, err)
+	}
+	if got := decode(t, tok).Revocations; got[user] != at.Unix() || got[earlier] != at.Unix() {
+		t.Errorf("keysOnly: revocations %v", got)
 	}
 }

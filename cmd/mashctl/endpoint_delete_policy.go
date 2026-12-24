@@ -23,6 +23,7 @@ import (
 type deleteEngine interface {
 	LockPolicy(ctx context.Context) (release func(), err error)
 	DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error)
+	CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time) (engine.ReissueWritten, error)
 	Close()
 }
 
@@ -78,6 +79,27 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 		return nil, nil, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
 	return nil, nil, policyDeleteError(addr, derr, keyFile, again)
+}
+
+// policyCancelError words a failed write of a delete that cancels n keys of addr again: what names them. Nothing was
+// deleted by it. A stop that changed nothing is worded as that of the delete's own write.
+func policyCancelError(addr sap.Address, err error, what string, n int, keyFile, again string) error {
+	what += " of " + addr.String()
+	var (
+		pe *policyapply.PartialWriteError
+		le *engine.LedgerUpdateError
+	)
+	switch {
+	case errors.As(err, &pe) && pe.KeptPrevious:
+		lines := []string{"error: " + rejectedHead, "  " + what + " " + plural(n, "was", "were") + " not cancelled; nothing was changed"}
+		return rejectedStopped(lines, pe, keyFile, again+" --yes")
+	case errors.As(err, &pe):
+		return cliframe.Failf("%s %s not cancelled yet: %d of %d servers did not confirm %s", what, plural(n, "is", "are"),
+			len(pe.NotTook), len(pe.Took)+len(pe.NotTook), plural(n, "it", "them")).WithWrapAt(68).WithHint(again + " --yes")
+	case errors.As(err, &le):
+		return cliframe.Failf("%s %s cancelled on every server but the policy record was not updated", what, plural(n, "was", "were")).WithWrapAt(68).WithHint(again + " --yes")
+	}
+	return policyDeleteError(addr, err, keyFile, again)
 }
 
 // policyDeleteError words a failed account write of a delete as 3b does: a stop that changed nothing prints as "not

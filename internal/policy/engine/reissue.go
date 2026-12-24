@@ -67,11 +67,11 @@ type ReissueWritten struct {
 	Done            bool
 }
 
-// ReissueWriteFunc revokes the endpoint's old user key in the account of the policy in force, in one operator-signed
-// push proved on every server (the scoped key stays), and replaces the record in force at the same generation. user is
-// the old user key and at the time of the revocation. It calls record as the last step before the push, may call it
-// again if it tries the write again, and pushes nothing when record fails.
-type ReissueWriteFunc func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (ReissueWritten, error)
+// ReissueWriteFunc revokes user keys of the endpoint in the account of the policy in force, in one operator-signed push
+// proved on every server (the scoped key stays), and replaces the record in force at the same generation. users are the
+// old user key and the earlier ones a server accepts again, and at is the time of the revocation. It calls record as the
+// last step before the push, may call it again if it tries the write again, and pushes nothing when record fails.
+type ReissueWriteFunc func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (ReissueWritten, error)
 
 // reissueDeps are the parts reissueEndpoint needs, so that it runs without servers in a test.
 type reissueDeps struct {
@@ -91,7 +91,7 @@ type reissueDeps struct {
 // ReissueEndpoint reissues the credential of the endpoint addr under the policy in force. It takes the ledger lock,
 // checks that gen is still in force and that no generation is pending, and refuses, without calling run, an endpoint
 // that is not in the list set in force or has no scoped key. Then it calls run with a loader of the scoped key (a fresh
-// pair each call, which the caller wipes) and a write function. write revokes the old user key and replaces the record
+// pair each call, which the caller wipes) and a write function. write revokes the keys given and replaces the record
 // in force at the same generation; the list set does not change. The ledger lock stays held until run returns. The
 // result is that of the last successful write (zero if run never called it); run's error comes back unwrapped. Errors:
 // *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce, *NotUnderPolicyError, *CreateRecordError,
@@ -101,10 +101,36 @@ func (s *Session) ReissueEndpoint(ctx context.Context, addr string, gen uint64, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
-	return reissueEndpoint(ctx, reissueDeps{
+	return reissueEndpoint(ctx, s.reissueDeps(), addr, gen, run)
+}
+
+// CancelKeys revokes users, earlier keys of the endpoint addr that a server accepts again, in the account of the policy
+// in force: one push proved on every server, with the record in force replaced at the same generation, as a reissue
+// does it. The endpoint itself may be deleted already. The caller holds the ledger lock (LockPolicy). Errors are those
+// of the write of ReissueEndpoint, and *CreateMovedError, *CreatePendingError and policyapply.ErrNoReceivedInForce.
+func (s *Session) CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time) (ReissueWritten, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.iss.Ctx = ctx
+	return cancelKeys(ctx, s.reissueDeps(), addr, gen, users, at)
+}
+
+func cancelKeys(ctx context.Context, d reissueDeps, addr string, gen uint64, users []string, at time.Time) (ReissueWritten, error) {
+	if err := d.Ledger.CheckLease(ctx); err != nil {
+		return ReissueWritten{}, fmt.Errorf("the policy lock is not held: %w", err)
+	}
+	in, err := readInForce(d.Ledger, gen)
+	if err != nil {
+		return ReissueWritten{}, err
+	}
+	return revokeWrite(ctx, d, in, addr, users, at, true, func(context.Context) error { return nil })
+}
+
+func (s *Session) reissueDeps() reissueDeps {
+	return reissueDeps{
 		Ledger: s.ledger, Keys: s.ks, Revoker: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls, Issued: s.adm,
-	}, addr, gen, run)
+	}
 }
 
 func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint64, run func(ctx context.Context, scoped func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error) (ReissueEndpointResult, error) {
@@ -114,41 +140,15 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 	}
 	defer unlock()
 
-	cur, err := d.Ledger.InForce()
+	in, err := readInForce(d.Ledger, gen)
 	if err != nil {
 		return ReissueEndpointResult{}, err
-	}
-	if cur.Generation != gen {
-		return ReissueEndpointResult{}, &CreateMovedError{Expected: gen, Now: cur.Generation}
-	}
-	if gen == 0 || gen > math.MaxInt {
-		return ReissueEndpointResult{}, fmt.Errorf("no policy is in force (generation %d)", gen)
-	}
-	if pend, ok, err := d.Ledger.Pending(); err != nil {
-		return ReissueEndpointResult{}, err
-	} else if ok && pend.Generation > cur.Generation {
-		return ReissueEndpointResult{}, &CreatePendingError{Generation: pend.Generation}
-	}
-	rcv, err := d.Ledger.InForceReceived()
-	if err != nil {
-		return ReissueEndpointResult{}, err
-	}
-	inLS, ok, err := d.Ledger.InForceListSet()
-	if err != nil {
-		return ReissueEndpointResult{}, err
-	}
-	if !ok {
-		return ReissueEndpointResult{}, fmt.Errorf("%w: generation %d", policyapply.ErrNoInForceListSet, gen)
-	}
-	inC, err := listset.Compile(inLS)
-	if err != nil {
-		return ReissueEndpointResult{}, fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
 	}
 	if parts := strings.Split(sender, "."); len(parts) != 3 || parts[0] != d.Owner {
 		return ReissueEndpointResult{}, fmt.Errorf("endpoint %q is not an address of owner %q", sender, d.Owner)
 	}
 	inForce := false
-	for _, e := range inC.Endpoints {
+	for _, e := range in.compiled.Endpoints {
 		if e.Sender == sender {
 			inForce = true
 		}
@@ -164,74 +164,129 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 
 	scoped := func(context.Context) (nkeys.KeyPair, error) { return d.Keys.EndpointKey(sender, false) }
 	var last ReissueEndpointResult
-	write := func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (ReissueWritten, error) {
-		// The account is read, written and proved under the key-store lock, as a delete does it. Lock order: the ledger
-		// lock, then the name's lock, then this one.
-		var w policyapply.EndpointWritten
-		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
-			w, err = policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
-				Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
-				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
-				// record is the caller's last step before the push: after every check that can refuse with nothing
-				// changed but the compare, which nothing that waits may follow. The lease is asked before it, so that a
-				// lost one records nothing, and again after it, since the write of a record can take long.
-				BeforeCompare: func(ctx context.Context) error {
-					if err := d.Ledger.CheckLease(ctx); err != nil {
-						return err
-					}
-					if err := record(ctx); err != nil {
-						return err
-					}
-					return d.Ledger.CheckLease(ctx)
-				},
-				// The record written becomes the one in force: nothing mash put in it may be missing from it. A reissue
-				// removes no key, so no endpoint is excepted.
-				CheckBase: func(base string) error {
-					return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, "", "")
-				},
-				// The record that follows the push must fit the ledger: refuse before the servers change.
-				BeforePush: func(tok string) error {
-					return d.Ledger.CheckReplaceSize(cur, policyapply.InForceDetail{JWT: tok, ListSet: &inLS, Received: rcv})
-				},
-			})
-			return err
-		})
-		if err != nil {
-			var se *policyapply.EndpointSizeError
-			if errors.As(err, &se) {
-				return ReissueWritten{}, &CreateSizeError{EndpointSizeError: se, Limit: accountLimit(d.Limits)}
-			}
-			var pe *policyapply.PartialWriteError
-			if errors.As(err, &pe) && pe.URLs == nil {
-				pe.URLs = d.URLs
-			}
-			if pe == nil && w.Token != "" && !w.Done { // the push began
-				return ReissueWritten{}, &PushError{Err: err}
-			}
-			return ReissueWritten{}, err
+	write := func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (ReissueWritten, error) {
+		out, err := revokeWrite(ctx, d, in, sender, users, at, false, record)
+		if err == nil {
+			last = ReissueEndpointResult{Proved: out.Proved, Servers: out.Servers, Done: out.Done, Generation: int(gen)}
 		}
-		// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on. A rerun still repairs the
-		// ledger when an earlier run was stopped before it replaced the record in force.
-		replace := !w.Done
-		if w.Done {
-			inJWT, err := d.Ledger.InForceJWT()
-			if err != nil {
-				return ReissueWritten{}, &LedgerUpdateError{Err: err}
-			}
-			replace = inJWT != w.Token
-		}
-		if replace {
-			if err := d.Ledger.ReplaceInForce(ctx, gen, cur, policyapply.InForceDetail{JWT: w.Token, ListSet: &inLS, Received: rcv}); err != nil {
-				return ReissueWritten{}, &LedgerUpdateError{Err: err}
-			}
-		}
-		out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done}
-		if out.Servers == 0 {
-			out.Proved = out.Servers
-		}
-		last = ReissueEndpointResult{Proved: out.Proved, Servers: out.Servers, Done: out.Done, Generation: int(gen)}
-		return out, nil
+		return out, err
 	}
 	err = run(ctx, scoped, write)
 	return last, err
+}
+
+// inForceState is the generation in force as an account write at that generation needs it.
+type inForceState struct {
+	rec      listset.Record
+	received []byte
+	listSet  listset.ListSet
+	compiled *listset.Compiled
+}
+
+// readInForce reads generation gen from the ledger, under its lock: an error when another one is in force, when one is
+// pending, and when a part of it is not kept.
+func readInForce(ledger policyapply.ReceivedLedger, gen uint64) (inForceState, error) {
+	cur, err := ledger.InForce()
+	if err != nil {
+		return inForceState{}, err
+	}
+	if cur.Generation != gen {
+		return inForceState{}, &CreateMovedError{Expected: gen, Now: cur.Generation}
+	}
+	if gen == 0 || gen > math.MaxInt {
+		return inForceState{}, fmt.Errorf("no policy is in force (generation %d)", gen)
+	}
+	if pend, ok, err := ledger.Pending(); err != nil {
+		return inForceState{}, err
+	} else if ok && pend.Generation > cur.Generation {
+		return inForceState{}, &CreatePendingError{Generation: pend.Generation}
+	}
+	rcv, err := ledger.InForceReceived()
+	if err != nil {
+		return inForceState{}, err
+	}
+	inLS, ok, err := ledger.InForceListSet()
+	if err != nil {
+		return inForceState{}, err
+	}
+	if !ok {
+		return inForceState{}, fmt.Errorf("%w: generation %d", policyapply.ErrNoInForceListSet, gen)
+	}
+	inC, err := listset.Compile(inLS)
+	if err != nil {
+		return inForceState{}, fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
+	}
+	return inForceState{rec: cur, received: rcv, listSet: inLS, compiled: inC}, nil
+}
+
+// revokeWrite revokes users, keys of the endpoint sender, at time at in one account write, proved on every server, and
+// replaces the record in force at the same generation. The caller holds the ledger lock. record is called as the last
+// step before the push. keysOnly is as in policyapply.RevokeUsersInput. The errors are those of ReissueEndpoint's write.
+func revokeWrite(ctx context.Context, d reissueDeps, in inForceState, sender string, users []string, at time.Time, keysOnly bool,
+	record func(context.Context) error) (ReissueWritten, error) {
+	// The account is read, written and proved under the key-store lock, as a delete does it. Lock order: the ledger
+	// lock, then the name's lock, then this one.
+	var w policyapply.EndpointWritten
+	err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
+		w, err = policyapply.RevokeEndpointUsers(ctx, policyapply.RevokeUsersInput{
+			Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, Users: users, At: at, KeysOnly: keysOnly, Owner: d.Owner, Account: d.Account,
+			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
+			// record is the caller's last step before the push: after every check that can refuse with nothing
+			// changed but the compare, which nothing that waits may follow. The lease is asked before it, so that a
+			// lost one records nothing, and again after it, since the write of a record can take long.
+			BeforeCompare: func(ctx context.Context) error {
+				if err := d.Ledger.CheckLease(ctx); err != nil {
+					return err
+				}
+				if err := record(ctx); err != nil {
+					return err
+				}
+				return d.Ledger.CheckLease(ctx)
+			},
+			// The record written becomes the one in force: nothing mash put in it may be missing from it. A reissue
+			// removes no key, so no endpoint is excepted.
+			CheckBase: func(base string) error {
+				return committedRecordRevoking(ctx, d.Ledger, d.Keys, d.Issued, in.compiled, base, "", "", users, at)
+			},
+			// The record that follows the push must fit the ledger: refuse before the servers change.
+			BeforePush: func(tok string) error {
+				return d.Ledger.CheckReplaceSize(in.rec, policyapply.InForceDetail{JWT: tok, ListSet: &in.listSet, Received: in.received})
+			},
+		})
+		return err
+	})
+	if err != nil {
+		var se *policyapply.EndpointSizeError
+		if errors.As(err, &se) {
+			return ReissueWritten{}, &CreateSizeError{EndpointSizeError: se, Limit: accountLimit(d.Limits)}
+		}
+		var pe *policyapply.PartialWriteError
+		if errors.As(err, &pe) && pe.URLs == nil {
+			pe.URLs = d.URLs
+		}
+		if pe == nil && w.Token != "" && !w.Done { // the push began
+			return ReissueWritten{}, &PushError{Err: err}
+		}
+		return ReissueWritten{}, err
+	}
+	// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on. A rerun still repairs the
+	// ledger when an earlier run was stopped before it replaced the record in force.
+	replace := !w.Done
+	if w.Done {
+		inJWT, err := d.Ledger.InForceJWT()
+		if err != nil {
+			return ReissueWritten{}, &LedgerUpdateError{Err: err}
+		}
+		replace = inJWT != w.Token
+	}
+	if replace {
+		if err := d.Ledger.ReplaceInForce(ctx, in.rec.Generation, in.rec, policyapply.InForceDetail{JWT: w.Token, ListSet: &in.listSet, Received: in.received}); err != nil {
+			return ReissueWritten{}, &LedgerUpdateError{Err: err}
+		}
+	}
+	out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done}
+	if out.Servers == 0 {
+		out.Proved = out.Servers
+	}
+	return out, nil
 }

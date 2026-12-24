@@ -33,6 +33,7 @@ type fakeReissueEngine struct {
 	calls    []string
 	gens     []uint64
 	users    []string
+	writes   [][]string // the keys of each write
 	ats      []time.Time
 	loaded   []nkeys.KeyPair
 	closed   int
@@ -51,8 +52,8 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 		}
 		return kp, err
 	}
-	write := func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (engine.ReissueWritten, error) {
-		f.users, f.ats = append(f.users, user), append(f.ats, at)
+	write := func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (engine.ReissueWritten, error) {
+		f.users, f.ats, f.writes = append(f.users, users...), append(f.ats, at), append(f.writes, users)
 		if f.writeErr != nil {
 			return engine.ReissueWritten{}, f.writeErr
 		}
@@ -754,20 +755,19 @@ func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 	}
 }
 
-// The account write of a reissue under a policy revokes only the key it replaces: an earlier key that a server still
-// accepts is cancelled after it, by itself, with the ordinary revocation.
-func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
+// A reissue under a policy cancels the earlier keys a server still accepts in the write that revokes the old key: one
+// write of the account, by the engine, and no ordinary revocation. A write that failed is finished by the same command.
+func TestReissueUnderPolicyCancelsALostEarlierKeyInTheSameWrite(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, firstPub := createUnderPolicy(t, s, "lost")
-	fake, _ := fakeReissue(t, s, true)
+	fake, calls := fakeReissue(t, s, true)
 	a := ad("lost")
-	_, secondFile, _ := epKey(t, dir, "second")
+	secondPub, secondFile, _ := epKey(t, dir, "second")
 	if out, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "second.join"), "--public-key", secondFile); code != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
-	second := fake.users
-	calls := fakeRevoke(t, nil)
+	fake.writes = nil
 	thirdPub, thirdFile, _ := epKey(t, dir, "third")
 	lost := lostOnly(firstPub)
 	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
@@ -778,18 +778,66 @@ func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
 	})
 	args := []string{"endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "third.join"), "--public-key", thirdFile}
 	out, se, code := s.run(append(args, "--dry-run")...)
-	if code != 0 || !strings.Contains(out, "Would cancel an earlier key of "+a.String()+" again") || len(*calls) != 0 || len(fake.users) != len(second) {
-		t.Fatalf("dry run: exit %d, stdout %q, stderr %q", code, out, se)
+	if code != 0 || !strings.Contains(out, "Would cancel an earlier key of "+a.String()+" again") || len(fake.writes) != 0 {
+		t.Fatalf("dry run: exit %d, stdout %q, stderr %q, writes %v", code, out, se, fake.writes)
 	}
+	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
+	if out, _, code = s.run(args...); code != 1 || out != "" {
+		t.Fatalf("a failed write: exit %d, stdout %q", code, out)
+	}
+	fake.writes, fake.writeErr = nil, nil
 	out, se, code = s.run(args...)
 	if code != 0 || !strings.Contains(out, "Cancelled an earlier key of "+a.String()+" again") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
-	if len(fake.users) != len(second)+1 {
-		t.Errorf("write users %v", fake.users)
+	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{secondPub, firstPub}) {
+		t.Errorf("writes %v, want one of %s and %s", fake.writes, secondPub, firstPub)
 	}
-	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{firstPub}) {
-		t.Errorf("ordinary revocations %+v, want the lost key %s alone", *calls, firstPub)
+	if len(*calls) != 0 {
+		t.Errorf("ordinary revocations %+v", *calls)
+	}
+}
+
+// A reissue that finishes a stopped one has no old key to revoke (the directory names the new one already): it cancels the earlier keys in a
+// write of the engine too.
+func TestReissueUnderPolicyWithoutRotationCancelsALostEarlierKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "lost")
+	fake, calls := fakeReissue(t, s, true)
+	a := ad("lost")
+	secondPub, secondFile, _ := epKey(t, dir, "second")
+	if out, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "second.join"), "--public-key", secondFile); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	// The run was stopped after the directory moved to the new key and before the join file was written.
+	join := filepath.Join(dir, "second.join")
+	if err := os.Rename(join, join+".done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(join+".pending", epMarker(secondPub, a, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.writes = nil
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == secondPub {
+			return apply.KeyRevocationTimes{}, nil
+		}
+		return lost(p)
+	})
+	args := []string{"endpoint", "reissue", a.String(), "--out", join, "--public-key", secondFile}
+	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
+	if out, _, code := s.run(args...); code != 1 || out != "" {
+		t.Fatalf("a failed write: exit %d, stdout %q", code, out)
+	}
+	fake.writes, fake.writeErr = nil, nil
+	out, se, code := s.run(args...)
+	if code != 0 || !strings.Contains(out, "Cancelled an earlier key of "+a.String()+" again") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{firstPub}) || len(*calls) != 0 {
+		t.Errorf("writes %v, ordinary revocations %v; want one write of %s", fake.writes, *calls, firstPub)
 	}
 }
 
