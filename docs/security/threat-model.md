@@ -142,7 +142,7 @@ change that widens or narrows what is reachable fails it, and the maintainer who
 | `$SRV.INFO.agents`, `$SRV.PING` and the rest of `$SRV.>` | accepted | yes: delivered to every sender (each subscribes to `$SRV.>`) | Discovery and live prompts are service requests to every endpoint ([ADR 0007](../decisions/0007-one-nats-user-per-endpoint-least-privilege.md)). |
 | `_INBOX.<own flat name>.<id>`, its own heartbeat, its own inbox consumer, its own lease key | accepted | no | Fixed lines naming only the sender ([ADR 0009](../decisions/0009-one-inbox-stream-and-consumer-per-endpoint.md)). |
 | `$JS.API.INFO`, `$JS.API.STREAM.INFO.KV_mash-directory`, `$JS.API.DIRECT.GET.KV_mash-directory.>`, `$JS.API.STREAM.INFO.KV_mash-leases` | accepted | no: server API reads; the directory is readable by every sender | Needed to resolve names and read the lease bucket state; read only. |
-| Another address's lease key (`$KV.mash-leases.<flat>`), a read of it, and any write to `$KV.mash-directory.>` | refused | no | A sender writes only its own lease and never the directory. |
+| Another address's lease key (`$KV.mash-leases.<flat>`), a read of it, and any write to `$KV.mash-directory.>` | refused | no | A sender has permission to write only its own lease, never the directory. |
 | Another address's inbox stream: `STREAM.INFO`, `CONSUMER.INFO`, `CONSUMER.CREATE`, `CONSUMER.DURABLE.CREATE`, `CONSUMER.MSG.NEXT`, `$JS.ACK`, `STREAM.MSG.GET`, `DIRECT.GET`, `STREAM.DELETE`, `STREAM.PURGE` | refused | no | Every JetStream line names the sender's own inbox stream only. |
 | Another address's heartbeat | refused | no | Publish only to its own heartbeat. |
 
@@ -158,7 +158,7 @@ Subscribing to another address's inbox, prompt and status subjects, or to a wide
 |---|---|---|---|---|
 | Server or provider reads all mail | I | None at the mail layer. SAP leaves end-to-end encryption out of scope (`SAP:L17-L22`) and confidentiality to TLS and accounts (`SAP:L1058`). | Bodies are plaintext in streams for 30 days (`store.go:18`). On Synadia Cloud the provider can read them (inferred). JetStream encryption at rest protects disks, not a live operator ([NATS docs](https://docs.nats.io/running-a-nats-service/nats_admin/jetstream_admin/encryption_at_rest)). | M |
 | Server or provider forges `[verified]` mail | S | Out of scope by policy (`SECURITY.md:42,44`). | Four routes, any one enough: it holds or can mint users from the account signing key (on Synadia Cloud, the quickstart script creates users under a signing-key group whose seed Synadia holds, `scripts/quickstart-synadia.sh:216-218`, inferred); it can rewrite the directory (S2), from 0.6.6 only with the account's identity key; it sets the store time that decides `[stale]` (`mail.go:91-94`); and it can obtain signatures through the connect nonce (`SAP:L1056`). The README's "verified senders" promise (`README.md:51`) silently depends on trusting the server. | H (if the server is not yours) |
-| Directory rewritten by an admin credential holder | S, E | Endpoints cannot write the directory (`permissions.go:35-36`). The quickstart script deletes its temporary admin user on every exit (`scripts/quickstart-synadia.sh:140-176,378`, `docs/synadia.md:10`). | The manual path tells operators to create a full-access admin user and keep its creds on disk (`docs/operations.md:17-23`). | M |
+| Directory rewritten by an admin credential holder | S, E | Endpoints have no permission to write the directory (`permissions.go:35-36`). A record that one wrote all the same is refused, because the administrator's key did not sign it ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)). The quickstart script deletes its temporary admin user on every exit (`scripts/quickstart-synadia.sh:140-176,378`, `docs/synadia.md:10`). | The manual path tells operators to create a full-access admin user and keep its creds on disk (`docs/operations.md:17-23`). | M |
 | Deprovisioned or stolen user keeps access | E | Deprovision fences the name and removes record and stream (`internal/admin/admin.go:332-351`). | It does not revoke the user (`cmd/mash/admin.go:113`, `SECURITY.md:53`). The script creates users with no expiry and unlimited subs, data and payload (`scripts/quickstart-synadia.sh:270-271`). A revoked-later user can still publish to every peer (as `[unknown-signer]`) and, combined with 5.3's signing oracle, can deliver mail signed by someone else. | M |
 | Owners in one account are not isolated | I | Owners are separated by subject only (`permissions.go:22-24,46`). | All endpoints read every directory record, of every owner (`permissions.go:35-36`): names, user keys, notes. Two owners cannot both use a name (inferred from shared stream names, `internal/store/store.go:46`). | L |
 | Archive leaf node (planned) | I | Not built (`docs/specs/2026-10-21-mash-design.md:317`). | One stream sourcing every inbox would be the single most valuable target. Needs its own model before it ships. | n/a |
@@ -351,8 +351,11 @@ Custody rule: the account signing key, and every key above it, stay with the min
   creds file readable by others is refused when read. It holds the endpoint's user JWT and seed.
 - Held by: the host that runs that one endpoint.
 - A holder can: be that endpoint: connect as it, send mail within the permissions of its user, read its inbox, and sign
-  `Agent-Sender` headers with its seed. It cannot mint, read or write the directory's records beyond reading them, and
-  has no access to the issue record: its permissions grant nothing on `mash-issued` (a test asserts it).
+  `Agent-Sender` headers with its seed. It cannot mint. It has
+  permission to read the directory's records, not to write them, and none on the issue record: nothing is granted on
+  `mash-issued` (a test asserts it). An endpoint can still overwrite or delete another's record
+  ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)); mash refuses a record that
+  another endpoint wrote, because the administrator's key did not sign it.
 - If it leaks: `mashctl endpoint delete ADDRESS` revokes the user key (it also removes the record and inbox); the old key stays
   revoked, and a new credential for the address needs a new user key.
 
