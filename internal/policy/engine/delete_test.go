@@ -77,7 +77,7 @@ func newDeleteWorld(t *testing.T, endpoints []string, servers ...string) *delete
 			t.Fatal(err)
 		}
 	}
-	rem := &fakeRemover{tok: w.accountToken(t, 0), from: w.agreed}
+	rem := &fakeRemover{tok: w.agreed, from: w.agreed}
 	dw := &deleteWorld{createWorld: w, rem: rem}
 	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, Issued: w.issued, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
 		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
