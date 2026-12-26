@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +36,10 @@ func optionsFromEnv() (Options, error) {
 	if se := config.CheckSkipEncryption(lookup, home); se != nil {
 		return Options{}, apiErr(se)
 	}
-	cfg, err := config.Load(lookup, home)
+	var warnings []string
+	cfg, err := config.LoadWarnTo(lookup, home, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
 	var several *config.SeveralEndpointsError
 	switch {
 	case errors.As(err, &several):
@@ -56,7 +60,8 @@ func optionsFromEnv() (Options, error) {
 	return Options{Address: id.String(), Servers: servers, Credentials: cfg.Creds,
 		CA: cfg.TLSCA, Cert: cfg.TLSCert, Key: cfg.TLSKey,
 		DangerouslySkipEncryption: cfg.SkipEncryption, nameRule: cfg.NameRule,
-		openTimeout: cfg.OpenTimeout, callTimeout: cfg.CallTimeout}, nil
+		openTimeout: cfg.OpenTimeout, callTimeout: cfg.CallTimeout,
+		configWarnings: warnings}, nil
 }
 
 // config checks o and is the configuration that the core opens it with. It has no state directory: the package writes
@@ -143,6 +148,10 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only now is o.Address, which each record carries, known to be an address and no secret.
+	for _, w := range o.configWarnings {
+		o.coreLog().Print(w)
+	}
 	// The core reports every unusable creds file as text; reading it here first tells these failures from the others.
 	raw, err := config.ReadCredsFile(cfg.Creds)
 	if err == nil {
@@ -157,10 +166,16 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		octx, cancel = context.WithTimeout(ctx, cfg.OpenTimeout)
 		defer cancel()
 	}
+	// A version stamped into the binary at its build stays. Otherwise the module's is given to this endpoint alone.
+	var version, commit string
+	if endpoint.CurrentVersion() == endpoint.DevVersion {
+		bi, _ := debug.ReadBuildInfo()
+		version, commit = moduleBuild(bi)
+	}
 	ep, err := endpoint.OpenClientWith(octx, cfg,
 		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog(), NoRecords: true,
 			// Always: Who and Ask count the answers that the mash command counts.
-			VerifyDiscovery: discovery.VerifyView})
+			VerifyDiscovery: discovery.VerifyView, Version: version, Commit: commit})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)

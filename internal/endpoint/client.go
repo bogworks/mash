@@ -71,6 +71,9 @@ type ClientOptions struct {
 	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
 	// state directory is an error.
 	NoRecords bool
+	// Version and Commit are the build this endpoint reports, in its service registration and its lease. An empty
+	// Version: both are the process's, CurrentVersion and CurrentCommit. A Version must be valid SemVer.
+	Version, Commit string
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool

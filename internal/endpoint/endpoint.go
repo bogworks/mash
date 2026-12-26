@@ -68,7 +68,8 @@ type Endpoint struct {
 
 	// duplicateWindow overrides store.InboxDuplicateWindow for the seen set (tests that shorten the stream's window).
 	duplicateWindow time.Duration
-	endDiscovery    bool // ClientOptions.EndDiscoveryWithContext
+	endDiscovery    bool   // ClientOptions.EndDiscoveryWithContext
+	version, commit string // ClientOptions.Version and Commit; read with build
 
 	cfg config.Config
 	// session is who takes and holds the lease, as TakeNameAs was told.
@@ -320,10 +321,11 @@ func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
 	id := e.session
+	version, commit := e.build()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
 		Since: time.Now().UTC().Format(time.RFC3339), Started: started.UTC().Format(time.RFC3339Nano), LaunchToken: e.cfg.LaunchToken,
-		Version: CurrentVersion(), Commit: CurrentCommit(), MCPSeen: unixRFC3339(e.mcpSeen.Load())}
+		Version: version, Commit: commit, MCPSeen: unixRFC3339(e.mcpSeen.Load())}
 	if n, ok := e.waking.snapshot(); ok {
 		lv.WakingPending, lv.WakingPendingAt = n, wakingClock().UTC().Format(time.RFC3339)
 	}
@@ -576,6 +578,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
 		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
 		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
+		version: opts.Version, commit: opts.Commit,
 		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {
