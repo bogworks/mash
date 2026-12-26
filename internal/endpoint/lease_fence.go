@@ -228,8 +228,8 @@ func (e *Endpoint) dropHeld(h *held) {
 	if len(h.msgs) == 0 || !e.leaseGone.Load() {
 		return
 	}
-	if e.spool != nil {
-		u, err := e.spool.LockContext(h.lockCtx())
+	if e.delivery.spool != nil {
+		u, err := e.delivery.spool.LockContext(h.lockCtx())
 		if err != nil {
 			e.log.Printf("spool: %v", err)
 			return // retried at the next tick
@@ -238,8 +238,8 @@ func (e *Endpoint) dropHeld(h *held) {
 	}
 	n := 0
 	for seq, p := range h.msgs {
-		if e.spool != nil {
-			if err := e.spool.Discard(seq); err != nil {
+		if e.delivery.spool != nil {
+			if err := e.delivery.spool.Discard(seq); err != nil {
 				e.log.Printf("%v", err)
 				continue
 			}

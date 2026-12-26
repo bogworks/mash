@@ -175,7 +175,7 @@ func TestQueueJobsUseQueueRunners(t *testing.T) {
 		"ci.yml/test":                   linuxLabels,
 		"ci.yml/test-policy":            linuxLabels,
 		"ci.yml/reproducible":           linuxLabels,
-		"ci.yml/adr-numbers":            linuxLabels,
+		"ci.yml/adr-numbers":            gateLabels,
 		"ci.yml/docs-lint":              gateLabels,
 		"ci.yml/full-tier":              gateLabels,
 		"ci.yml/pr-check":               gateLabels,

@@ -66,7 +66,7 @@ func (r *restartRig) untilUnread(ep *Endpoint, what string, n uint64) {
 	r.t.Helper()
 	untilWithin(r.t, waitBound, what, func() bool { return unread(r.t, ep) == n }, func() string {
 		return fmt.Sprintf("%d unread, want %d; %d waiting, %d held, lease confirmed %v", unread(r.t, ep), n,
-			len(waiting(r.t, r.sp)), ep.heldN.Load(), ep.verdict() == verdictHeld)
+			len(waiting(r.t, r.sp)), ep.delivery.heldN.Load(), ep.verdict() == verdictHeld)
 	})
 }
 

@@ -126,7 +126,7 @@ func (h *hookless) woke(proven bool) {
 // runs after the call, so only a call that has ended can show that its hook did not run. Calls before the spool was
 // bound are not the evidence of this serve.
 func (e *Endpoint) ToolCalled(at time.Time) {
-	h := &e.hl
+	h := &e.delivery.hl
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.bound || !h.armed || at.Before(h.since) {
@@ -143,10 +143,10 @@ func (e *Endpoint) ToolCalled(at time.Time) {
 // Hookless reports whether no hook runs in this session, counting the call being made now as one that ends now, and
 // how many wakes have been sent with no hook run. Used by the status tool.
 func (e *Endpoint) Hookless() (Hookless, int) {
-	st := e.hl.state(time.Now())
-	e.hl.mu.Lock()
-	defer e.hl.mu.Unlock()
-	return st, e.hl.wakes
+	st := e.delivery.hl.state(time.Now())
+	e.delivery.hl.mu.Lock()
+	defer e.delivery.hl.mu.Unlock()
+	return st, e.delivery.hl.wakes
 }
 
 // MarkRead marks a held message drained, so serve acks it, once the read tool has shown the model its body, in two
@@ -155,9 +155,9 @@ func (e *Endpoint) Hookless() (Hookless, int) {
 // waiting in the spool: no hook will show it. In every other state it does nothing, and the message stays held until
 // a hook shows it. It reports whether it drained. Call it only after a successful Read; the inbox tool never calls it.
 func (e *Endpoint) MarkRead(seq MsgRef) bool {
-	e.hl.mu.Lock()
-	sp, bound := e.hl.sp, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	if !bound {
 		return false
 	}
@@ -165,7 +165,7 @@ func (e *Endpoint) MarkRead(seq MsgRef) bool {
 	listed := sp.IsListed(seq)
 	// No extra time: the call that is reading has been recorded (ToolCalled), and the time its result took to write
 	// is not a second call.
-	if !listed && e.hl.state(time.Time{}) != HooklessProven {
+	if !listed && e.delivery.hl.state(time.Time{}) != HooklessProven {
 		return false
 	}
 	// Under the spool lock, as a hook's drain is: the message is either waiting or already drained.
