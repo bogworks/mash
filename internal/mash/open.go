@@ -1,9 +1,13 @@
 package mash
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -50,7 +54,8 @@ func optionsFromEnv() (Options, error) {
 	}
 	return Options{Address: id.String(), Servers: servers, Credentials: cfg.Creds,
 		CA: cfg.TLSCA, Cert: cfg.TLSCert, Key: cfg.TLSKey,
-		DangerouslySkipEncryption: cfg.SkipEncryption, nameRule: cfg.NameRule}, nil
+		DangerouslySkipEncryption: cfg.SkipEncryption, nameRule: cfg.NameRule,
+		openTimeout: cfg.OpenTimeout, callTimeout: cfg.CallTimeout}, nil
 }
 
 // config checks o and is the configuration that the core opens it with. It has no state directory: the package writes
@@ -94,8 +99,9 @@ func (o Options) config() (config.Config, error) {
 	return config.Config{URL: url, Owner: id.Owner, Group: id.Group, Name: id.Instance, Creds: o.Credentials,
 		TLSCA: o.CA, TLSCert: o.Cert, TLSKey: o.Key, SkipEncryption: o.DangerouslySkipEncryption, NameRule: o.nameRule,
 		SettleMS: 100, BatchMsgs: 10, BatchBytes: 16384, IdleWake: 45 * time.Second, RelayWindow: config.DefaultRelayWindow,
-		OpenTimeout: config.DefaultOpenTimeout, CallTimeout: config.DefaultCallTimeout,
-		WakeCount: config.DefaultWakeCount, WakeAge: config.DefaultWakeAge, WakeAgeText: config.DefaultWakeAgeText,
+		OpenTimeout: cmp.Or(o.openTimeout, config.DefaultOpenTimeout),
+		CallTimeout: cmp.Or(o.callTimeout, config.DefaultCallTimeout),
+		WakeCount:   config.DefaultWakeCount, WakeAge: config.DefaultWakeAge, WakeAgeText: config.DefaultWakeAgeText,
 		Limits: store.DefaultLimits()}, nil
 }
 
@@ -123,6 +129,14 @@ func serversError(err error) error {
 	return fmt.Errorf("mash: Options.Servers: %q is not an address with TLS: %s", address, fix)
 }
 
+// coreLog is o.Log as the logger the core writes to; with no Log it writes nowhere.
+func (o Options) coreLog() *log.Logger {
+	if o.Log == nil {
+		return log.New(io.Discard, "", 0)
+	}
+	return slog.NewLogLogger(o.Log.With("endpoint", o.Address).Handler(), slog.LevelWarn)
+}
+
 func open(ctx context.Context, o Options) (*Endpoint, error) {
 	cfg, err := o.config()
 	if err != nil {
@@ -131,7 +145,7 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 	// The core reports every unusable creds file as text; reading it here first tells these failures from the others.
 	raw, err := config.ReadCredsFile(cfg.Creds)
 	if err == nil {
-		err = natsauth.CheckCreds(cfg.Creds, raw)
+		_, err = sap.IdentityFromCredsAt(cfg.Creds, raw) // also that the JWT and the seed belong together
 	}
 	if err != nil {
 		return nil, apiErr(&credsFileError{err})
@@ -139,11 +153,11 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 	octx := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		octx, cancel = context.WithTimeout(ctx, config.DefaultOpenTimeout)
+		octx, cancel = context.WithTimeout(ctx, cfg.OpenTimeout)
 		defer cancel()
 	}
-	// Options.Log is not used yet: the core still prints by itself.
-	ep, err := endpoint.OpenClientWith(octx, cfg, endpoint.ClientOptions{})
+	ep, err := endpoint.OpenClientWith(octx, cfg,
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, Log: o.coreLog()})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)
@@ -152,7 +166,10 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		if dl, _ := octx.Deadline(); !time.Now().Before(dl) && !errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("%w (%w)", err, context.DeadlineExceeded)
 		}
+		if len(o.Servers) > 1 {
+			return nil, severalServers(apiErr(err))
+		}
 		return nil, apiErr(err)
 	}
-	return &Endpoint{ep: ep}, nil
+	return &Endpoint{ep: ep, callTimeout: cfg.CallTimeout}, nil
 }

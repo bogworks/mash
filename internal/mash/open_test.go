@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
@@ -232,9 +233,42 @@ func TestOpenSeveralServers(t *testing.T) {
 	t.Parallel()
 	d := start(t, testenv.Options{})
 	o, _ := d.add(t, alice)
-	o.Servers = []string{"nats://" + closedAddr(t), d.env.URL}
+	closed := "nats://" + closedAddr(t)
+	o.Servers = []string{closed, d.env.URL}
 	for range 6 { // the client picks the order
 		openOK(t, o)
+	}
+	o.Servers = []string{d.env.URL, closed}
+	for range 6 {
+		openOK(t, o)
+	}
+}
+
+// With several servers the client reports one server's error only, and the text says so.
+func TestOpenSeveralServersUnreachable(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	o, user := d.add(t, alice)
+	const says = "only one server's error is known"
+	one, two := "nats://"+closedAddr(t), "nats://"+closedAddr(t)
+
+	o.Servers = []string{one, two}
+	err := openFails(t, context.Background(), o, ErrUnreachable)
+	if !strings.Contains(err.Error(), says) || !errors.Is(err, nats.ErrNoServers) {
+		t.Errorf("two servers: %q", err)
+	}
+	o.Servers = []string{one}
+	if err := openFails(t, context.Background(), o, ErrUnreachable); strings.Contains(err.Error(), says) {
+		t.Errorf("one server: %q", err)
+	}
+
+	d.env.Revoke(t, user)
+	o.Servers = []string{d.env.URL, one}
+	for range 8 { // the client picks the order
+		_, err := Open(context.Background(), o)
+		if !errors.Is(err, ErrCredentials) && (!errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), says)) {
+			t.Fatalf("a refusing and a closed server: %v", err)
+		}
 	}
 }
 
@@ -330,6 +364,12 @@ func TestOpenRecordNotRead(t *testing.T) {
 	err := openFails(t, within(t, 3*time.Second), o, ErrUnreachable)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "could not be read") {
 		t.Errorf("%q", err)
+	}
+	// A server answered, so nothing is said of the others.
+	o.Servers = []string{d.env.URL, "nats://" + closedAddr(t)}
+	err = openFails(t, within(t, 3*time.Second), o, ErrUnreachable)
+	if !strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "server's error") {
+		t.Errorf("two servers: %q", err)
 	}
 }
 

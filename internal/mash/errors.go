@@ -3,6 +3,7 @@ package mash
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"syscall"
@@ -10,8 +11,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // apiError is an error of this package: its text, the sentinel it answers to (nil: none) and the cause.
@@ -51,14 +54,46 @@ func apiErr(err error) error {
 	}
 	var missing *endpoint.CredsMissingError
 	var file *credsFileError
+	var reread *natsauth.CredsFileError // the same, found when the connection came back
+	var timeout *endpoint.SendTimeoutError
+	var publish *endpoint.PublishError
+	var refused *endpoint.RefusedError
+	var unknown *endpoint.NoEndpointError
+	var suspended *endpoint.RecipientSuspendedError
+	var large *endpoint.TooLargeError
+	var origin *endpoint.RelayOriginError
 	switch {
+	// Before context.Canceled: a send that the caller cancels may be stored, and errors.Is still finds the cancel.
+	case errors.As(err, &timeout):
+		return &UncertainError{Key: timeout.Key, Err: timeout.Err, ambiguous: timeout.Ambiguous}
+	case errors.As(err, &publish) && mayBeStored(publish.Err):
+		return &UncertainError{Key: publish.Key, Err: publish.Err}
+	case errors.As(err, &refused):
+		return &apiError{text: fmt.Sprintf("mash: the server does not allow mail to %s; ask the administrator what the "+
+			"endpoint may do. A refusal can rarely belong to an earlier send, so this mail may still have been stored: "+
+			"a send with the Key %q within 2 minutes stores it once", sap.Display(refused.To), refused.Key),
+			kind: ErrNotAllowed, cause: err}
+	case errors.As(err, &unknown):
+		return &apiError{text: fmt.Sprintf("mash: no endpoint has the address %s; check it, for example with Who",
+			echo.Quote(unknown.Name)), kind: ErrNoEndpoint, cause: err}
+	case errors.As(err, &suspended):
+		return &apiError{text: "mash: the mailbox of " + suspended.To + " takes no mail at the moment; " +
+			"try later, or ask the administrator", cause: err}
+	case errors.As(err, &large):
+		return &apiError{text: fmt.Sprintf("mash: the text is too long: the mail is %d bytes with its headers and the "+
+			"limit is %d; send a shorter text, or put the content in a file and send its path", large.Size, large.Limit),
+			kind: ErrTooLarge, cause: err}
+	case errors.As(err, &origin):
+		return originError(origin)
 	case errors.Is(err, context.Canceled):
 		return as(nil, "")
 	case endpoint.TLSFailure(err) != nil:
 		return tlsError(endpoint.TLSFailure(err), err)
+	case errors.Is(err, natsauth.ErrOtherUser): // before the general credentials cases: new ones would not help here
+		return as(ErrCredentials, "the credentials file has another key now; Close this Endpoint and Open a new one")
 	case endpoint.IsAuthFailure(err):
 		return as(ErrCredentials, "the server refuses the credentials; ask the administrator for new ones")
-	case errors.As(err, &file), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
+	case errors.As(err, &file), errors.As(err, &reread), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
 		return as(ErrCredentials, "the credentials file cannot be used; check Options.Credentials")
 	case errors.Is(err, endpoint.ErrCredsMismatch):
 		return as(ErrCredentials, "the credentials are not this endpoint's; check Options.Address and Options.Credentials")
@@ -78,9 +113,41 @@ func apiErr(err error) error {
 		return &apiError{text: "mash: the endpoint's directory record could not be read; try again: " + why,
 			kind: ErrUnreachable, cause: err}
 	case unreachable(err):
-		return as(ErrUnreachable, "the server cannot be reached; check Options.Servers and that the server runs")
+		return as(ErrUnreachable, cannotReach)
 	}
 	return as(nil, "")
+}
+
+const cannotReach = "the server cannot be reached; check Options.Servers and that the server runs"
+
+// severalServers adds to "cannot be reached" from Open with several servers that the NATS client reports one of them.
+func severalServers(err error) error {
+	if e, ok := err.(*apiError); ok {
+		if detail, found := strings.CutPrefix(e.text, "mash: "+cannotReach); found {
+			e.text = "mash: " + cannotReach + "; only one server's error is known and another may have refused " +
+				"the connection, so try each server alone in Options.Servers" + detail
+		}
+	}
+	return err
+}
+
+// mayBeStored reports whether a publish that failed with err may have reached the server: the connection ended while
+// the answer was awaited (the client has one error for closed before and after), or the answer was not understood.
+func mayBeStored(err error) bool {
+	return errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
+		errors.Is(err, jetstream.ErrInvalidJSAck)
+}
+
+// originError words a mail that cannot be forwarded. A failure to read it that is not its absence keeps its own kind.
+func originError(e *endpoint.RelayOriginError) error {
+	what := "names no sender, so it cannot be passed on"
+	if e.Cause != nil {
+		if !errors.Is(e.Cause, jetstream.ErrMsgNotFound) {
+			return apiErr(e.Cause)
+		}
+		what = "is not in this mailbox"
+	}
+	return &apiError{text: fmt.Sprintf("mash: SendOptions.Forwards: the mail #%d %s", e.Seq, what), cause: e}
 }
 
 // said is the text of err without the "mash: " prefixes of the core.
@@ -109,6 +176,8 @@ func unreachable(err error) bool {
 	// Not errors.As with a net.Error: the errno of a local file that cannot be read passes for one.
 	var op *net.OpError
 	return errors.As(err, &op) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		// Nothing was sent: the client refused to take the request while it reconnects.
+		errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) ||
 		natsauth.Unreachable(err)
 }
 
@@ -117,6 +186,10 @@ func uncertainText(e *UncertainError) string {
 		"send it again within 2 minutes with the Key of this error, and it is stored once"
 	if e.Err != nil {
 		text += " (" + said(e.Err) + ")"
+	}
+	if e.ambiguous {
+		text += "; a refusal by the server was seen while several sends to this address were on their way, " +
+			"so it cannot be told which one it was for"
 	}
 	return text
 }
