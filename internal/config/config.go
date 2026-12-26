@@ -518,17 +518,23 @@ func LookupFromFunc(env func(string) string) Lookup {
 
 // Load resolves the configuration. lookup is os.LookupEnv in production; home is $HOME, or the OS's idea of the user's
 // home when that is unset ("" when unknown). An empty value of any variable reads as unset.
-func Load(lookup Lookup, home string) (Config, error) { return loadPicking(lookup, home, true) }
+func Load(lookup Lookup, home string) (Config, error) { return loadPicking(lookup, home, true, Warnf) }
+
+// LoadWarnTo is Load with its warnings given to warn and not to Warnf: nothing is printed, and Warnf's memory of what
+// it has printed is neither read nor changed.
+func LoadWarnTo(lookup Lookup, home string, warn func(format string, args ...any)) (Config, error) {
+	return loadPicking(lookup, home, true, warn)
+}
 
 // LoadNamedOnly is Load without the one-installed-endpoint pick: the endpoint is the one MASH_ENDPOINT (or --endpoint)
 // or config.json "endpoint" names, and with none named the Config is inert (Name empty, Source["endpoint"] "unset"),
 // whatever creds are installed. A session (mash serve, mash hook) uses it: it acts only for an endpoint it was told.
 // The commands you type use Load.
 func LoadNamedOnly(lookup Lookup, home string) (Config, error) {
-	return loadPicking(lookup, home, false)
+	return loadPicking(lookup, home, false, Warnf)
 }
 
-func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
+func loadPicking(lookup Lookup, home string, autoPick bool, warn func(string, ...any)) (Config, error) {
 	env := func(k string) string { v, _ := lookup(k); return v }
 	skip, err := SkipEncryptionFrom(lookup)
 	if err != nil {
@@ -560,7 +566,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	}
 	switch {
 	case err == nil:
-		checkConfigMode(filepath.Join(dir, "config.json"))
+		checkConfigMode(filepath.Join(dir, "config.json"), warn)
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return c, fmt.Errorf("mash: %s: %w", filepath.Join(dir, "config.json"), err)
 		}

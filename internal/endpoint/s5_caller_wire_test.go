@@ -52,7 +52,7 @@ type s5Main struct {
 
 func newS5Main(t *testing.T, env s5Env) s5Caller {
 	t.Helper()
-	if s5Hook() == nil { // a test that set the switch itself (the mutation of AT-010) keeps its own
+	if s5Switch.Load() == nil { // a test that set the switch itself (the mutation of AT-010) keeps its own
 		setS5Hook(t, s5On())
 	}
 	ep := &Endpoint{cfg: config.Config{Owner: env.Asker.Owner}, ident: env.Asker, nc: env.NC,

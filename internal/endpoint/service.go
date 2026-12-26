@@ -63,6 +63,14 @@ func SetCommit(c string) {
 	versionMu.Unlock()
 }
 
+// build is the version and commit this endpoint reports (ClientOptions.Version).
+func (e *Endpoint) build() (version, commit string) {
+	if e.version != "" {
+		return e.version, e.commit
+	}
+	return CurrentVersion(), CurrentCommit()
+}
+
 // DevVersion is what an unstamped build reports. It is valid SemVer because the SAP service (micro.AddService)
 // refuses anything else as its version.
 const DevVersion = "0.0.0-dev"
@@ -281,9 +289,10 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 		return err
 	}
 	s := &service{agent: agent.Name, prompts: map[string]*openPrompt{}, nonces: sapsdk.NewNonceSet(2 * sapsdk.LiveSkew), startedAt: time.Now(), quit: make(chan struct{}), keepalive: PromptKeepalive, promptTimeout: PromptTimeout}
+	version, _ := e.build()
 	svc, err := micro.AddService(e.nc, micro.Config{
 		Name:        sap.ServiceName,
-		Version:     CurrentVersion(),
+		Version:     version,
 		Description: agent.Description,
 		Metadata: map[string]string{
 			"agent": agent.Name, "owner": e.ident.Owner, "group": e.ident.Group, "instance": e.ident.Instance, "session": e.key,

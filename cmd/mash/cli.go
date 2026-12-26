@@ -30,7 +30,7 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 	ctx, cancel := context.WithTimeout(context.Background(), cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, endpoint.ClientOptions{})
+	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{}))
 	openCancel()
 	fail := func(err error) int {
 		if f := framedIn(cfg, cfg.DisplayName(), err); f != err {

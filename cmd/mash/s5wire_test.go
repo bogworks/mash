@@ -9,22 +9,19 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
-// The S5 switch is set by the shipped binary at startup, not by a test (#1853). enableVerifiedDiscovery is what main
-// calls first; this test process does not go through main, so it starts with the switch off.
-func TestEnableVerifiedDiscoverySetsTheSwitch(t *testing.T) {
-	if endpoint.VerifiedDiscoveryEnabled() {
-		t.Skip("the switch is already set in this process")
-	}
-	enableVerifiedDiscovery()
-	t.Cleanup(func() { endpoint.DisableVerifiedDiscoveryForTest() })
-	if !endpoint.VerifiedDiscoveryEnabled() {
-		t.Fatal("enableVerifiedDiscovery left the S5 switch off")
+// Every endpoint the command opens has the S5 checks (#1853). TestEveryOpenHasTheCommandsOptions (s5wire_opens_test.go)
+// holds the opens to commandOptions.
+func TestCommandOptionsVerifyDiscovery(t *testing.T) {
+	o := commandOptions(config.Config{}, endpoint.ClientOptions{})
+	if o.VerifyDiscovery == nil || o.Log == nil || o.PlainLog == nil {
+		t.Fatal("commandOptions left out the discovery checks or a logger")
 	}
 }
 
@@ -76,7 +73,7 @@ type whoJSON struct {
 
 // The built binary, not the hook: `mash who --json` is run as a process with a directory of alice, bob and carol, nobody
 // serving, and a peer (carol's connection) that answers the discovery request with a registration that fails
-// verification and names bob. Nothing in this test process sets the S5 switch; only main of the binary does. The forged
+// verification and names bob. The checks are the binary's own. The forged
 // answer is counted and bob is not shown online; with no forged answer the count is 0.
 func TestBuiltBinaryWhoCountsForgedDiscoveryAnswers(t *testing.T) {
 	bin := mashBinary(t)

@@ -9,17 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/endpoint"
-	"github.com/bogworks/mash/internal/sapsdk/discovery"
 )
-
-// The mash command turns these checks of discovery on for its process; a program that uses this package gets the same
-// ones, so that Who and Ask count the answers that the command counts.
-func init() {
-	endpoint.EnableVerifiedDiscovery(func(subject string, md map[string]string, hasRecord bool, user, owner, account string) (string, bool) {
-		return discovery.Verify(discovery.Registration{Subject: subject, Metadata: md},
-			discovery.Directory{HasRecord: hasRecord, User: user, Owner: owner, Account: account})
-	})
-}
 
 // maxAsks ends the asking on a connection that is lost again each time.
 const maxAsks = 5

@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // The goldens live beside the code that builds the line (internal/endpoint, which tests the real service's refusals).
@@ -34,9 +35,22 @@ func TestPromptRefusalReachesStderrInStyleA(t *testing.T) {
 			w := newWorld(t, "alpha", "beta")
 			target := w.e.ConnAs(t, w.env["beta"]["MASH_CREDS"], "beta")
 			subj := mustSubj(tAddr("beta")).Prompt
+			// The command checks each registration (REQ-016), so this one is signed by beta's own key.
+			creds := w.env["beta"]["MASH_CREDS"]
+			id, err := sapsdk.IdentityFromCredsAt(creds, mustReadFile(t, creds))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bob := tAddr("beta")
+			sig, err := id.IDSig(sap.AgentName, bob.Owner, subj)
+			if err != nil {
+				t.Fatal(err)
+			}
 			svc, err := micro.AddService(target, micro.Config{
 				Name: sap.ServiceName, Version: "0.0.1",
-				Metadata: map[string]string{"owner": w.e.Owner},
+				Metadata: map[string]string{"agent": sap.AgentName, "owner": bob.Owner, "group": bob.Group,
+					"instance": bob.Instance, "protocol_version": sap.ProtocolVersion, "user_nkey": id.User,
+					"account": id.Account, "id_sig": sig},
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -47,7 +47,8 @@ var (
 	// sessionIdent is this process's session, read once: a later Open must not see a changed parent. Tests replace it.
 	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return endpoint.ParentSession(delivery.ClaudeSessionID(os.Getenv)) })
 	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) { // replaceable in tests
-		return endpoint.OpenSession(ctx, cfg, sessionIdent())
+		opts := commandOptions(cfg, endpoint.ClientOptions{BeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT"))})
+		return endpoint.OpenSessionWith(ctx, cfg, sessionIdent(), opts)
 	}
 	// serve pings its MCP client every mcpPingEvery, waiting up to mcpPingWait for the answer; an answered ping is
 	// recorded in the lease (mcp_seen): the client is alive and reading serve's output, read with no Claude turn. It
@@ -997,4 +998,18 @@ func (m mailEvents) After(ctx context.Context, seq uint64, limit int) ([]render.
 		return nil, 0, mcp.ErrSourceGone
 	}
 	return m.ep.InboxAfterBounded(ctx, seq, limit)
+}
+
+// failpointBeforeAck is a test-only hook: when MASH_SERVE_FAILPOINT is "before-ack", serve says so on stderr as it
+// is about to ack a message a hook has drained, and blocks there for good, so a test can SIGKILL it with the message
+// shown but unacked. It is read when serve opens its endpoint; nil (the production path) costs one nil check. Never
+// set outside the crash tests.
+func failpointBeforeAck(env string) func(seq uint64) {
+	if env != "before-ack" {
+		return nil
+	}
+	return func(seq uint64) {
+		fmt.Fprintf(os.Stderr, "mash serve: failpoint before-ack #%d\n", seq)
+		select {}
+	}
 }

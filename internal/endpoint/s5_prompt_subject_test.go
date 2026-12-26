@@ -25,7 +25,7 @@ func TestS5PromptDiscovery_CountsOnlyTheRequestedSubject(t *testing.T) {
 		t.Fatal("the client holds carol's record: the test needs an endpoint outside the asker's records")
 	}
 	alice.ensureRecord(context.Background(), z.bob.Flat())
-	h := s5Hook()
+	h := s5Switch.Load()
 	want := mustSubj(z.bob).Prompt
 
 	// a valid answer from an endpoint outside the asker's records: not vouched, not counted
