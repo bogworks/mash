@@ -391,109 +391,13 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	go e.deliverLoop(deliver, queue, quit, workerDone, map[string]func() (uint64, bool){"": e.consumerAckFloor(cons)})
 
 	handler := func(m jetstream.Msg) {
-		meta, err := m.Metadata()
-		if err != nil {
-			e.log.Printf("message without metadata: %v", err)
-			_ = m.Term()
-			return
-		}
-		ref := MsgRef{Seq: meta.Sequence.Stream}
-		if meta.NumDelivered > 1 {
-			// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
-			// setting says now. Acknowledged without a second count.
-			if id := e.refusedStream.Load(); id != nil && e.refusedSeq(ref.Seq, *id) {
-				if err := e.reconcileRefusedCount(*id); err != nil {
-					e.log.Printf("refused count not repaired: %v", err)
-				}
-				if e.mayAck(pending{}) {
-					_ = m.Ack()
-				} else {
-					_ = m.Nak()
-				}
-				return
-			}
-		}
-		if e.leaseGone.Load() {
-			_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
-			return
-		}
-		mail, err := e.checkDelivered(ctx, m, ref.Seq)
-		if err != nil {
-			// Not known, so neither delivered nor refused: tried again.
-			if ctx.Err() == nil {
-				e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
-			}
-			_ = m.NakWithDelay(time.Second)
-			return
-		}
-		defer e.waking.received(ref)
-		if !mail {
-			// Not mail of this inbox: refused before the signature or a credential in it
-			// is looked at, with the one terminal disposition of a malformed message.
-			e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
-			return
-		}
-		if len(m.Headers().Values(CredentialHeader)) > 0 {
-			// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
-			e.handleCredential(m)
-			return
-		}
-		// The sender's signature binds the subject the message was stored under, so classify checks it against the
-		// stored subject.
-		from, trust, h, ok := e.classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
-		if !ok && trust == sap.TrustMalformed {
-			// A malformed header: never handed to a session, never spooled, one terminal disposition (REQ-006 item 5).
-			// The class comes from the SDK's pure classifier, the function the scan calls too.
-			_, class := sapsdk.Classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data())
-			e.refuseMalformedMsg(m, ref.Seq, class)
-			return
+		p, checked, ok := e.judge(ctx, m)
+		if checked {
+			defer e.waking.received(refOf(p.mail))
 		}
 		if !ok {
-			e.dropped.Add(1)
-			e.log.Printf("dropped #%s: %s sender header (claimed user %s)", FormatMsgRef(ref), trust, h.User)
-			if e.verdict() == verdictHeld {
-				_ = m.Ack()
-			}
 			return
 		}
-		if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
-			// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
-			// Without the lease the new holder gets it (and counts it), so it is nak'd, not counted.
-			if e.mayAck(pending{}) {
-				recorded, _ := e.refuse(ref.Seq, claimedAddress(h, from), trust)
-				if e.refusedHook != nil {
-					e.refusedHook()
-				}
-				// Recording can take seconds: the lease is checked again right before the ack, and on a loss the
-				// record stays (never taken back) and the message is nak'd: the new holder finds it refused on the
-				// redelivery and acks it without counting again. A handover can overcount by one.
-				if !recorded {
-					// Not recorded: acking would let the message read as mail later. Retried.
-					_ = m.NakWithDelay(time.Second)
-				} else if e.mayAck(pending{}) {
-					_ = m.Ack()
-				} else {
-					_ = m.Nak()
-				}
-			} else {
-				_ = m.Nak()
-			}
-			return
-		}
-		var key string
-		if trust == sap.TrustVerified || trust == sap.TrustUnknownSigner || trust == sap.TrustStale {
-			key = h.User + "\x00" + h.Nonce
-		}
-		replyTo, via := senderMarks(m.Headers(), trust, h)
-		if v, err := e.viaAllowed(via); err != nil {
-			e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
-			via = v
-		}
-		p := pending{msg: m, key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
-			At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
-			Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
-			Kind:   kind.Of(m.Headers().Get(KindHeader))}}
-		e.relayInboundRef(ref, from, trust, via)
 		e.waking.add(refOf(p.mail), p.mail.Urgent || e.wakes(p.mail))
 		select {
 		case queue <- p:
@@ -522,6 +426,116 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 		close(quit)
 		<-workerDone
 	}, nil
+}
+
+// judge decides what a delivered message is. ok is true for mail to hand on, and p is that mail. With ok false the
+// message is disposed of here (refused, a credential, malformed, nak'd). checked is true when it was judged: its number
+// is then in p, also when ok is false.
+func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, checked, ok bool) {
+	meta, err := m.Metadata()
+	if err != nil {
+		e.log.Printf("message without metadata: %v", err)
+		_ = m.Term()
+		return p, false, false
+	}
+	ref := MsgRef{Seq: meta.Sequence.Stream}
+	if meta.NumDelivered > 1 {
+		// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
+		// setting says now. Acknowledged without a second count.
+		if id := e.refusedStream.Load(); id != nil && e.refusedSeq(ref.Seq, *id) {
+			if err := e.reconcileRefusedCount(*id); err != nil {
+				e.log.Printf("refused count not repaired: %v", err)
+			}
+			if e.mayAck(pending{}) {
+				_ = m.Ack()
+			} else {
+				_ = m.Nak()
+			}
+			return p, false, false
+		}
+	}
+	if e.leaseGone.Load() {
+		_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
+		return p, false, false
+	}
+	mail, err := e.checkDelivered(ctx, m, ref.Seq)
+	if err != nil {
+		// Not known, so neither delivered nor refused: tried again.
+		if ctx.Err() == nil {
+			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
+		}
+		_ = m.NakWithDelay(time.Second)
+		return p, false, false
+	}
+	p.mail.Seq, checked = ref.Seq, true
+	if !mail {
+		// Not mail of this inbox: refused before the signature or a credential in it
+		// is looked at, with the one terminal disposition of a malformed message.
+		e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
+		return p, true, false
+	}
+	if len(m.Headers().Values(CredentialHeader)) > 0 {
+		// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
+		e.handleCredential(m)
+		return p, true, false
+	}
+	// The sender's signature binds the subject the message was stored under, so classify checks it against the
+	// stored subject.
+	from, trust, h, ok := e.classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
+	if !ok && trust == sap.TrustMalformed {
+		// A malformed header: never handed to a session, never spooled, one terminal disposition (REQ-006 item 5).
+		// The class comes from the SDK's pure classifier, the function the scan calls too.
+		_, class := sapsdk.Classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data())
+		e.refuseMalformedMsg(m, ref.Seq, class)
+		return p, true, false
+	}
+	if !ok {
+		e.dropped.Add(1)
+		e.log.Printf("dropped #%s: %s sender header (claimed user %s)", FormatMsgRef(ref), trust, h.User)
+		if e.verdict() == verdictHeld {
+			_ = m.Ack()
+		}
+		return p, true, false
+	}
+	if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
+		// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
+		// Without the lease the new holder gets it (and counts it), so it is nak'd, not counted.
+		if e.mayAck(pending{}) {
+			recorded, _ := e.refuse(ref.Seq, claimedAddress(h, from), trust)
+			if e.refusedHook != nil {
+				e.refusedHook()
+			}
+			// Recording can take seconds: the lease is checked again right before the ack, and on a loss the
+			// record stays (never taken back) and the message is nak'd: the new holder finds it refused on the
+			// redelivery and acks it without counting again. A handover can overcount by one.
+			if !recorded {
+				// Not recorded: acking would let the message read as mail later. Retried.
+				_ = m.NakWithDelay(time.Second)
+			} else if e.mayAck(pending{}) {
+				_ = m.Ack()
+			} else {
+				_ = m.Nak()
+			}
+		} else {
+			_ = m.Nak()
+		}
+		return p, true, false
+	}
+	var key string
+	if trust == sap.TrustVerified || trust == sap.TrustUnknownSigner || trust == sap.TrustStale {
+		key = h.User + "\x00" + h.Nonce
+	}
+	replyTo, via := senderMarks(m.Headers(), trust, h)
+	if v, err := e.viaAllowed(via); err != nil {
+		e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
+		via = v
+	}
+	p = pending{msg: m, key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
+		At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
+		Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
+		Kind:   kind.Of(m.Headers().Get(KindHeader))}}
+	e.relayInboundRef(ref, from, trust, via)
+	return p, true, true
 }
 
 // deliverLoop is the single writer of channel events (see consume).
