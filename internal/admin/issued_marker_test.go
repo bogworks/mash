@@ -139,6 +139,37 @@ func TestIssuedHistoryByKeyUnsignedBeforeTheRaise(t *testing.T) {
 	}
 }
 
+// Unsigned entries that filled a history before it was raised hide what the record said of the key: a key that somebody
+// supplies is refused then, also when the raised history has room again.
+func TestAKeyHiddenBeforeTheRaiseIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for unsigned, want := range map[int]bool{7: false, 8: true} {
+		_, a, js := setup(t)
+		key := userKey(t)
+		setIssuedStream(t, js, 8, "")
+		junk := func(n int) {
+			for range n {
+				if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		junk(unsigned)
+		setIssuedStream(t, js, store.IssuedHistory, store.IssuedMarkerRaised(8, issuedLastSeq(t, js)))
+		junk(3)
+		if full, err := a.IssuedHistoryFull(ctx, key); err != nil || full != want {
+			t.Errorf("%d unsigned: full %v %v", unsigned, full, err)
+		}
+		if _, keys, _, err := a.IssuedUnsignedKeys(ctx); err != nil || len(keys) != 1 || keys[0].Full != want {
+			t.Errorf("%d unsigned: the list %+v %v", unsigned, keys, err)
+		}
+		err := a.RecordIssuedGiven(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint})
+		if errors.Is(err, store.ErrKeyHistoryFull) != want || !want && err != nil {
+			t.Errorf("%d unsigned: the write: %v", unsigned, err)
+		}
+	}
+}
+
 // Init writes raised:<N>:<S> when it raises a bucket with no marker, once, and keeps the hardening.
 func TestInitRaiseWritesTheRaisedMarkerOnce(t *testing.T) {
 	_, a, js := setup(t)
