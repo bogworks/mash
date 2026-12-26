@@ -847,6 +847,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	}
 	rev, err := write(stamped(func(wctx context.Context, val []byte) (uint64, error) { return kv.Create(wctx, e.key, val) }))
 	if errors.Is(err, jetstream.ErrKeyExists) {
+		var ownErr error // why the endpoint's own lease could not be taken back: it is not held by another
 		held := &LeaseHeldError{Name: e.key, Host: "?", PID: "?", Since: "?"}
 		// The compare-and-set loses to any write made since the lease was read, a refresh by the holder among them. It
 		// is then read once more and the takeover decided again, so a holder that refreshed in between is not mistaken
@@ -854,8 +855,12 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		for attempt := 0; attempt < 2; attempt++ {
 			cur, gerr := kv.Get(ctx, e.key)
 			if gerr != nil {
+				if ownErr != nil {
+					ownErr = gerr
+				}
 				break
 			}
+			ownErr = nil // what this read finds decides anew
 			if fenced(cur.Value()) {
 				return fmt.Errorf("%w: %s", ErrDeprovisioned, e.Display())
 			}
@@ -901,12 +906,18 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				e.keepLease()
 				return nil
 			}
+			if reason == "own" {
+				ownErr = uerr
+			}
 			if ctx.Err() != nil {
 				break
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err() // cancelled while looking up the holder: not "held"
+		}
+		if ownErr != nil {
+			return fmt.Errorf("mash: lease: %w", ownErr)
 		}
 		return held
 	}
