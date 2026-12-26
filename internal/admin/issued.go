@@ -557,9 +557,32 @@ type IssuedTimes struct {
 	// (historyProvable), so that every later read of it would be an *IncompleteHistoryError.
 	NextUnprovable bool
 	// PushedOut is true when revisions nobody signed may have pushed out signed ones, and the signed ones alone do not
-	// say so (Truncated). Max may then not cover every credential, unless Covered. It is also set when no signed one is
-	// left (found is false then). Such revisions must not stop an endpoint's removal.
+	// say so (Truncated), or when such a revision names a time ahead of now and of every signed one (aheadOfSigned) in a
+	// history that is not Covered. Max may then not cover every credential, unless Covered. It is also set when no signed
+	// one is left (found is false then). Such revisions must not stop an endpoint's removal.
 	PushedOut bool
+}
+
+// aheadOfSigned reports whether an entry of all that nobody signed names an issue time after t, which is the latest signed
+// one or now. An older mashctl signed no entry, and its clock may have stood ahead when it issued a credential. Its
+// ordinary entries are not after now, and a revocation covers them. The time itself is not used: anyone may have
+// written it.
+func aheadOfSigned(all []storedmsg.StoredEntry, t time.Time) bool {
+	return slices.ContainsFunc(all, func(e storedmsg.StoredEntry) bool {
+		var rec store.Issued
+		if e.Err == nil || json.Unmarshal(e.Unproven, &rec) != nil {
+			return false
+		}
+		at, err := time.Parse(time.RFC3339, rec.IssuedAt)
+		return err == nil && at.After(t)
+	})
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -661,6 +684,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	limit, marker, merr := bucket.limit, bucket.marker, bucket.merr
 	t.PushedOut = len(hist) < limit && bucket.mayHaveDropped(keptEntries{allSeqs, moved})
 	if len(hist) == 0 {
+		t.PushedOut = t.PushedOut || aheadOfSigned(all, a.now())
 		return t, false, nil
 	}
 	if merr != nil {
@@ -701,6 +725,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 			t.Latest = at
 		}
 	}
+	t.PushedOut = t.PushedOut || !t.Covered && aheadOfSigned(all, later(t.Max, a.now()))
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
 	t.Limit = limit

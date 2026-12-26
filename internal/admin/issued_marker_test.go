@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -206,6 +207,45 @@ func TestIssuedHistoryUnderAWriter(t *testing.T) {
 	}
 	admin.SetIssuedScanned(prev)
 	check(false)
+}
+
+// An older mashctl signed no entry. When its clock stood ahead at an issue, the entry says so, and the signed ones that
+// came later do not: the history counts as pushed out until that time is past. Its ordinary entries change nothing, even
+// when they are later than the signed one, and neither does an entry without a time.
+func TestAnUnsignedIssueDatedAhead(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	for name, c := range map[string]struct {
+		unsigned []string
+		want     bool
+	}{
+		"ahead":              {[]string{now.Add(24 * time.Hour).Format(time.RFC3339), now.Add(-2 * time.Hour).Format(time.RFC3339)}, true},
+		"ordinary":           {[]string{now.Add(-2 * time.Hour).Format(time.RFC3339), now.Add(-time.Hour + 2*time.Second).Format(time.RFC3339)}, false},
+		"no time to be read": {[]string{"", "tomorrow"}, false},
+	} {
+		key := userKey(t)
+		for _, at := range c.unsigned {
+			if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte(`{"public_key":"`+key+`","issued_at":"`+at+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found || h.PushedOut != c.want {
+			t.Errorf("%s, nothing signed: %+v %v %v", name, h, found, err)
+		}
+		if err := a.RecordIssued(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, IssuedAt: now.Add(-time.Hour).Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+		h, found, err := a.IssuedHistoryByKey(ctx, key)
+		if err != nil || !found || h.PushedOut != c.want || !h.Max.Equal(now.Add(-time.Hour)) {
+			t.Errorf("%s: %+v %v %v", name, h, found, err)
+		}
+		a.UseClock(func() time.Time { return now.Add(25 * time.Hour) })
+		if h, _, err := a.IssuedHistoryByKey(ctx, key); err != nil || h.PushedOut {
+			t.Errorf("%s, a day later: %+v %v", name, h, err)
+		}
+		a.UseClock(nil)
+	}
 }
 
 // Init writes raised:<N>:<S> when it raises a bucket with no marker, once, and keeps the hardening.
