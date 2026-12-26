@@ -462,7 +462,8 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			ep.SpoolFromStart()
 		}
 		startSvc := func() {
-			if err := ep.StartService(ctx, func(p endpoint.PromptEvent) {
+			name, description := delivery.ClaudeAgent(ep.Display())
+			if err := ep.StartServiceAs(ctx, endpoint.Agent{Name: name, Description: description}, func(p endpoint.PromptEvent) {
 				text, ok := promptNotice(p)
 				if !ok { // unreachable under endpoint.MaxPromptBytes; answer the caller rather than show a cut notice
 					_ = ep.Reply(p.RequestID, "mash: the prompt was too large to show and was not delivered", true)
