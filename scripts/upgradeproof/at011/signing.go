@@ -145,11 +145,18 @@ func (r *runner) adminUpgrade(s *stepCtx) {
 	s.note("administrator step: %s", admFinish)
 	s.note("no endpoint command of this run was interrupted (each one exited 0), so there is none to finish")
 
+	// The check before the upgrade, with the mashctl of the previous release, which the install replaces.
+	before := r.mashctl("doctor")
+	s.ok(before.ok(), "mashctl doctor exits 0 before the upgrade", "exit %d", before.Code)
+
 	s.note("administrator step: %s", admInstall)
 	r.installCandidate(s, admin)
 	r.checkServedSums(s)
 
 	// Before the signing. The session of the previous release stays open while the records are signed.
+	s.note("mallory's %s session is opened before the signing, to show that it gets mail and so that signrecords can "+
+		"take mallory's key from it. No signed issue record and no -key names that key here, so without a running "+
+		"session or a credentials file the endpoint is listed as not signed, as step 4 of the page says", r.cfg.prev)
 	old, ok := r.startSessionFor(s, mallory, 1)
 	if !ok {
 		return
