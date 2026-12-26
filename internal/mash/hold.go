@@ -28,25 +28,36 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	}
 	select {
 	case e.holdTurn <- struct{}{}:
-		defer func() { <-e.holdTurn }()
 	case <-e.life.Done():
 		return errClosed
 	case <-ctx.Done():
 		return fmt.Errorf("mash: the context ended while Hold waited for another Hold: %w", ctx.Err())
 	}
 	if err := e.holding(); !errors.Is(err, ErrNotHeld) {
+		<-e.holdTurn
 		return err // nil: it holds already
 	}
-	return e.take(ctx)
-}
-
-// take takes the name, shows the program online and starts to keep the name. After an error nothing is held. The caller
-// has holdTurn.
-func (e *Endpoint) take(ctx context.Context) error {
 	// Close ends it too.
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(e.life, cancel)()
+	err, ok := beside(actx, func() error {
+		// Given back when take has ended, also an abandoned one.
+		defer func() { <-e.holdTurn }()
+		return e.take(ctx, actx)
+	})
+	switch {
+	case ok:
+		return err
+	case e.holding() == nil:
+		return nil // it took the name before ctx ended
+	}
+	return e.holdError(ctx, fmt.Errorf("the context ended while Hold took the name: %w", ctx.Err()))
+}
+
+// take takes the name, shows the program online and starts to keep the name. After an error nothing is held. The caller
+// has holdTurn. actx is ctx, ended by Close as well.
+func (e *Endpoint) take(ctx, actx context.Context) error {
 	// No session identity: a program never takes the name over from a living one.
 	if err := e.ep.TakeName(actx); err != nil {
 		return e.holdError(ctx, err)
@@ -63,8 +74,20 @@ func (e *Endpoint) take(ctx context.Context) error {
 	if !inTime() && err == nil {
 		err = ctx.Err()
 	}
-	if err == nil && e.closed.Load() {
-		err = errClosed
+	kept := make(chan struct{})
+	if err == nil {
+		// Hold gives up only after ctx or the Endpoint ended, and then looks at kept under holdMu. So a take that it gave
+		// up on holds nothing, unless it got here first, which Hold then sees.
+		e.holdMu.Lock()
+		switch {
+		case e.closed.Load():
+			err = errClosed
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		default:
+			e.kept = kept
+		}
+		e.holdMu.Unlock()
 	}
 	if err != nil {
 		stopBeat()
@@ -72,10 +95,6 @@ func (e *Endpoint) take(ctx context.Context) error {
 		e.ep.DropName()
 		return out
 	}
-	kept := make(chan struct{})
-	e.holdMu.Lock()
-	e.kept = kept
-	e.holdMu.Unlock()
 	go e.keep(kept, stopBeat)
 	return nil
 }
@@ -134,8 +153,8 @@ func (e *Endpoint) holdError(ctx context.Context, err error) error {
 	if end := ctx.Err(); end != nil && !errors.Is(err, end) {
 		err = fmt.Errorf("the context ended while Hold took the name: %w (%v)", end, err)
 	}
-	if !e.ep.Conn().IsConnected() {
-		return e.downError(err)
+	if e.ep.Down() { // not the NATS client: that could wait for its lock
+		return e.downDuring(err)
 	}
 	return apiErr(err)
 }

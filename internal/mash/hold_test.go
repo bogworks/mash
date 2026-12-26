@@ -66,15 +66,6 @@ func holdFails(t *testing.T, e *Endpoint, ctx context.Context, want error, says 
 	return err
 }
 
-func eventually(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("not " + what)
-		}
-	}
-}
-
 // online reports whether from's Who shows address as online.
 func online(t *testing.T, from *Endpoint, address string) bool {
 	t.Helper()
@@ -352,7 +343,9 @@ func TestAskAProgramThatTakesNoPrompts(t *testing.T) {
 	_, a, _, other := holdPair(t)
 	holdOK(t, openOK(t, a))
 	_, err := askFails(t, other, within(t, 10*time.Second), alice, "hello", nil, "takes no prompts")
-	notPublished(t, err)
+	if strings.Contains(err.Error(), mayHaveIt) {
+		t.Errorf("%q: the program did not take it", err)
+	}
 }
 
 func TestHoldAcrossALostConnection(t *testing.T) {
@@ -386,10 +379,94 @@ func TestHoldFailures(t *testing.T) {
 	f := openOK(t, a)
 	d.env.Shutdown()
 	eventually(t, "disconnected", func() bool { return !f.ep.Conn().IsConnected() })
+	// Nothing can be sent, so it does not wait for the deadline.
 	err := holdFails(t, f, within(t, 500*time.Millisecond), ErrUnreachable)
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) {
 		t.Errorf("%v", err)
 	}
+}
+
+// The connection is cut while Hold takes the name and the next server says nothing: the client holds its lock, and
+// Hold returns at the end of its context all the same.
+func TestHoldWhileTheClientReconnects(t *testing.T) {
+	for _, tc := range []struct {
+		name, mark string
+		// A lease that was written with its answer lost stays until this Endpoint takes it back, or it expires.
+		free bool
+	}{
+		{"before the write", "$JS.API.STREAM.INFO.KV_" + store.LeaseBucket, true},
+		{"after the write", "$KV." + store.LeaseBucket + ".", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := start(t, testenv.Options{})
+			a, _ := d.add(t, alice)
+			g := newCutter(t, d.env.URL)
+			through := a
+			through.Servers = g.urls
+			through.openTimeout = 5 * time.Second // the client's connect timeout
+			e := openOK(t, through)
+			t.Cleanup(func() { g.set(gateRefuses) }) // before Close, which waits for that lock
+			g.mark.Store(&tc.mark)
+			began := time.Now()
+			err := holdFails(t, e, within(t, 200*time.Millisecond), ErrUnreachable)
+			quickly(t, began)
+			if g.mark.Load() != nil {
+				t.Fatal("never cut")
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				t.Errorf("%v", err)
+			}
+			// The abandoned take still has the turn.
+			if err := e.Hold(within(t, 100*time.Millisecond)); err == nil ||
+				!strings.Contains(err.Error(), "waited for another Hold") {
+				t.Errorf("a second Hold: %v", err)
+			}
+			wantKind(t, e.holding(), ErrNotHeld)
+
+			g.set(gateOpen)
+			noneAbandoned(t)
+			eventually(t, "back", func() bool { return !e.ep.Down() })
+			wantKind(t, e.holding(), ErrNotHeld)
+			if tc.free {
+				other := openOK(t, a)
+				holdOK(t, other)
+				if err := other.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			holdOK(t, e)
+		})
+	}
+}
+
+// Close ends a Hold that waits for the client.
+func TestCloseWhileTheClientHoldsHold(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	g := newCutter(t, d.env.URL)
+	a.Servers = g.urls
+	a.openTimeout = 5 * time.Second
+	e := openOK(t, a)
+	mark := "$JS.API.STREAM.INFO.KV_" + store.LeaseBucket
+	g.mark.Store(&mark)
+	held, closed := make(chan error, 1), make(chan time.Duration, 1)
+	go func() { held <- e.Hold(within(t, 30*time.Second)) }()
+	eventually(t, "cut", func() bool { return g.mark.Load() == nil && e.ep.Down() })
+	go func() {
+		began := time.Now()
+		_ = e.Close()
+		closed <- time.Since(began)
+	}()
+	select {
+	case err := <-held:
+		if !errors.Is(err, errClosed) {
+			t.Errorf("Hold: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Hold did not end")
+	}
+	t.Logf("Close took %v", <-closed)
+	noneAbandoned(t)
 }
 
 func TestHoldWritesNoFile(t *testing.T) {
