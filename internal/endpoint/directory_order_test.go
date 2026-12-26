@@ -77,6 +77,10 @@ func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 			hook := held.pass
 			rereadHook.Store(&hook)
 			t.Cleanup(func() { rereadHook.Store(nil) })
+			// Marked before the older load takes its snapshot of the markers.
+			a.mu.Lock()
+			a.markLearnedOutside(tkey("b"))
+			a.mu.Unlock()
 			older := held.start(t, func() error { return a.loadDirectory(ctx) })
 			fetchRecordHook.Store(nil)
 
@@ -94,9 +98,6 @@ func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a.mu.Lock()
-			a.markLearnedOutside(tkey("b"))
-			a.mu.Unlock()
 			held.release()
 			if err := <-older; err != nil {
 				t.Errorf("the older load: %v", err)
@@ -104,11 +105,14 @@ func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 			if !listed(a, "c") {
 				t.Error("the older load dropped the new endpoint")
 			}
-			a.mu.RLock()
-			_, marked := a.learnedOutside[tkey("b")]
-			a.mu.RUnlock()
-			if !marked {
-				t.Error("the older load cleared a marker")
+			// Only after the one-message load: a newer full load has cleared the marker itself, rightly.
+			if newer == "newest" {
+				a.mu.RLock()
+				_, marked := a.learnedOutside[tkey("b")]
+				a.mu.RUnlock()
+				if !marked {
+					t.Error("the older load cleared a marker")
+				}
 			}
 		})
 	}
