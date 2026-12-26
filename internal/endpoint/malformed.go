@@ -232,6 +232,10 @@ func (e *Endpoint) refuseMalformed(seq uint64, class string) (added bool, err er
 	if class == "" {
 		class = sapsdk.ClassUnreadable
 	}
+	if e.noRecords { // only the log line, and the message counts as recorded
+		e.log.Printf("refused message %d: %s", seq, class)
+		return true, nil
+	}
 	if !e.malformedListed(seq) {
 		e.log.Printf("refused message %d: %s", seq, class)
 	}

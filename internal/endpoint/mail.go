@@ -439,7 +439,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		return p, false, false
 	}
 	ref := MsgRef{Seq: meta.Sequence.Stream}
-	if meta.NumDelivered > 1 {
+	if meta.NumDelivered > 1 && !e.noRecords {
 		// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
 		// setting says now. Acknowledged without a second count.
 		if id := e.refusedStream.Load(); id != nil && e.refusedSeq(ref.Seq, *id) {
