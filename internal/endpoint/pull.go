@@ -22,7 +22,7 @@ import (
 // consumer that delivered it: anybody may have the server deliver a message of another consumer to any subject.
 
 const (
-	// pullMessages is how many messages the loop has asked for at most, handled ones not counted.
+	// pullMessages is how many messages are asked for or open at most; an open one has arrived and still counts.
 	pullMessages = 100
 	pullExpires  = 30 * time.Second
 	// pullHeartbeat is how often the server says that a request still stands. After twice that without a word the loop asks
@@ -38,21 +38,31 @@ type inboxPull struct {
 	stream, consumer   string
 	inbox              string // the subject the loop listens on
 	expires, heartbeat time.Duration
-	handle             func(jetstream.Msg)
+	handle             func(jetstream.Msg) bool // true: the message stays open until Taken
 	logf               func(string, ...any)
 	sub                *nats.Subscription
 	status             chan nats.Status
 	done               chan struct{} // closed when the last message has been handled after stop, drain or the end
 
-	mu      sync.Mutex
-	asked   int // messages asked for and not handled yet
-	timer   *time.Timer
-	ended   bool
-	noReply int // requests in a row that nobody answered
+	mu       sync.Mutex
+	asked    int // messages asked for that have not arrived
+	open     int // messages that have arrived and still count
+	handling bool
+	timer    *time.Timer
+	ended    bool
+	noReply  int // requests in a row that nobody answered
 }
 
-// pullInbox starts to hand the messages of a consumer to handle.
-func pullInbox(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration, handle func(jetstream.Msg), logf func(string, ...any)) (*inboxPull, error) {
+// pullInbox starts to hand the messages of a consumer to handle, which is done with each one when it returns.
+func pullInbox(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration, handle func(jetstream.Msg),
+	logf func(string, ...any)) (*inboxPull, error) {
+	done := func(m jetstream.Msg) bool { handle(m); return false }
+	return pullInboxOpen(nc, stream, consumer, expires, heartbeat, done, logf)
+}
+
+// pullInboxOpen is pullInbox with a handler that may keep a message open: it returns true, and Taken closes it later.
+func pullInboxOpen(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration,
+	handle func(jetstream.Msg) bool, logf func(string, ...any)) (*inboxPull, error) {
 	p := &inboxPull{nc: nc, stream: stream, consumer: consumer, inbox: secretInbox(nc), expires: expires, heartbeat: heartbeat,
 		handle: handle, logf: logf, done: make(chan struct{})}
 	p.mu.Lock()
@@ -91,6 +101,22 @@ func (p *inboxPull) Drain() {
 // Closed is closed when the loop has ended and the handler does not run any more.
 func (p *inboxPull) Closed() <-chan struct{} { return p.done }
 
+// Taken says that n open messages do not count any more. It may be called from any goroutine, also from the handler and
+// after the end.
+func (p *inboxPull) Taken(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ended {
+		return
+	}
+	p.open = max(p.open-n, 0)
+	before := p.asked
+	p.refill()
+	if p.asked != before && !p.handling {
+		p.timer.Reset(2 * p.heartbeat)
+	}
+}
+
 // end stops the asking. It may be called more than once.
 func (p *inboxPull) end() {
 	p.mu.Lock()
@@ -112,17 +138,24 @@ func (p *inboxPull) receive(m *nats.Msg) {
 	// Handling can take as long as it needs: the time to the next heartbeat runs only while the loop waits.
 	p.mu.Lock()
 	p.timer.Stop()
-	p.mu.Unlock()
 	if stored {
-		p.handle(storedMsg{m})
+		// Counted as open before the handler runs, so that a request made meanwhile leaves room for it.
+		p.asked--
+		p.open++
+		p.handling = true
 	}
+	p.mu.Unlock()
+	kept := stored && p.handle(storedMsg{m})
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.handling = false
 	if p.ended {
 		return
 	}
 	if stored {
-		p.asked--
+		if !kept {
+			p.open--
+		}
 		p.noReply = 0
 	} else if err := p.heard(m); err != nil {
 		p.logf("the inbox cannot be read any more: %v; no mail arrives until the session starts again", err)
@@ -131,10 +164,15 @@ func (p *inboxPull) receive(m *nats.Msg) {
 		_ = p.sub.Unsubscribe()
 		return
 	}
-	if p.asked < pullMessages/2 {
-		p.ask(pullMessages - max(p.asked, 0))
-	}
+	p.refill()
 	p.timer.Reset(2 * p.heartbeat)
+}
+
+// refill asks for more when less than half is asked for or open. The caller holds mu.
+func (p *inboxPull) refill() {
+	if p.asked+p.open < pullMessages/2 {
+		p.ask(pullMessages - max(p.asked, 0) - p.open)
+	}
 }
 
 // ours reports whether the server delivered m from the consumer this loop reads.
@@ -174,7 +212,9 @@ func (p *inboxPull) heard(m *nats.Msg) error {
 func (p *inboxPull) silent() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.ended {
+	// With nothing asked for and enough open, the server has no request to send heartbeats for: that is no fault, and Taken
+	// starts the asking and the timer again.
+	if p.ended || p.asked <= 0 && p.open >= pullMessages/2 {
 		return
 	}
 	p.askAnew()
@@ -197,16 +237,16 @@ func (p *inboxPull) watch() {
 	}
 }
 
-// askAnew counts on nothing that was asked for before. The caller holds mu.
+// askAnew counts on nothing that was asked for before. What is open stays counted. The caller holds mu.
 func (p *inboxPull) askAnew() {
 	p.asked = 0
-	p.ask(pullMessages)
+	p.ask(pullMessages - p.open)
 }
 
 // ask asks the server for n more messages. The caller holds mu. Without a connection it does nothing: the next one asks
 // anew. A request that cannot be sent is made up for when the heartbeats are missed.
 func (p *inboxPull) ask(n int) {
-	if !p.nc.IsConnected() {
+	if n <= 0 || !p.nc.IsConnected() {
 		return
 	}
 	body, _ := json.Marshal(struct {
