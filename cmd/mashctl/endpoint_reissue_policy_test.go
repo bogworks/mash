@@ -18,8 +18,11 @@ import (
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // fakeReissueEngine stands in for the account write of a reissue: it calls the rotation the way the engine does, with
@@ -1041,5 +1044,55 @@ func TestReissueUnderPolicyWithoutRotationRefusedKeepsTheStagedKey(t *testing.T)
 	}
 	if epStagedPub(join+".pending") != staged {
 		t.Error("the refusal removed the only copy of the live key's seed")
+	}
+}
+
+// A key with no room in its issue record is refused under a policy as without one (#2723): before the account write,
+// and, when another run takes the last room meanwhile, by the write of the record, which stops the push. The rotation
+// marker goes, and the endpoint keeps its key.
+func TestReissueUnderPolicyKeyWithNoRoom(t *testing.T) {
+	for _, meanwhile := range []bool{false, true} {
+		name := "before"
+		if meanwhile {
+			name = "meanwhile"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			dir, oldPub := createUnderPolicy(t, s, "ref")
+			fake, _ := fakeReissue(t, s, true)
+			a := ad("ref")
+			pub, file, _ := epKey(t, dir, "new")
+			for range store.IssuedMinHistory - 2 {
+				s.recordAt(a, pub, time.Now().Add(-time.Hour))
+			}
+			s.unmarkIssuedStream()
+			last := func() { s.recordAt(a, pub, time.Now().Add(-time.Hour)) }
+			if meanwhile {
+				prev := enrollReissue
+				t.Cleanup(func() { enrollReissue = prev })
+				enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+					last()
+					return prev(ctx, d, a, pub)
+				}
+			} else {
+				last()
+			}
+			newJoin := filepath.Join(dir, "new.join")
+			out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", file)
+			if code != 1 || out != "" || !strings.Contains(flat(se), "has no room for another entry") || !hinted(se, "mash key create --out NAME.seed") {
+				t.Fatalf("%d %q %q", code, out, se)
+			}
+			if want := map[bool]int{true: 1}[meanwhile]; len(fake.writes) != want {
+				t.Errorf("%d account writes, want %d", len(fake.writes), want)
+			}
+			if n := s.issuedHistory0(pub); n != store.IssuedMinHistory-1 {
+				t.Errorf("%d issue records", n)
+			}
+			absent(t, newJoin, newJoin+".pending")
+			if rec, _ := s.record(a); rec.User != oldPub {
+				t.Errorf("the directory moved to %s", rec.User)
+			}
+		})
 	}
 }

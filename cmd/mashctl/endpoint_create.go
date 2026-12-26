@@ -782,6 +782,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 	}
 
+	// noRoom is the refusal when err says that the key's issue record has no room, else nil.
+	noRoom := func(err error) *epFail {
+		reissue := ""
+		if user, _, uerr := adm.UserOf(ctx, addr); uerr == nil && user == pub {
+			reissue = t.reissue
+		}
+		return epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
+	}
+
 	if dry {
 		burned, err := adm.IsBurned(ctx, addr)
 		if err != nil {
@@ -818,6 +827,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 				return fail("server", admin.RewordUnavailable(err.Error()))
 			} else if ref != nil {
 				return refuse(ref)
+			}
+			if !finished {
+				if err := adm.CheckIssuedRoom(ctx, pub); err != nil {
+					if f := noRoom(err); f != nil {
+						return t, epResult{}, f.err(addr)
+					}
+					return fail("server", admin.RewordUnavailable(err.Error()))
+				}
 			}
 		}
 		return t, epResult{planned: true}, nil
@@ -902,6 +919,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// written to the account for a create that would be refused afterwards. A key this call staged is removed.
 	if gen > 0 {
 		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
+			if f := noRoom(perr); f != nil {
+				return t, epResult{}, f.err(addr)
+			}
 			if madePending {
 				os.Remove(pending)
 			}
@@ -925,6 +945,10 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
 		if err != nil {
+			// Under a policy the account was written: that is said below, and the rerun gets this refusal from Precheck.
+			if f := noRoom(err); f != nil && written == nil {
+				return t, epResult{}, f.err(addr)
+			}
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
 					// The staged key stays: it may be the only copy of the live key's seed.
@@ -1043,7 +1067,7 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 }
 
 // epReplaceJoin replaces the join file at path with j, mode 0600, and syncs the folder, so that the new file is durable
-// before the staged seed goes.
+// before the pending file goes.
 func epReplaceJoin(j joinFile, path, pending string) error {
 	data, err := j.Encode()
 	if err != nil {
@@ -1054,7 +1078,7 @@ func epReplaceJoin(j joinFile, path, pending string) error {
 		return err
 	}
 	if err := epSyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
+		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); %s was kept", path, err, pending)
 	}
 	return nil
 }

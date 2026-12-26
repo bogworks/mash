@@ -898,7 +898,8 @@ func (h *fleetEnv) recordAt(a sap.Address, pub string, at time.Time) {
 	h.t.Helper()
 	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
 		IssuedAt: at.UTC().Format(time.RFC3339)}
-	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+	// unchecked: it also makes the histories that a checked write refuses to make
+	if err := h.adminOf().RecordIssued(context.Background(), rec); err != nil {
 		h.t.Fatal(err)
 	}
 }
