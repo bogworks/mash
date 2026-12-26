@@ -175,7 +175,8 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var cut *cutError
 	sent := ""
 	errors.As(err, &offline)
-	if errors.As(err, &silent) || errors.As(err, &cut) {
+	errors.As(err, &cut) // by itself: a cutError may wrap a PromptSilentError, and both are looked for
+	if errors.As(err, &silent) || cut != nil {
 		sent = mayHaveIt
 	}
 	switch {
