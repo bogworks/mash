@@ -40,6 +40,8 @@ type Endpoint struct {
 	// connHook is called with a terminal authorization failure of the live connection, and with nil when it
 	// (re)connects (see SetConnectionHook); nil when unset.
 	connHook *atomic.Pointer[func(error)]
+	// down is nil while a connection with IgnoreAuthErrorAbort is up; the pointer is nil for any other.
+	down *atomic.Pointer[downState]
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
@@ -532,10 +534,15 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		}
 	}
 	var more []nats.Option
+	var down *atomic.Pointer[downState] // nil: the commands' connection, which is asked for its state
 	creds := natsauth.UserCredentials(cfg.Creds)
 	if opts.IgnoreAuthErrorAbort {
 		more = append(more, nats.IgnoreAuthErrorAbort())
 		creds = natsauth.UserCredentialsOf(cfg.Creds, id.User)
+		down = &atomic.Pointer[downState]{}
+		is := func(_ *nats.Conn, err error) { down.Store(&downState{reason: err}) }
+		// -1: nothing is kept while cut off, so a send that failed cannot go out later, after its retry window.
+		more = append(more, nats.ReconnectBufSize(-1), nats.DisconnectErrHandler(is), nats.ReconnectErrHandler(is))
 	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
 		creds,
@@ -555,7 +562,12 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 				call(err)
 			}
 		}),
-		nats.ReconnectHandler(func(*nats.Conn) { call(nil) }),
+		nats.ReconnectHandler(func(*nats.Conn) {
+			if down != nil {
+				down.Store(nil)
+			}
+			call(nil)
+		}),
 	)...)
 	if err != nil {
 		return nil, fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
@@ -567,7 +579,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		elog = log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0)
 	}
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
 		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")),
 		delivery:      deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:           map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
@@ -1018,8 +1030,21 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	}
 }
 
-// Disconnected is why the connection is down, as the NATS client has it: nil while it is up or no reason is known.
+// downState is a connection that is down, with the newest reason that its callbacks gave.
+type downState struct{ reason error }
+
+// Down reports, for a connection with IgnoreAuthErrorAbort, that it is down. It never waits for the NATS client.
+func (e *Endpoint) Down() bool { return e.down != nil && e.down.Load() != nil }
+
+// Disconnected is why the connection is down: nil while it is up or no reason is known. With IgnoreAuthErrorAbort it
+// is what the callbacks said last; the NATS client is not asked, as it holds its lock while it connects again.
 func (e *Endpoint) Disconnected() error {
+	if e.down != nil {
+		if d := e.down.Load(); d != nil {
+			return d.reason
+		}
+		return nil
+	}
 	if e.nc.IsConnected() {
 		return nil
 	}

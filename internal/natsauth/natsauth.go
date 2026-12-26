@@ -114,10 +114,22 @@ func UserCredentials(file string) nats.Option {
 // ErrOtherUser marks a creds file whose user JWT is for another key than the connection was opened with.
 var ErrOtherUser = errors.New("the credentials are for another user")
 
+// CredsFileError is a creds file that a connection with UserCredentialsOf could not read.
+type CredsFileError struct{ Err error }
+
+func (e *CredsFileError) Error() string { return e.Err.Error() }
+func (e *CredsFileError) Unwrap() error { return e.Err }
+
 // UserCredentialsOf is UserCredentials for a connection that signs in as user (its public key) and as no other: the
 // caller signs with the key it read at the start, so a file that now holds a new key must not connect.
 func UserCredentialsOf(file, user string) nats.Option {
-	read := func() ([]byte, error) { return os.ReadFile(file) }
+	read := func() ([]byte, error) {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, &CredsFileError{err}
+		}
+		return raw, nil
+	}
 	token := jwtFor(file, read)
 	return nats.UserJWT(func() (string, error) {
 		tok, err := token()

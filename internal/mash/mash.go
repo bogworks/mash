@@ -168,7 +168,8 @@ type SendOptions struct {
 
 // Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there. An
 // error that is an *UncertainError leaves open whether the mail is stored; a context without a deadline gets the
-// configuration's call_timeout, or 15 seconds.
+// configuration's call_timeout, or 15 seconds. The package writes no files, so a session that shares this endpoint's
+// address is not woken by the answer to a mail sent here.
 func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
 	return e.send(ctx, to, text, o)
 }

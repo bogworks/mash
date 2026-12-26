@@ -54,6 +54,7 @@ func apiErr(err error) error {
 	}
 	var missing *endpoint.CredsMissingError
 	var file *credsFileError
+	var reread *natsauth.CredsFileError // the same, found when the connection came back
 	var timeout *endpoint.SendTimeoutError
 	var publish *endpoint.PublishError
 	var refused *endpoint.RefusedError
@@ -92,7 +93,7 @@ func apiErr(err error) error {
 		return as(ErrCredentials, "the credentials file has another key now; Close this Endpoint and Open a new one")
 	case endpoint.IsAuthFailure(err):
 		return as(ErrCredentials, "the server refuses the credentials; ask the administrator for new ones")
-	case errors.As(err, &file), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
+	case errors.As(err, &file), errors.As(err, &reread), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
 		return as(ErrCredentials, "the credentials file cannot be used; check Options.Credentials")
 	case errors.Is(err, endpoint.ErrCredsMismatch):
 		return as(ErrCredentials, "the credentials are not this endpoint's; check Options.Address and Options.Credentials")

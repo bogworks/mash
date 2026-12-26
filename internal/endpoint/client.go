@@ -53,7 +53,8 @@ type ClientOptions struct {
 	Presence bool
 	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
 	// that runs on while its credentials file is renewed. Without it the NATS client closes for good. With it the
-	// connection also never signs in with another user key than the one it was opened with, which signs its mail.
+	// connection also never signs in with another user key than the one it was opened with, which signs its mail. It
+	// keeps nothing to publish while it is cut off, and its callbacks keep its state (Down, Disconnected).
 	IgnoreAuthErrorAbort bool
 	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
 	Log *log.Logger
