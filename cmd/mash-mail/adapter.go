@@ -85,11 +85,8 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 	openCtx, cancel := context.WithTimeout(ctx, cfg.OpenTimeout)
 	// This program is never a session's own newer serve: it opens with no session
 	// identity, so a name that is held is always refused, never taken over.
-	// The core prints nothing by itself: its reports go to standard error, with these prefixes.
-	ep, err := endpoint.OpenSessionWith(openCtx, cfg, endpoint.SessionIdent{}, endpoint.ClientOptions{
-		Log:      log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0),
-		PlainLog: log.New(os.Stderr, "mash: ", 0),
-	})
+	reports, plainReports := loggers(cfg)
+	ep, err := endpoint.OpenSessionWith(openCtx, cfg, endpoint.SessionIdent{}, endpoint.ClientOptions{Log: reports, PlainLog: plainReports})
 	cancel()
 	if err != nil {
 		var held *endpoint.LeaseHeldError
@@ -107,6 +104,12 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}
 	return newBox(ctx, ep, cfg.Owner), 0
+}
+
+// loggers are the loggers the endpoint is opened with. The core prints nothing by itself: its reports go to standard
+// error, with these prefixes.
+func loggers(cfg config.Config) (reports, plainReports *log.Logger) {
+	return log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), log.New(os.Stderr, "mash: ", 0)
 }
 
 func fail(stderr io.Writer, msg string) (mailmode.Mailbox, int) { return failHint(stderr, msg, "") }
