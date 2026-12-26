@@ -42,7 +42,8 @@ The names follow these rules:
 
 * **Connecting and holding the name are two calls.** `Open` is enough to send, ask and look up. `Hold` makes the program the
   one that gets the mail, and shows it online.
-* **Confirming is a call of its own.** `Receive` and `Fetch` never confirm. A mail that is not confirmed comes again.
+* **Confirming is a call of its own.** `Receive` and `Fetch` never confirm. A mail that is not confirmed comes
+  again, as long as the mailbox has it.
 * **A mail carries its proof**: the sender, how well that is proven, and what was signed, to keep.
 * **A mail has a key that stays the same when it is sent again**, so that a receiver can tell a second copy at any time.
 * **No type of another module is in a public name**, neither of the SAP Go SDK nor of the NATS client. Either can then

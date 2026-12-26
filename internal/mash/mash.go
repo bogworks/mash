@@ -106,7 +106,9 @@ type Origin struct {
 	Number uint64 // in the forwarder's mailbox
 }
 
-// Signed is a mail as it was signed. Its bytes can be checked again later, without the mailbox or the server.
+// Signed is a mail as it was signed. Its bytes can be checked again later, without the mailbox or the server. They prove
+// the sender, the text and the Key. Urgent, InReplyTo and Forwarded are signed apart: mash has checked them, but they are
+// not in here.
 type Signed struct {
 	Subject string
 	Header  string // the value of the Agent-Sender header, signature included
@@ -126,9 +128,10 @@ func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { panic(notBuilt)
 func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { panic(notBuilt) }
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
-// is saved. A mail that is never confirmed comes again after the next Hold. A confirmed one can come again only to a
-// program that took the name while this one's connection was lost, or after a crash in which the server lost its latest
-// writes. The sender can also send it again, as a new mail with the same Key.
+// is saved. A mail that is never confirmed comes again after the next Hold, unless the mailbox has dropped it by then
+// because the mailbox was full or the mail too old. A confirmed one can come again only to a program that took the name
+// while this one's connection was lost, or after a crash in which the server lost its latest writes. The sender can also
+// send it again, as a new mail with the same Key.
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { panic(notBuilt) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.
@@ -137,7 +140,9 @@ type SendOptions struct {
 	Urgent    bool
 	InReplyTo uint64 // the Number of a mail in this mailbox, also of one confirmed long ago
 	Forwards  uint64 // the same, of a mail that this one passes on; the mailbox must still have it
-	Key       string // the caller's own name for this mail; a second send with it within 2 minutes stores nothing new
+	// Key is the caller's own name for this mail: a second send with it within 2 minutes stores nothing new. When it is
+	// empty, mash makes one.
+	Key string
 }
 
 // Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there.
