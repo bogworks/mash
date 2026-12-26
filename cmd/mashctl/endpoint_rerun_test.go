@@ -613,6 +613,34 @@ func TestEndpointReissueKeptJoinFileUnknown(t *testing.T) {
 	}
 }
 
+// A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
+// rerun refuses. The join file and the .pending file stay.
+func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("lost")
+			args, out, _ := keptRun(t, h, a, staged)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) {
+					h.holdNameLock(a)
+					return false, nil
+				})
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "was lost") || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out), was) {
+				t.Error("a file changed")
+			}
+		})
+	}
+}
+
 // The marker of a --public-key run goes only once the directory record is confirmed: a run stopped before that, or one
 // that could not confirm, is finished by the same command, which leaves the join file as it is.
 func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
