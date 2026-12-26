@@ -14,7 +14,8 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: there is no code behind them yet, and every call panics.
+// The names come first: there is no code behind them yet, and every call panics. The package becomes public, at the
+// root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash

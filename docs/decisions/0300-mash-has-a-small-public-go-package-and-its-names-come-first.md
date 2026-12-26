@@ -32,8 +32,11 @@ it do we open, and under which names?
 ## Decision Outcome
 
 Chosen option: A. `github.com/bogworks/mash`, package `mash`, has the version of mash and is marked experimental: a name may
-change from 0.7 to 0.8, never from 0.7.0 to 0.7.1. Its names are settled in one file before there is code behind them. The
-commands then move onto the same code.
+change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
+
+Its names are settled here, in one file, before there is code behind them. For now the package is in `internal/mash`,
+where no other module can use it. It moves to the root of the module when `mash`, `mashctl` and `mash-mail` run on it, and
+no release has it at the root before that.
 
 The names follow these rules:
 
@@ -96,5 +99,5 @@ Creating and removing endpoints, setup, keys, policy and everything about Claude
 
 ## More Information
 
-The names are in [`mash.go`](../../mash.go). ADR 0063 has the signed number of the mail that a mail answers,
+The names are in [`internal/mash/mash.go`](../../internal/mash/mash.go). ADR 0063 has the signed number of the mail that a mail answers,
 and the signed statement that a mail passes on another.
