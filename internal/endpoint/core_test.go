@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -265,10 +266,54 @@ func TestCloseWaitsForAConfirm(t *testing.T) {
 	}
 }
 
+// closeBound is the most a Close that stops waiting for a Confirm may take: room for -race on a loaded host, and less
+// than the 2 s that ackTimeout is outside these tests.
+const closeBound = 1500 * time.Millisecond
+
+func awaitCloseSoon(t *testing.T, closed <-chan struct{}, start time.Time) {
+	t.Helper()
+	awaitClose(t, closed)
+	if d := time.Since(start); d > closeBound {
+		t.Fatalf("Close took %v, want at most %v", d, closeBound)
+	}
+}
+
 // A DoubleAck that ignores its context holds Close up for ackTimeout and no longer.
 func TestCloseDoesNotWaitForAStuckConfirm(t *testing.T) {
 	setVar(t, &ackTimeout, 200*time.Millisecond)
-	awaitClose(t, confirmBlocked(t, context.Background()))
+	closed := confirmBlocked(t, context.Background())
+	awaitCloseSoon(t, closed, time.Now())
+}
+
+// A Confirm whose read of the lease outlasts Close's wait does not acknowledge, though the read then finds the name held.
+func TestConfirmRefusesWhenCloseGivesTheNameUpDuringTheLeaseRead(t *testing.T) {
+	setVar(t, &ackTimeout, 200*time.Millisecond)
+	setVar(t, &leaseConfirmTimeout, time.Minute)
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	held, err := e.leaseKV.Get(context.Background(), tkey("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	setLiveGet(e, func(context.Context, string) (jetstream.KeyValueEntry, error) {
+		once.Do(func() { close(entered) })
+		<-release
+		return held, nil
+	})
+	m := &confirmCounter{}
+	confirmed := make(chan error, 1)
+	go func() { confirmed <- e.Confirm(context.Background(), m) }()
+	<-entered
+	awaitClose(t, closing(e))
+	close(release)
+	if err := <-confirmed; err == nil || m.n != 0 {
+		t.Fatalf("a read that ended after Close: %v, acks %d", err, m.n)
+	}
 }
 
 // Close waits no longer than the Confirm's context allows.
@@ -276,6 +321,7 @@ func TestCloseStopsWaitingWhenTheConfirmContextEnds(t *testing.T) {
 	setVar(t, &ackTimeout, time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	closed := confirmBlocked(t, ctx)
+	start := time.Now()
 	cancel()
-	awaitClose(t, closed)
+	awaitCloseSoon(t, closed, start)
 }

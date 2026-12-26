@@ -63,7 +63,8 @@ func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
 		e.confirmMu.Unlock()
 		close(done)
 	}()
-	if e.givenUpLease() || !e.mayAck(pending{}) {
+	// Asked again after mayAck: its read of the lease can outlast the wait of the one giving the lease up.
+	if e.givenUpLease() || !e.mayAck(pending{}) || e.givenUpLease() {
 		return fmt.Errorf("mash: %s's name is not confirmed held; the message is not acknowledged", e.Display())
 	}
 	return m.DoubleAck(ctx)
