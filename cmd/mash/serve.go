@@ -23,6 +23,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
 	"github.com/bogworks/mash/internal/mcp"
@@ -131,7 +132,7 @@ func (s *sessionState) usable(name string) (*endpoint.Endpoint, error) {
 			errors.As(s.failed, &d)
 			return nil, cmdcore.ToolError(d)
 		}
-		return nil, errors.New(endpoint.ErrorInstructions(name, s.failed))
+		return nil, errors.New(delivery.ErrorInstructions(name, s.failed))
 	case s.retrying != nil:
 		return nil, fmt.Errorf("mash could not reach the server for endpoint %s (%v) and is retrying; mail is off until it connects",
 			name, s.retrying)
@@ -278,10 +279,10 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	}
 	if cfgErr != nil {
 		fmt.Fprintln(stderr, cfgErr)
-		return degraded(endpoint.ErrorInstructions(cfg.DisplayName(), cfgErr), true)
+		return degraded(delivery.ErrorInstructions(cfg.DisplayName(), cfgErr), true)
 	}
 	if cfg.Inert() {
-		return degraded(endpoint.InertInstructions, false)
+		return degraded(delivery.InertInstructions, false)
 	}
 	// A policy.md whose path is absent is an empty policy (a dangling symlink is present, so not absent); one that exists but cannot be read is a configuration failure, never
 	// a silent drop of the operator's restrictions.
@@ -293,7 +294,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			perr = fmt.Errorf("mash: reading %s: %w", path, perr)
 			src.cfgErr = perr
 			fmt.Fprintln(stderr, perr)
-			return degraded(endpoint.ErrorInstructions(cfg.DisplayName(), perr), true)
+			return degraded(delivery.ErrorInstructions(cfg.DisplayName(), perr), true)
 		}
 	}
 	// The first Open runs before the MCP server exists, as it always has: it is bounded by openTimeout, and a
@@ -321,14 +322,14 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			fmt.Fprintln(stderr, err)
 			src.state = &atomic.Pointer[sessionState]{}
 			src.state.Store(&sessionState{failed: err})
-			return degraded(endpoint.ErrorInstructions(cfg.DisplayName(), err), true)
+			return degraded(delivery.ErrorInstructions(cfg.DisplayName(), err), true)
 		}
 		startErr = err
 		fmt.Fprintf(stderr, "%v; retrying (a transient error does not end the wait)\n", err)
 	}
 	var state atomic.Pointer[sessionState]
 	instr := ""
-	instr = endpoint.Instructions(cfg.DisplayName(), cfg.Owner, string(policy))
+	instr = delivery.Instructions(cfg.DisplayName(), cfg.Owner, string(policy))
 	switch {
 	case ep != nil:
 		state.Store(&sessionState{ep: ep})
@@ -465,7 +466,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 				_ = srv.Notify(text, map[string]string{"request_id": p.RequestID, "from": p.From, "kind": "prompt"})
 			}); err != nil && ctx.Err() == nil {
 				fmt.Fprintln(stderr, err)
-				_ = srv.Notify(endpoint.ErrorInstructions(cfg.DisplayName(), err), map[string]string{"error": "true"})
+				_ = srv.Notify(delivery.ErrorInstructions(cfg.DisplayName(), err), map[string]string{"error": "true"})
 			}
 		}
 		// After a takeover from a live serve of this session the SAP service is registered only once the grace has
@@ -651,7 +652,7 @@ func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *ato
 			failed = r.err
 			state.Store(&sessionState{failed: r.err})
 			if ready == nil { // Claude is already listening: say so now
-				notify(endpoint.ErrorInstructions(cfg.DisplayName(), r.err))
+				notify(delivery.ErrorInstructions(cfg.DisplayName(), r.err))
 				return nil, true
 			}
 		}
@@ -671,7 +672,7 @@ func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *ato
 			default:
 			}
 			if failed != nil {
-				notify(endpoint.ErrorInstructions(cfg.DisplayName(), failed))
+				notify(delivery.ErrorInstructions(cfg.DisplayName(), failed))
 				return nil, false
 			}
 			if !heldSent {

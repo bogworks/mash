@@ -382,7 +382,7 @@ Custody rule: the account signing key, and every key above it, stay with the min
 ## 11. Keeping it current
 
 - Update this file in the same pull request as any change to: `internal/admin/permissions.go`, `internal/ctlkeys/`, `internal/mint/`, the issue record (`internal/store/issued.go`),
-  `internal/endpoint/instructions.go`, `internal/sap/`, trust labelling in `internal/endpoint/mail.go`, the spool or
+  `internal/delivery/claude_instructions.go`, `internal/sap/`, trust labelling in `internal/endpoint/mail.go`, the spool or
   hook path, `plugin/`, `.github/workflows/`, `docs/release.md`, `docs/allowed_signers`, `scripts/quickstart-synadia.sh` (it handles the Synadia API token and
   admin creds), or the SAP version mash pins.
   CONTRIBUTING.md already asks for design updates when a subject, permission, limit or trust rule changes

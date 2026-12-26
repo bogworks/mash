@@ -84,7 +84,7 @@ const (
 // changed-path list must include a rename's old path and a deletion (git diff --no-renames), or a move out of a
 // protected path would escape.
 var protected = []string{
-	"internal/sap/", "internal/store/", "internal/admin/permissions.go", "internal/config/", "internal/endpoint/", "plugin/",
+	"internal/sap/", "internal/store/", "internal/admin/permissions.go", "internal/config/", "internal/endpoint/", "internal/delivery/", "plugin/",
 	"internal/mcp/", "internal/host/", "internal/spool/", "internal/render/", "docs/decisions/",
 	".mergify.yml", ".github/workflows/", "scripts/adrlint/",
 	"internal/release/", ".github/actions/", "docs/branch-protection.md",
