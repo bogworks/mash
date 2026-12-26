@@ -66,7 +66,7 @@ func (d *deployment) takeOver(t *testing.T) {
 	}
 }
 
-// The name is lost while the directory loads, after it was taken: Hold holds nothing.
+// The name is lost while the directory loads, after it was taken: Hold holds nothing, and no service starts.
 func TestHoldNameLostWhileItStarts(t *testing.T) {
 	for _, removed := range []bool{false, true} {
 		name, want := "taken over", ErrNameHeld
@@ -85,6 +85,11 @@ func TestHoldNameLostWhileItStarts(t *testing.T) {
 			if _, err := d.directory(t).Put(context.Background(), address(t, bob).Flat(), []byte("junk")); err != nil {
 				t.Fatal(err)
 			}
+			beats, err := d.env.Conn(t, d.env.AdminCreds).SubscribeSync("agents.hb.>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := e.ep.Instance() // a registered service gives its own
 			out := make(chan error, 1)
 			go func() { out <- e.Hold(within(t, 30*time.Second)) }()
 			held.wait(t)
@@ -99,6 +104,12 @@ func TestHoldNameLostWhileItStarts(t *testing.T) {
 			held.release()
 			wantKind(t, <-out, want)
 			wantKind(t, e.holding(), ErrNotHeld)
+			if got := e.ep.Instance(); got != before {
+				t.Errorf("a service was registered: instance %q", got)
+			}
+			if m, err := beats.NextMsg(time.Second); err == nil {
+				t.Errorf("a heartbeat was sent: %s", m.Data)
+			}
 		})
 	}
 }
@@ -130,5 +141,32 @@ func TestHoldNameTakenWithTheLogHeldUp(t *testing.T) {
 			})
 			held.wait(t) // the line is still written
 		})
+	}
+}
+
+// A log that is held up while the directory loads keeps neither Hold, nor the name, nor Close.
+func TestHoldWithTheLogHeldWhileTheDirectoryLoads(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	free := a // the same name, with no log
+	held := newHeldLog("skipping directory record")
+	a.Log = slog.New(held)
+	e := openOK(t, a)
+	t.Cleanup(held.release) // before Close
+	if _, err := d.directory(t).Put(context.Background(), address(t, bob).Flat(), []byte("junk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Hold(within(t, 2*time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Hold: %v", err)
+	}
+	held.wait(t) // it was the log that Hold gave up on
+	other := openOK(t, free)
+	eventually(t, "the name free", func() bool { return other.Hold(within(t, 5*time.Second)) == nil })
+	closed := make(chan struct{})
+	go func() { _ = e.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Close did not return")
 	}
 }

@@ -313,7 +313,7 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 
 // warnBad is the one rule for a directory record that fails store.ParseRecord: the record is skipped, never fatal and
 // never silent. The warning names the key, once for each distinct error (a poll reads the record again and again). Call
-// it with e.mu held.
+// it with e.mu held, and unlock with unlockAndWarn, which writes the warning.
 func (e *Endpoint) warnBad(key string, r recordResult) {
 	if r.bad {
 		if e.badSeen[key] != r.err.Error() {
@@ -321,12 +321,22 @@ func (e *Endpoint) warnBad(key string, r recordResult) {
 				e.badSeen = map[string]string{}
 			}
 			e.badSeen[key] = r.err.Error()
-			e.log.Printf("warning: skipping directory record %s: %v", config.Clean(key), r.err)
+			e.badSay = append(e.badSay, fmt.Sprintf("warning: skipping directory record %s: %v", config.Clean(key), r.err))
 		}
 		return
 	}
 	if r.err == nil {
 		delete(e.badSeen, key)
+	}
+}
+
+// unlockAndWarn unlocks e.mu and then writes what warnBad noted: the log may block, and Close needs e.mu.
+func (e *Endpoint) unlockAndWarn() {
+	say := e.badSay
+	e.badSay = nil
+	e.mu.Unlock()
+	for _, line := range say {
+		e.log.Print(line)
 	}
 }
 
@@ -485,7 +495,7 @@ func contains(xs []string, x string) bool {
 // learn adds the records read to the in-memory directory, without replacing what is there.
 func (e *Endpoint) learn(got map[string]recordResult) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlockAndWarn()
 	for name, r := range got {
 		e.warnBad(name, r)
 		if r.err == nil {

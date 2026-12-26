@@ -69,11 +69,22 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 	// The service and its heartbeat last as long as the Endpoint; until they have started, ctx ends them too.
 	beat, stopBeat := context.WithCancel(e.life)
 	inTime := context.AfterFunc(ctx, stopBeat)
-	// Live prompts are admitted only from a sender in the directory.
-	err := e.ep.LoadDirectory(actx)
-	if err == nil {
-		err = e.ep.StartServiceAs(beat,
+	// Both can stick in the program's log, so ctx's end gives them up. A service registered after that stops itself:
+	// beat has ended then.
+	err, ok := beside(actx, func() error {
+		// Live prompts are admitted only from a sender in the directory.
+		if err := e.ep.LoadDirectory(actx); err != nil {
+			return err
+		}
+		// No service when this was given up, or for a name that is lost already.
+		if err := actx.Err(); err != nil || e.ep.NameLost() {
+			return err
+		}
+		return e.ep.StartServiceAs(beat,
 			endpoint.Agent{Name: "mash", Description: "mash program: " + e.ep.Display()}, nil)
+	})
+	if !ok {
+		err = actx.Err()
 	}
 	if !inTime() && err == nil {
 		err = ctx.Err()

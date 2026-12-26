@@ -331,7 +331,7 @@ func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]
 		(*hp)()
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlockAndWarn()
 	if load != 0 {
 		if load < e.loadInstalled {
 			if e.loadPartial != nil { // the poller must not take itself for up to date
@@ -394,7 +394,7 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	}
 	r := recordOf(key, v, err)
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlockAndWarn()
 	if load < e.loadInstalled { // a load that began later was installed
 		if e.loadPartial != nil {
 			return errDirectoryRetry // it missed records: the full load follows
@@ -485,7 +485,7 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 // is emptied and the snapshot is installed as read (a key read again installs its fresh result).
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlockAndWarn()
 	return e.installLocked(got, reread, created)
 }
 
