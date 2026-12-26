@@ -521,6 +521,72 @@ func TestWhoWhenTheConnectionIsLostEveryTime(t *testing.T) {
 		t.Errorf("got %+v", p)
 	}
 	wantKind(t, err, ErrUnreachable)
+	if !strings.Contains(err.Error(), everyTime) || strings.Contains(err.Error(), "no time") {
+		t.Errorf("%v", err)
+	}
+}
+
+// The connection drops during the question and the client, with one server, is not back when the wait for the answers
+// ends: no new connection is counted then. Real timing: the wait is 2 s from before the drop, and the client waits at
+// least 2 s after it.
+func TestWhoAndAskDownAtTheEndOfTheQuestion(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, p.Text, true) })
+	once := func(n int32) int {
+		if n == 1 {
+			return dropConn
+		}
+		return passOn
+	}
+
+	o := a
+	o.Servers = flaky(t, d.env.URL, once)[:1]
+	want := []Peer{{Address: alice}, {Address: peer, Online: true}}
+	if got, err := openOK(t, o).Who(context.Background()); err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+
+	o.Servers = flaky(t, d.env.URL, once)[:1]
+	if got, err := openOK(t, o).Ask(context.Background(), peer, "echo"); err != nil || got != "echo" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+// The context ends while the connection is down: the error is one line that says each thing once.
+func TestWhoContextEndsWhileDown(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	a.Servers = []string{cutting(t, d.env.URL, "$SRV.INFO.agents")}
+	p, err := openOK(t, a).Who(within(t, time.Second))
+	if p != nil {
+		t.Errorf("got %+v", p)
+	}
+	wantKind(t, err, ErrUnreachable)
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "\n") ||
+		strings.Count(err.Error(), context.DeadlineExceeded.Error()) > 1 {
+		t.Errorf("%q", err)
+	}
+}
+
+// On a closed Endpoint the error says so, whatever the context and the turn say.
+func TestWhoClosedWithAnEndedContext(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		if _, err := e.Who(ctx); !errors.Is(err, errClosed) {
+			t.Fatalf("%v", err)
+		}
+	}
 }
 
 func TestWhoAndAskAtOnce(t *testing.T) {

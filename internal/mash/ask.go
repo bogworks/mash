@@ -18,8 +18,11 @@ import (
 // mayHaveIt ends the text of an Ask that failed after the prompt was published.
 const mayHaveIt = "; the other side may have got the prompt"
 
-// lostError is a discovery whose answers were lost with the connection, with no time to ask again.
-type lostError struct{ err error }
+// lostError is a discovery whose answers were lost with the connection; why says why it was not asked again.
+type lostError struct {
+	why string
+	err error
+}
 
 func (e *lostError) Error() string { return e.err.Error() }
 func (e *lostError) Unwrap() error { return e.err }
@@ -109,7 +112,7 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	}
 	type found struct {
 		subject string
-		lost    bool
+		lost    string
 		err     error
 	}
 	r, ok := beside(ctx, func() found {
@@ -125,8 +128,8 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	if !ok {
 		return &endpoint.PromptUnsentError{Err: ctx.Err()}
 	}
-	if r.lost && !errors.Is(ctx.Err(), context.Canceled) {
-		return &lostError{r.err}
+	if r.lost != "" && !errors.Is(ctx.Err(), context.Canceled) {
+		return &lostError{r.lost, r.err}
 	}
 	if r.err != nil {
 		return r.err
@@ -174,7 +177,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		return out
 	case errors.As(err, &lost):
 		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask looked for " + to +
-			", and there was no time to ask again", kind: ErrUnreachable,
+			", and " + lost.why, kind: ErrUnreachable,
 			cause: errors.Join(err, ctx.Err(), nats.ErrDisconnected)}
 	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread) || errors.As(err, &unsent)):
 		what := "the context ended while Ask looked for " + to
