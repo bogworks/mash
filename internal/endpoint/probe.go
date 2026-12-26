@@ -102,6 +102,15 @@ func classifyServerError(err error) error {
 	return nil
 }
 
+// TLSFailure is the kind of TLS failure that a failed connect is (ErrServerCertUntrusted, ErrServerCertName,
+// ErrServerNotTLS or ErrServerRefusedClientCert, for errors.Is), or nil when it is none.
+func TLSFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return classifyServerError(err)
+}
+
 // RefusedFile is the file, in the endpoint's spool directory (SpoolDir of its configuration), that holds the number of
 // unverified messages the endpoint refused. The contract with its writer (S7's refusing serve, which does not exist
 // yet: nothing writes the file today):

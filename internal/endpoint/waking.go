@@ -12,7 +12,7 @@ import (
 // cheaply whether this endpoint has mail that should wake it, without opening its inbox.
 //
 // Design. The count is kept in memory, by the one worker that already sees every message: the consumer's handler adds a
-// message (by stream sequence, with whether it wakes: kind.Wakes or a verified urgent mark) when it arrives, and the
+// message (by stream sequence, with whether it wakes: Endpoint.wakes or a verified urgent mark) when it arrives, and the
 // places that ack it (shown on the channel, drained by a hook, or recognised as already shown) remove it. So "unread" is
 // "received and not yet acked": mail held in the spool for a hook, held unacked by a no-channel host, or nak'd for
 // redelivery still counts; mail the session was shown, by channel or hook, does not. The backlog of a restarted
@@ -159,6 +159,33 @@ func (w *wakingTracker) add(seq spool.Ref, wakes bool) {
 	if changed {
 		w.poke()
 	}
+}
+
+// promote counts an unread message that was added as one that does not wake and is now known to.
+func (w *wakingTracker) promote(seq spool.Ref) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	wakes, ok := w.unread[seq]
+	if ok && !wakes {
+		w.unread[seq] = true
+		w.count++
+	}
+	w.mu.Unlock()
+	if ok && !wakes {
+		w.poke()
+	}
+}
+
+// counted reports whether an unread message counts as one that wakes.
+func (w *wakingTracker) counted(seq spool.Ref) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.unread[seq]
 }
 
 // listed stops counting a message a hook has listed in a digest: the model was told of it and to read it, so it is not

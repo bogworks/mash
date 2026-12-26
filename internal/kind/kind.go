@@ -72,7 +72,7 @@ func (k Kind) Norm() Kind {
 func (k Kind) String() string { return string(k.Norm()) }
 
 // Wakes reports whether mail of this kind wakes an idle recipient: blocker, question and task do; result and fyi wait
-// for the recipient's next turn.
+// for the recipient's next turn (the recipient also wakes for a result that answers what it asked: ADR 0294).
 func (k Kind) Wakes() bool {
 	switch k.Norm() {
 	case Blocker, Question, Task:
