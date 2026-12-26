@@ -229,3 +229,56 @@ func TestTakeNameAfterAReleaseThatFailed(t *testing.T) {
 		})
 	}
 }
+
+// stuckRefreshKV holds the first refresh up in a log line and then answers that the revision is stale, so that the
+// refresh goes on to read the lease.
+type stuckRefreshKV struct {
+	jetstream.KeyValue
+	log   *log.Logger
+	stuck *bool // only the refresh goroutine uses it
+}
+
+func (k stuckRefreshKV) Update(ctx context.Context, key string, val []byte, rev uint64) (uint64, error) {
+	if *k.stuck {
+		return k.KeyValue.Update(ctx, key, val, rev)
+	}
+	*k.stuck = true
+	k.log.Print("refreshing")
+	return 0, &jetstream.APIError{ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence}
+}
+
+// A refresh that outlives DropName keeps the bucket its lease was taken with.
+func TestDropNameWithTheRefreshStuckInALogLine(t *testing.T) {
+	old := LeaseRefresh
+	LeaseRefresh = 50 * time.Millisecond
+	t.Cleanup(func() { LeaseRefresh = old })
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	w := &stuckWriter{wrote: make(chan struct{}), letGo: make(chan struct{})}
+	e.log = log.New(w, "", 0)
+	js, stuck := e.js, false
+	e.js = wrapKVJS{js, func(kv jetstream.KeyValue) jetstream.KeyValue { return stuckRefreshKV{kv, e.log, &stuck} }}
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := e.leaseDone
+	select {
+	case <-w.wrote:
+	case <-time.After(30 * time.Second):
+		close(w.letGo)
+		t.Fatal("no refresh")
+	}
+	e.DropName()
+	close(w.letGo)
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the lease's goroutines did not end")
+	}
+	wantNameFree(t, f, "a")
+	e.js, LeaseRefresh = js, old
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatalf("the next TakeName: %v", err)
+	}
+	wantHolds(t, f, e)
+}

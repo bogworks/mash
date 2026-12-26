@@ -926,6 +926,7 @@ func (e *Endpoint) keepLease() {
 	ctx, cancel := context.WithCancel(context.Background())
 	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
 	done, lost := make(chan struct{}), make(chan error, 1)
+	kv := e.leaseKV // DropName sets the field to nil
 	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, done, lost
 	var mu sync.Mutex // so that no loss is stored once givenUp is set
 	givenUp := false
@@ -953,7 +954,7 @@ func (e *Endpoint) keepLease() {
 	watching.Add(1)
 	go func() {
 		defer watching.Done()
-		e.watchLease(ctx, e.key, lose)
+		e.watchLease(ctx, kv, e.key, lose)
 	}()
 	go func() {
 		defer close(done)
@@ -977,7 +978,7 @@ func (e *Endpoint) keepLease() {
 			}
 			stopLater()
 			lastWrite = wakingClock()
-			if err := e.refreshLease(ctx); err != nil {
+			if err := e.refreshLease(ctx, kv); err != nil {
 				e.log.Print(err)
 				lose(err)
 				return false
@@ -1022,7 +1023,7 @@ var LeaseWatchEvery = 5 * time.Second
 // endpoint's credentials allow (fixedPubKeyed grants a direct get of the endpoint's own lease key only). A key that is
 // absent or deleted is not a loss: the refresh re-takes a free lease, or finds who took it. A failed read is retried at
 // the next look.
-func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error)) {
+func (e *Endpoint) watchLease(ctx context.Context, kv jetstream.KeyValue, key string, lost func(error)) {
 	t := time.NewTicker(LeaseWatchEvery)
 	defer t.Stop()
 	for {
@@ -1031,11 +1032,11 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			return
 		case <-t.C:
 		}
-		if ctx.Err() != nil { // both may have been ready, and the lease bucket may be gone
+		if ctx.Err() != nil { // both may have been ready, and the lease may be given up
 			return
 		}
 		gctx, cancel := context.WithTimeout(ctx, LeaseWatchEvery*3)
-		cur, err := e.leaseKV.Get(gctx, key)
+		cur, err := kv.Get(gctx, key)
 		cancel()
 		if err != nil {
 			continue
@@ -1057,19 +1058,19 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 
 // refreshLease renews the lease. A conflict means another session took the
 // name (ours expired); that is fatal. Transport errors are retried next tick.
-func (e *Endpoint) refreshLease(ctx context.Context) error {
+func (e *Endpoint) refreshLease(ctx context.Context, kv jetstream.KeyValue) error {
 	e.waking.reconcile(ctx)
 	if ctx.Err() != nil {
 		return nil // the lease was given up meanwhile
 	}
 	e.startPruneAsked(time.Now())
-	return e.refreshKey(ctx, e.key, &e.leaseRev)
+	return e.refreshKey(ctx, kv, e.key, &e.leaseRev)
 }
 
 // refreshKey is refreshLease for the lease named key, whose last known revision is *revp.
-func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint64) error {
+func (e *Endpoint) refreshKey(ctx context.Context, kv jetstream.KeyValue, key string, revp *atomic.Uint64) error {
 	val := e.lease()
-	rev, err := e.leaseKV.Update(ctx, key, val, revp.Load())
+	rev, err := kv.Update(ctx, key, val, revp.Load())
 	if err == nil {
 		revp.Store(rev)
 		return nil
@@ -1082,14 +1083,14 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 	// Our revision is stale. Either an earlier refresh landed but its reply was
 	// lost (the entry is still ours: adopt it), the entry expired during an
 	// outage (re-take it if free), or another session holds the name.
-	if cur, gerr := e.leaseKV.Get(ctx, key); gerr == nil {
+	if cur, gerr := kv.Get(ctx, key); gerr == nil {
 		if fenced(cur.Value()) {
 			return fmt.Errorf("%w: %s", ErrDeprovisioned, e.Display())
 		}
 		var lv leaseValue
 		if json.Unmarshal(cur.Value(), &lv) == nil && lv.Instance == e.instance {
 			revp.Store(cur.Revision())
-			if rev, uerr := e.leaseKV.Update(ctx, key, val, cur.Revision()); uerr == nil {
+			if rev, uerr := kv.Update(ctx, key, val, cur.Revision()); uerr == nil {
 				revp.Store(rev)
 			} else {
 				e.log.Printf("lease refresh: %v (will retry)", uerr)
@@ -1100,7 +1101,7 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 		e.log.Printf("lease check: %v (will retry)", gerr)
 		return nil
 	}
-	rev, cerr := e.leaseKV.Create(ctx, key, val)
+	rev, cerr := kv.Create(ctx, key, val)
 	if cerr == nil {
 		revp.Store(rev)
 		return nil
@@ -1110,7 +1111,7 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 		return nil
 	}
 	lost := &LeaseLostError{Key: key}
-	if cur, gerr := e.leaseKV.Get(ctx, key); gerr == nil {
+	if cur, gerr := kv.Get(ctx, key); gerr == nil {
 		var lv leaseValue
 		if json.Unmarshal(cur.Value(), &lv) == nil {
 			if lv.Instance == e.instance {

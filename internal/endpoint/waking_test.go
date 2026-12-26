@@ -211,14 +211,14 @@ func TestWakingPendingRefreshStamps(t *testing.T) {
 		t.Fatalf("a count is claimed before the inbox has been received: %+v", lv)
 	}
 	ep.waking.start(0, 0, true, nil)
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt != "2026-10-31T12:00:00Z" || lv.WakingPending != 0 {
 		t.Fatalf("lease %+v", lv)
 	}
 	clock.Add(int64(30 * time.Second))
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt != "2026-10-31T12:00:30Z" {
@@ -350,7 +350,7 @@ func TestWakingPendingBacklogNotRedeliveredStaysUnknown(t *testing.T) {
 	}
 	for i := 0; i < 3; i++ { // far beyond any old warmup
 		clock.Add(int64(time.Hour))
-		if err := ep.refreshLease(ctx); err != nil {
+		if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 			t.Fatal(err)
 		}
 		if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt != "" || lv.WakingPending != 0 {
@@ -362,7 +362,7 @@ func TestWakingPendingBacklogNotRedeliveredStaysUnknown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := ep.refreshLease(ctx); err != nil {
+	if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt == "" || lv.WakingPending != 0 {
@@ -414,7 +414,7 @@ func TestWakingPendingEvictionOnRealStream(t *testing.T) {
 	// The count is not waited on at 4: the lease write the arrival triggers reconciles at once, so 4 can pass unseen.
 	// Refresh until only the surviving message is counted.
 	until(t, "only the survivor counted", func() bool {
-		if err := ep.refreshLease(ctx); err != nil {
+		if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 			t.Fatal(err)
 		}
 		n, ok := ep.waking.snapshot()
@@ -525,7 +525,7 @@ func TestWakingPendingNewArrivalDoesNotStandInForOldBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(ctx); err != nil {
+	if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt != "" {
@@ -534,7 +534,7 @@ func TestWakingPendingNewArrivalDoesNotStandInForOldBacklog(t *testing.T) {
 	if err := held[0].DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(ctx); err != nil {
+	if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := readLease(t, kv, tkey("a")); lv.WakingPendingAt == "" || lv.WakingPending != 1 {

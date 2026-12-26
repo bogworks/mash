@@ -457,16 +457,16 @@ func TestLeaseRefreshAfterLostReply(t *testing.T) {
 	if _, err := kv.Put(context.Background(), tkey("a"), []byte(mine)); err != nil { // the "lost" update
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatalf("own entry treated as lost: %v", err)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatalf("refresh after adopting the revision: %v", err)
 	}
 	if _, err := kv.Put(context.Background(), tkey("a"), []byte(`{"instance_id":"someone-else"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(context.Background()); err == nil || !strings.Contains(err.Error(), "lost the lease") {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err == nil || !strings.Contains(err.Error(), "lost the lease") {
 		t.Fatalf("a lease held by another instance must be reported lost: %v", err)
 	}
 }
@@ -533,7 +533,7 @@ func TestLeaseRefreshTransportErrorIsNotLoss(t *testing.T) {
 	f.e.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := ep.refreshLease(ctx); err != nil {
+	if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 		t.Fatalf("a transport failure was reported as a lost lease: %v", err)
 	}
 }
@@ -853,7 +853,7 @@ func TestLeaseCarriesTheLaunchToken(t *testing.T) {
 	if lv := read("a"); lv.LaunchToken != "tok-1.A" || lv.PID != fmt.Sprint(os.Getpid()) {
 		t.Fatalf("lease %+v", lv)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := read("a"); lv.LaunchToken != "tok-1.A" {
@@ -1088,7 +1088,7 @@ func TestDeprovisionedLiveSessionDoesNotRetakeTheLease(t *testing.T) {
 	if err := f.adm.Deprovision(context.Background(), taddr("a")); err != nil {
 		t.Fatal(err)
 	}
-	err = ep.refreshLease(context.Background())
+	err = ep.refreshLease(context.Background(), ep.leaseKV)
 	if !errors.Is(err, ErrDeprovisioned) {
 		t.Fatalf("refresh after deprovision: %v, want ErrDeprovisioned", err)
 	}
@@ -1293,7 +1293,7 @@ func TestLeaseCarriesVersionAndCommit(t *testing.T) {
 	if lv := read(); lv.Version != "9.8.7" || lv.Commit != "abc123" {
 		t.Fatalf("lease %+v", lv)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := read(); lv.Version != "9.8.7" || lv.Commit != "abc123" {

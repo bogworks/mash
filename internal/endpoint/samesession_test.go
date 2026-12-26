@@ -230,7 +230,7 @@ func TestLeaseLostToOtherSessionIsNotSameSession(t *testing.T) {
 	if _, err := kv.Put(context.Background(), tkey("a"), []byte(`{"instance_id":"someone-else","host":"h","pid":"77","machine":"`+ourMachine()+`","session":"another"}`)); err != nil {
 		t.Fatal(err)
 	}
-	err = ep.refreshLease(context.Background())
+	err = ep.refreshLease(context.Background(), ep.leaseKV)
 	var lost *LeaseLostError
 	if !errors.As(err, &lost) || lost.SameSession || lost.PID != "77" || !strings.Contains(err.Error(), "lost the lease") {
 		t.Fatalf("got %v (%+v)", err, lost)
