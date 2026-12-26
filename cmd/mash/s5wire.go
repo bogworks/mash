@@ -1,17 +1,20 @@
 package main
 
 import (
+	"log"
+	"os"
+
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sapsdk/discovery"
 )
 
-// enableVerifiedDiscovery turns on the S5 checks of discovery (REQ-016, TO-12) for this process: presence and the
-// recipient discovery of prompt accept an answer only when discovery.Verify accepts it, and count the ones that fail.
-// main calls it once, first, so every command and `mash serve` has it. Tests that call run() in process do not go
-// through main and keep main's own discovery unless they set the switch themselves.
-func enableVerifiedDiscovery() {
-	endpoint.EnableVerifiedDiscovery(func(subject string, metadata map[string]string, hasRecord bool, user, owner, account string) (string, bool) {
-		return discovery.Verify(discovery.Registration{Subject: subject, Metadata: metadata},
-			discovery.Directory{HasRecord: hasRecord, User: user, Owner: owner, Account: account})
-	})
+// commandOptions completes o with what every endpoint of this command has: the core prints nothing by itself, so the
+// command gives it standard error, with the prefixes the command's lines carry, and the S5 checks of discovery
+// (REQ-016, TO-12), which every endpoint of the mash command has. Every open goes through here.
+func commandOptions(cfg config.Config, o endpoint.ClientOptions) endpoint.ClientOptions {
+	o.Log = log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0)
+	o.PlainLog = log.New(os.Stderr, "mash: ", 0)
+	o.VerifyDiscovery = discovery.VerifyView
+	return o
 }

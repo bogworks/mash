@@ -174,6 +174,7 @@ type Endpoint struct {
 	// The test-only before-ack failpoint (hook.go): nil outside the crash tests.
 	failBeforeAck func(seq uint64)
 	plainLog      *log.Logger // ClientOptions.PlainLog; never nil on an opened endpoint
+	s5            *s5Hooks    // ClientOptions.VerifyDiscovery; set at open and not changed
 }
 
 // deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. It is the part that is
@@ -574,7 +575,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
 		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
-		plainLog: plain, failBeforeAck: opts.BeforeAck, endDiscovery: opts.EndDiscoveryWithContext,
+		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {

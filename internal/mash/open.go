@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk/discovery"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -157,7 +158,9 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		defer cancel()
 	}
 	ep, err := endpoint.OpenClientWith(octx, cfg,
-		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog(), NoRecords: true})
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog(), NoRecords: true,
+			// Always: Who and Ask count the answers that the mash command counts.
+			VerifyDiscovery: discovery.VerifyView})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)

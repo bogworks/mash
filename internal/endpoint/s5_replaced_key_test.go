@@ -65,7 +65,7 @@ func rkAnswer(t *testing.T, id testID) (data []byte, subject string) {
 // With the S5 hook on, an answer signed by the key the record replaced is not verified, and is counted.
 func TestS5ReplacedKeyDoesNotVerify(t *testing.T) {
 	setS5Hook(t, s5On())
-	h := s5Hook()
+	h := s5Switch.Load()
 	k1, k2 := rkIdentity(t), rkIdentity(t)
 	data, subject := rkAnswer(t, k1)
 	e := rkEndpoint()
