@@ -976,6 +976,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		bak := "" // where the file that was at the output path went
 		// The output of a killed run (credsArePending, replaceOut) is that run's own; any other file there is moved aside
 		// first, and the new file is then written only where there is none.
+		// A mode that stages no key looked at <out>.pending only at the start: one that is there now is another run's,
+		// and beside it the output is not replaced.
+		if outExisted && !t.makeKey {
+			if _, lerr := os.Lstat(pending); lerr == nil {
+				return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", pending, addr, outPath))
+			}
+		}
 		if outExisted && !credsArePending && !replaceOut {
 			bak, werr = epBackupExisting(outPath)
 		}
