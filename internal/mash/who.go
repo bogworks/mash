@@ -69,7 +69,7 @@ func (e *Endpoint) who(ctx context.Context) ([]Peer, error) {
 		return nil, errClosed
 	// The wait for who is online does not notice a lost connection: it would report everyone offline.
 	case !e.ep.Conn().IsConnected():
-		return nil, e.downError(cmp.Or(errors.Join(err, ctx.Err()), nats.ErrDisconnected))
+		return nil, e.downDuring(cmp.Or(errors.Join(err, ctx.Err()), nats.ErrDisconnected))
 	case lost && !errors.Is(ctx.Err(), context.Canceled):
 		return nil, &apiError{text: "mash: " + cannotReach + ": the connection was lost while Who asked who is online, " +
 			"and there was no time to ask again", kind: ErrUnreachable,

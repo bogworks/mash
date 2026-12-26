@@ -144,7 +144,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		return &apiError{text: "mash: " + to + " refused the prompt: " + config.Clean(refused.Code) + " " +
 			config.Clean(refused.Desc), kind: kind, cause: err}
 	case !e.ep.Conn().IsConnected():
-		out := e.downError(err)
+		out := e.downDuring(err)
 		if a, ok := out.(*apiError); ok {
 			a.text += sent
 		}

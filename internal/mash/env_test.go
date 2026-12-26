@@ -2,6 +2,7 @@ package mash
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -159,7 +160,8 @@ func TestOpenFromEnv(t *testing.T) {
 				if !entry.IsDir() {
 					body, err = os.ReadFile(p)
 				}
-				out = append(out, fmt.Sprintf("%s %v %q", p, info.Mode(), body))
+				// A hash: a failure must not print what a credentials file holds.
+				out = append(out, fmt.Sprintf("%s %v %x", p, info.Mode(), sha256.Sum256(body)))
 				return err
 			})
 			if err != nil {
