@@ -371,6 +371,10 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // record outside the poll, as learn does (learnedOutside holds those keys, each with a generation, until a full load that saw that generation succeeds).
 // That returns an error in both cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
+//
+// The same holds with added false for a key held at seq itself, whoever loaded it (ADR 0309): it was read before the
+// poll counted that message (by a Reload, or by the poll's own full load, which records the state read before it), so
+// it may be a new message and not a replacement.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
 	e.mu.Lock()
 	e.loadStarted++
@@ -410,6 +414,8 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		return fmt.Errorf("directory: a replaced message is not a key we hold")
 	} else if _, outside := e.learnedOutside[key]; outside {
 		return fmt.Errorf("directory: a replaced message is a key learned outside the poll")
+	} else if e.dirRev[key] == seq {
+		return fmt.Errorf("directory: the newest message was read before the poll counted it")
 	}
 	if had && r.rev < e.dirRev[key] {
 		return nil // the record held was read at a newer revision than this message

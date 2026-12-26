@@ -7,8 +7,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // A record removed with no marker (a raw message delete) while a new key is added leaves the message count flat. When
@@ -254,5 +257,81 @@ func TestLoadDirectoryKeepsAKeyMarkedAgainDuringTheLoad(t *testing.T) {
 	a.mu.RUnlock()
 	if n != 0 {
 		t.Errorf("learnedOutside holds %d keys after a quiet full load, want 0", n)
+	}
+}
+
+// A key that something else read before the poll counted its message is one that message did not replace: when an older
+// record then goes with no marker, the count is flat, and the step must not take the key for a replacement.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestPollerStepDropsAPurgedRecordAfterAnotherRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		gap     bool // the key is put after the step's state read, so that the step's own full load installs it
+		reloads int
+	}{
+		{"one reload", false, 1},
+		{"two reloads", false, 2},
+		{"put between the state read and the load", true, 0},
+		{"put and reload between the state read and the load", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "a", "b")
+			a := f.client(t, "a")
+			ctx := context.Background()
+			p := NewDirPoller(nil, nil)
+			step := func(state func(context.Context) (DirState, error)) {
+				t.Helper()
+				if _, err := p.TickStep(ctx, state, a.loadDirectory, a.loadDirectoryNewest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			held := func(name string) bool {
+				a.mu.RLock()
+				defer a.mu.RUnlock()
+				_, ok := a.dir[tkey(name)]
+				return ok
+			}
+			put := func() {
+				t.Helper()
+				f.add(t, "c")
+				for range tc.reloads {
+					if err := a.Reload(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.gap { // the poller's first step always loads in full
+				step(func(ctx context.Context) (DirState, error) {
+					st, err := a.directoryState(ctx)
+					put()
+					return st, err
+				})
+			} else {
+				step(a.directoryState)
+				put()
+			}
+			js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := js.Stream(ctx, "KV_"+store.DirectoryBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Purge(ctx,
+				jetstream.WithPurgeSubject("$KV."+store.DirectoryBucket+"."+tkey("b"))); err != nil {
+				t.Fatal(err)
+			}
+			if !held("b") {
+				t.Fatal("b is not held before the step")
+			}
+			step(a.directoryState)
+			if held("b") {
+				t.Error("the purged record is still trusted after the poller's step")
+			}
+			if !held("c") {
+				t.Error("c is missing")
+			}
+		})
 	}
 }
