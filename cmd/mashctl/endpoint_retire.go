@@ -52,7 +52,7 @@ var retireRevokeNow = time.Now
 
 // retirePush pushes the account record that drops the endpoint's user key at the revocation time at: the engine's
 // operator-signed write under a policy (REQ-010). users is the current key, first, and the others to cancel with it.
-type retirePush func(ctx context.Context, users []string, at time.Time) error
+type retirePush func(ctx context.Context, users []string, at time.Time, check func(context.Context) error) error
 
 // policyRemoval runs deprovision, the guarded removal of addr, around the account write of a delete under a policy, on
 // the engine that holds the policy lock (policyHoldDelete). It returns as policyDeleteRun does.
@@ -63,7 +63,7 @@ type policyAccount struct {
 	remove policyRemoval
 	// cancel revokes keys of the deleted endpoint addr in one proved write, and says how many lost revocations of
 	// other keys that write put back.
-	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time) (revokeProof, int, error)
+	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time, check func(context.Context) error) (revokeProof, int, error)
 }
 
 // policyDeleted is what the account write of a delete under a policy did.
@@ -432,7 +432,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			var cancel func(context.Context, func(string) time.Time) error // nil: the ordinary revocation
 			if under != nil {
 				cancel = func(ctx context.Context, at func(string) time.Time) error {
-					p, n, err := under.cancel(ctx, addr, lost, latestFor(lost, at))
+					p, n, err := under.cancel(ctx, addr, lost, latestFor(lost, at), l.Check)
 					out.SetProof(p)
 					res.putBack = n
 					return err
@@ -444,7 +444,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		switch {
 		case checkErr != nil:
 			return retireResult{}, fail("%v", checkErr)
-		case revokeErr != nil && under != nil && !errors.Is(revokeErr, ctlkeys.ErrApplyRunning):
+		case revokeErr != nil && under != nil && !errors.Is(revokeErr, ctlkeys.ErrApplyRunning) && !errors.Is(revokeErr, admin.ErrLockLost):
 			what := plural(len(lost), "the key", "the keys") // under a policy only a deleted endpoint's are cancelled here
 			return retireResult{}, policyCancelError(addr, revokeErr, what, len(lost), res.cancelOnly, operatorKeyFile(cfg, env), opts.again)
 		case revokeErr != nil:
@@ -480,7 +480,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		var users []string // the keys that this removal cancels
 		revokeAll := func(ctx context.Context, l admin.NameLock, at func(string) time.Time) error {
 			if push != nil {
-				return push(ctx, users, latestFor(users, at))
+				return push(ctx, users, latestFor(users, at), l.Check)
 			}
 			_, err := revokeUsers(ctx, cfg, env, servers, users, &revokeOut, at, l.Check)
 			return err

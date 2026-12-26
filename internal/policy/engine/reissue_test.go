@@ -594,7 +594,7 @@ func TestCancelKeys(t *testing.T) {
 	}
 	t.Run("without the lock", func(t *testing.T) {
 		w := world(t)
-		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at); err == nil {
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at, func(context.Context) error { return nil }); err == nil {
 			t.Error("cancelled without the policy lock")
 		}
 		unchanged(t, w)
@@ -607,7 +607,7 @@ func TestCancelKeys(t *testing.T) {
 		}
 		defer unlock()
 		var mv *CreateMovedError
-		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation+1, []string{"U1"}, at); !errors.As(err, &mv) {
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation+1, []string{"U1"}, at, func(context.Context) error { return nil }); !errors.As(err, &mv) {
 			t.Errorf("err = %v", err)
 		}
 		unchanged(t, w)
@@ -623,7 +623,7 @@ func TestCancelKeys(t *testing.T) {
 		}
 		defer unlock()
 		var pe *CreatePendingError
-		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at); !errors.As(err, &pe) {
+		if _, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1"}, at, func(context.Context) error { return nil }); !errors.As(err, &pe) {
 			t.Errorf("err = %v", err)
 		}
 		unchanged(t, w)
@@ -635,7 +635,7 @@ func TestCancelKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer unlock()
-		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1", "U2"}, at)
+		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1", "U2"}, at, func(context.Context) error { return nil })
 		if err != nil || got.Proved != 2 || got.Servers != 2 || got.Done || !slices.Equal(got.ByApplied, []string{"s1", "s2"}) {
 			t.Fatalf("%+v, %v", got, err)
 		}
@@ -706,7 +706,7 @@ func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
 					t.Fatal(lerr)
 				}
 				defer unlock()
-				_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, at)
+				_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, at, func(context.Context) error { return nil })
 			}
 			if tc.want {
 				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
@@ -751,7 +751,7 @@ func TestChangeAfterACancellationTheLedgerMissed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var le *LedgerUpdateError
-	_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, time.Unix(200, 0))
+	_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, time.Unix(200, 0), func(context.Context) error { return nil })
 	unlock()
 	if !errors.As(err, &le) || w.cl.pushes != 1 {
 		t.Fatalf("err %v, pushes %d", err, w.cl.pushes)

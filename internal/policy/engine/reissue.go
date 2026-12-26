@@ -139,16 +139,18 @@ func (s *Session) ReissueEndpoint(ctx context.Context, addr string, gen uint64, 
 
 // CancelKeys revokes users, earlier keys of the endpoint addr that a server accepts again, in the account of the policy
 // in force: one push proved on every server, with the record in force replaced at the same generation, as a reissue
-// does it. The endpoint itself may be deleted already. The caller holds the ledger lock (LockPolicy). Errors are those
-// of the write of ReissueEndpoint, and *CreateMovedError, *CreatePendingError and policyapply.ErrNoReceivedInForce.
-func (s *Session) CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time) (ReissueWritten, error) {
+// does it. check is the caller's last step before the push: nothing is pushed when it fails, and it is not called when
+// there is nothing to push. The endpoint itself may be deleted already. The caller holds the ledger lock (LockPolicy).
+// Errors are those of the write of ReissueEndpoint, and *CreateMovedError, *CreatePendingError and policyapply.ErrNoReceivedInForce.
+func (s *Session) CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time, check func(context.Context) error) (ReissueWritten, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
-	return cancelKeys(ctx, s.reissueDeps(), addr, gen, users, at)
+	return cancelKeys(ctx, s.reissueDeps(), addr, gen, users, at, check)
 }
 
-func cancelKeys(ctx context.Context, d reissueDeps, addr string, gen uint64, users []string, at time.Time) (ReissueWritten, error) {
+func cancelKeys(ctx context.Context, d reissueDeps, addr string, gen uint64, users []string, at time.Time,
+	check func(context.Context) error) (ReissueWritten, error) {
 	if err := d.Ledger.CheckLease(ctx); err != nil {
 		return ReissueWritten{}, fmt.Errorf("the policy lock is not held: %w", err)
 	}
@@ -157,7 +159,7 @@ func cancelKeys(ctx context.Context, d reissueDeps, addr string, gen uint64, use
 		return ReissueWritten{}, err
 	}
 	d.Issued = damagedToo{d.Issued} // a damaged entry of another key does not stop the repair (ADR 0269)
-	return revokeWrite(ctx, d, in, addr, users, at, true, func(context.Context) error { return nil })
+	return revokeWrite(ctx, d, in, addr, users, at, true, check)
 }
 
 func (s *Session) reissueDeps() reissueDeps {

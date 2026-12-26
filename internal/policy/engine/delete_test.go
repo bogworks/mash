@@ -110,7 +110,7 @@ func TestDeleteEndpointRunsUnderTheCallersLock(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.Ledger = unheldLedger{w.ledger}
 	write := func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	}
 	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 {
@@ -174,7 +174,7 @@ func TestDeleteEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 		if !w.ledger.locked {
 			t.Error("run without the ledger lock")
 		}
-		r, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0))
+		r, err := write(ctx, []string{"UUSER"}, time.Unix(100, 0), func(context.Context) error { return nil })
 		wrote++
 		inRun = r
 		if !w.ledger.locked {
@@ -236,7 +236,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 	w.dd.Cluster = w.cl
 	w.dd.URLs = map[string]string{"s1": "tls://s1:4222", "s3": "tls://s3:4222"}
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	var pe *policyapply.PartialWriteError
@@ -255,7 +255,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 	// Once the third server stores the record too, a rerun is proved on all three.
 	w.cl.stored["s3"] = w.rem.tok
 	res, err = deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	if err != nil || res.Proved != 3 || !res.Done || w.ledger.replaced != 1 {
@@ -269,7 +269,7 @@ func TestDeleteEndpointRerunKeyGoneLedgerStillHasIt(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.rem.done = true
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	if err != nil {
@@ -294,7 +294,7 @@ func TestDeleteEndpointRerunAlreadyAbsentFromTheRecord(t *testing.T) {
 	before, _ := w.ledger.InForce()
 	kept, _ := w.ledger.InForceJWT()
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	if err != nil {
@@ -315,7 +315,7 @@ func TestDeleteEndpointSizeRefusalBeforeAnyPush(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: 10}}
 	_, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	var se *CreateSizeError
@@ -332,7 +332,7 @@ func TestDeleteEndpointLedgerSizeRefusalBeforeAnyPush(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.Ledger = &sizedLedger{lockLedger: w.ledger, max: 10}
 	_, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	if !errors.Is(err, policyapply.ErrValueTooLarge) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
@@ -410,7 +410,7 @@ func (r watchRemover) RemoveEndpoint(ctx context.Context, sender, user string, a
 func TestDeleteEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 	ctx := context.Background()
 	write := func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{"UUSER"}, time.Now())
+		_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 		return err
 	}
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
@@ -452,7 +452,7 @@ func TestDeleteEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
 }
 
 func writeOnce(ctx context.Context, write DeleteWriteFunc) error {
-	_, err := write(ctx, []string{"UUSER"}, time.Now())
+	_, err := write(ctx, []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
 	return err
 }
 
@@ -578,7 +578,7 @@ func TestDeleteEndpointRerunAllowsItsOwnFinishedRemoval(t *testing.T) {
 	w.serversHold(have, "")
 	w.issued.recs = []store.Issued{{PublicKey: user}}
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{user}, time.Now())
+		_, err := write(ctx, []string{user}, time.Now(), func(context.Context) error { return nil })
 		return err
 	})
 	if err != nil || !res.Done || w.ledger.replaced != 1 {
