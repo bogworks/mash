@@ -338,23 +338,113 @@ func TestDocsOnly_diffStepHardening(t *testing.T) {
 				}
 				git(t, dir, "add", "-A")
 				git(t, dir, "commit", "-q", "-m", "pr")
-				outFile := filepath.Join(t.TempDir(), "output")
-				runnerTemp := t.TempDir()
-				cmd := exec.Command("bash", "-c", script)
-				cmd.Dir = dir
+				head := git(t, dir, "rev-parse", "HEAD")
+				if c.event == "pull_request" { // the checkout is GitHub's merge of the head into the base
+					git(t, dir, "checkout", "-q", "--detach", base)
+					git(t, dir, "merge", "-q", "--no-ff", "-m", "merge", head)
+				}
 				event, before := c.event, base
 				if event == "push-nobefore" {
 					event, before = "push", "0000000000000000000000000000000000000000"
 				}
-				cmd.Env = append(os.Environ(), "EVENT="+event, "BASE="+base, "BEFORE="+before, "HEAD_REF=x", "GITHUB_OUTPUT="+outFile, "RUNNER_TEMP="+runnerTemp)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("%v: %s", err, out)
+				if got := runDiffStep(t, dir, script, event, head, before); got != c.want {
+					t.Errorf("output %q, want exactly %s", got, c.want)
 				}
-				got, err := os.ReadFile(outFile)
+			})
+		}
+	}
+}
+
+// runDiffStep runs a changes/diff step in dir and returns what it wrote to GITHUB_OUTPUT, trimmed.
+func runDiffStep(t *testing.T, dir, script, event, prHead, before string) string {
+	t.Helper()
+	outFile := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "EVENT="+event, "PR_HEAD="+prHead, "BEFORE="+before, "HEAD_REF=x", "REPO=", "GITHUB_OUTPUT="+outFile, "RUNNER_TEMP="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(got))
+}
+
+// A pull request is classified by what it adds to the main it is merged onto, not by what main gained since the event's base (#3117).
+// When the checkout is not the merge of exactly this head, or the merge's first parent is not there, everything runs.
+func TestDocsOnly_pullRequestBehindAMovedMain(t *testing.T) {
+	const zero = "0000000000000000000000000000000000000000"
+	for _, c := range []struct {
+		name string
+		// The pull request's own change, and whether its branch has merged the moved main.
+		path       string
+		mergedMain bool
+		// after changes the checkout or the head the step is told; it returns that head.
+		after func(t *testing.T, dir, head string) string
+		want  string
+	}{
+		{"docs, main moved by code", "docs/a.md", false, nil, "code=false"},
+		{"docs with main merged into the branch", "docs/a.md", true, nil, "code=false"},
+		{"code, main moved by code", "internal/x.go", false, nil, "code=true"},
+		{"code with main merged into the branch", "internal/x.go", true, nil, "code=true"},
+		{"workflow with main merged into the branch", ".github/workflows/x.yml", true, nil, "code=true"},
+		{"docs, HEAD is the head itself and no merge", "docs/a.md", false, func(t *testing.T, dir, head string) string {
+			git(t, dir, "checkout", "-q", "--detach", head)
+			return head
+		}, "code=true"},
+		{"docs, HEAD is the branch's own merge of main", "docs/a.md", true, func(t *testing.T, dir, head string) string {
+			git(t, dir, "checkout", "-q", "--detach", head)
+			return head
+		}, "code=true"},
+		{"docs, HEAD merges another head", "docs/a.md", false, func(t *testing.T, dir, head string) string {
+			return git(t, dir, "rev-parse", head+"^")
+		}, "code=true"},
+		{"docs, the event names no head", "docs/a.md", false, func(*testing.T, string, string) string { return "" }, "code=true"},
+		{"docs, the merge's first parent is not in the checkout", "docs/a.md", false, func(t *testing.T, dir, head string) string {
+			p := git(t, dir, "rev-parse", "HEAD^1")
+			if err := os.Remove(filepath.Join(dir, ".git", "objects", p[:2], p[2:])); err != nil {
+				t.Fatal(err)
+			}
+			return head
+		}, "code=true"},
+		{"docs, a shallow checkout", "docs/a.md", false, func(t *testing.T, dir, head string) string {
+			if err := os.WriteFile(filepath.Join(dir, ".git", "shallow"), []byte(git(t, dir, "rev-parse", "HEAD")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return head
+		}, "code=true"},
+	} {
+		for wf, script := range diffStepScripts(t) {
+			t.Run(c.name+"/"+wf, func(t *testing.T) {
+				real, err := os.ReadFile("../../scripts/ci-changes")
 				if err != nil {
 					t.Fatal(err)
 				}
-				if strings.TrimSpace(string(got)) != c.want || strings.Count(string(got), "code=") != 1 {
+				dir := t.TempDir()
+				commit := func(path, content string) {
+					writeRepoFile(t, dir, path, content)
+					git(t, dir, "add", "-A")
+					git(t, dir, "commit", "-q", "-m", path)
+				}
+				git(t, dir, "init", "-q", "-b", "main")
+				commit("scripts/ci-changes", string(real))
+				git(t, dir, "checkout", "-q", "-b", "pr")
+				commit(c.path, "the pull request\n")
+				git(t, dir, "checkout", "-q", "main")
+				commit("internal/moved.go", "package internal\n") // merged after the pull request's base
+				if c.mergedMain {
+					git(t, dir, "checkout", "-q", "pr")
+					git(t, dir, "merge", "-q", "--no-ff", "-m", "main into the branch", "main")
+				}
+				head := git(t, dir, "rev-parse", "pr")
+				git(t, dir, "checkout", "-q", "--detach", "main")
+				git(t, dir, "merge", "-q", "--no-ff", "-m", "GitHub's merge", head)
+				if c.after != nil {
+					head = c.after(t, dir, head)
+				}
+				if got := runDiffStep(t, dir, script, "pull_request", head, zero); got != c.want {
 					t.Errorf("output %q, want exactly %s", got, c.want)
 				}
 			})
