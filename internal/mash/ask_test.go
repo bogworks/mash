@@ -495,6 +495,81 @@ func TestAskServerLost(t *testing.T) {
 	}
 }
 
+// The connection is lost between two pieces of an answer and is back before the last one: the end comes, and the piece
+// sent meanwhile is gone. The pieces come from the core's service, and from one with a connection of its own.
+func TestAskConnectionLostBetweenPieces(t *testing.T) {
+	for _, forged := range []bool{false, true} {
+		name := "the core's service"
+		if forged {
+			name = "another service"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := start(t, testenv.Options{})
+			a, _ := d.add(t, alice)
+			b, _ := d.add(t, peer)
+			// send takes the next piece of the answer and has it at the server when it returns.
+			prompted := make(chan func(piece string, last bool), 2)
+			if forged {
+				d.forged(t, b, "", func(nc *nats.Conn, r micro.Request) {
+					reply := r.Reply()
+					prompted <- func(piece string, last bool) {
+						_ = nc.Publish(reply, []byte(`{"type":"response","data":"`+piece+`"}`))
+						if last {
+							_ = nc.Publish(reply, nil)
+						}
+						_ = nc.Flush()
+					}
+				})
+			} else {
+				answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+					prompted <- func(piece string, last bool) {
+						_ = ep.Reply(p.RequestID, piece, last)
+						_ = ep.Conn().Flush()
+					}
+				})
+			}
+			g := newGate(t, d.env.URL)
+			a.Servers = []string{g.url}
+			e := openOK(t, a)
+			type res struct {
+				answer string
+				err    error
+			}
+			out := make(chan res, 1)
+			go func() {
+				answer, err := e.Ask(within(t, 40*time.Second), peer, "x")
+				out <- res{answer, err}
+			}()
+			var send func(string, bool)
+			select {
+			case send = <-prompted:
+			case r := <-out:
+				t.Fatalf("%q %v", r.answer, r.err)
+			}
+			send("a", false)
+			time.Sleep(300 * time.Millisecond) // for the piece to arrive
+			g.set(gateRefuses)
+			eventually(t, "down", e.ep.Down)
+			send("b", false)
+			g.set(gateOpen)
+			eventually(t, "up", func() bool { return !e.ep.Down() })
+			if err := e.ep.Conn().Flush(); err != nil { // the server has the subscription again
+				t.Fatal(err)
+			}
+			send("c", true)
+			r := <-out
+			wantKind(t, r.err, ErrUnreachable)
+			if r.answer != "ac" || !strings.Contains(r.err.Error(), "part of the answer may be missing"+mayHaveIt) {
+				t.Errorf("%q %v", r.answer, r.err)
+			}
+			if len(prompted) != 0 {
+				t.Error("a second prompt")
+			}
+		})
+	}
+}
+
 // The ends of a wait that a test with a server would take a minute to reach.
 func TestAskErrors(t *testing.T) {
 	d := start(t, testenv.Options{})

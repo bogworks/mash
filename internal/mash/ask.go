@@ -27,6 +27,15 @@ type lostError struct {
 func (e *lostError) Error() string { return e.err.Error() }
 func (e *lostError) Unwrap() error { return e.err }
 
+// cutError is a published prompt during which the connection was lost; err is what Prompt returned, nil included.
+type cutError struct{ err error }
+
+func (e *cutError) Error() string {
+	return "the connection was lost during the prompt"
+}
+
+func (e *cutError) Unwrap() error { return e.err }
+
 // unreadError is a directory record of the recipient that could not be read: nothing was published.
 type unreadError struct{ err error }
 
@@ -135,13 +144,22 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 		return r.err
 	}
 	ended := ctx.Err()
+	_, before := e.ep.ConnState()
 	err, ok = beside(ctx, func() error { return e.ep.Prompt(ctx, r.subject, text, answer) })
+	down, after := e.ep.ConnState()
 	switch {
 	case !ok && ended != nil:
 		return &endpoint.PromptUnsentError{Err: ended}
 	case !ok:
 		// Whether the prompt was published is not known.
-		return &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
+		err = &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
+	}
+	// Prompt returns nil or a PromptSilentError once it has published. Pieces of the answer may have gone with a lost
+	// connection, also when Prompt saw the end. No second prompt. A whole answer after whose last piece the connection
+	// was made anew at once cannot be told apart from one with a piece missing.
+	var silent *endpoint.PromptSilentError
+	if (down || after != before) && (err == nil || errors.As(err, &silent)) {
+		return &cutError{err}
 	}
 	return err
 }
@@ -154,9 +172,10 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var unread *unreadError
 	var unsent *endpoint.PromptUnsentError
 	var lost *lostError
+	var cut *cutError
 	sent := ""
 	errors.As(err, &offline)
-	if errors.As(err, &silent) {
+	if errors.As(err, &silent) || errors.As(err, &cut) {
 		sent = mayHaveIt
 	}
 	switch {
@@ -169,6 +188,18 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		}
 		return &apiError{text: "mash: " + to + " refused the prompt: " + config.Clean(refused.Code) + " " +
 			config.Clean(refused.Desc), kind: kind, cause: err}
+	case cut != nil:
+		missing := "; part of the answer may be missing" + sent
+		cause := errors.Join(err, ctx.Err(), nats.ErrDisconnected)
+		if why := e.ep.Disconnected(); why != nil && saysWhatToDo(why) {
+			out := apiErr(why)
+			if a, ok := out.(*apiError); ok {
+				a.text, a.cause = a.text+missing, errors.Join(a.cause, cause)
+			}
+			return out
+		}
+		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask waited for the answer of " +
+			to + missing, kind: ErrUnreachable, cause: cause}
 	case e.ep.Down():
 		out := e.downDuring(err)
 		if a, ok := out.(*apiError); ok {
