@@ -44,7 +44,11 @@ var (
 	transientMax    = 2 * time.Minute
 	transientBudget = 15 * time.Minute
 
-	openEndpoint = endpoint.Open // replaceable in tests
+	// sessionIdent is this process's session, read once: a later Open must not see a changed parent. Tests replace it.
+	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return host.ClaudeSession(os.Getenv) })
+	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) { // replaceable in tests
+		return endpoint.OpenSession(ctx, cfg, sessionIdent())
+	}
 	// serve pings its MCP client every mcpPingEvery, waiting up to mcpPingWait for the answer; an answered ping is
 	// recorded in the lease (mcp_seen): the client is alive and reading serve's output, read with no Claude turn. It
 	// does not show that channel events are taken (endpoint.leaseValue).

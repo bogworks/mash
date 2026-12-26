@@ -6,11 +6,9 @@ import (
 	"time"
 )
 
-// The tests open several endpoints in one process, which share a parent and a session id. Without this each would take
-// the lease from the one before as an earlier serve of the same session (ADR 0092); a test that wants that sets its own
-// identity with setSession.
+// Open gives no session identity, so the endpoints a test opens in one process never take the lease from one another as
+// one session; a test that wants that passes an identity to OpenSession (ADR 0092).
 func TestMain(m *testing.M) {
-	OurSession = func() SessionIdent { return SessionIdent{} }
 	wakeReadTimeout = 2 * time.Minute // the wake read must not hit its 5 s bound on a loaded runner
 	os.Exit(m.Run())
 }

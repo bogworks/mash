@@ -12,14 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// setSession makes this process look like a serve of the session id.
-func setSession(t *testing.T, id SessionIdent) {
-	t.Helper()
-	old := OurSession
-	OurSession = func() SessionIdent { return id }
-	t.Cleanup(func() { OurSession = old })
-}
-
 // ours is an identity that can take over: a real parent pid with a start time, and a session id.
 func ours(t *testing.T) SessionIdent {
 	t.Helper()
@@ -42,11 +34,10 @@ func heldBy(t *testing.T, f *fixture, name string, lv leaseValue) jetstream.KeyV
 
 func TestSameSessionTakeoverBySessionID(t *testing.T) {
 	id := ours(t)
-	setSession(t, id)
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a")
 	kv := heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), Session: id.Session})
-	ep, err := Open(context.Background(), f.cfg("a"))
+	ep, err := OpenSession(context.Background(), f.cfg("a"), id)
 	if err != nil {
 		t.Fatalf("a later serve of the same session must take the lease: %v", err)
 	}
@@ -60,11 +51,10 @@ func TestSameSessionTakeoverBySessionID(t *testing.T) {
 func TestSameSessionTakeoverByParent(t *testing.T) {
 	id := ours(t)
 	id.Session = "" // no session id on our side: only the parent identifies the session
-	setSession(t, id)
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a")
 	kv := heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), PPID: id.PPID, PStart: id.PStart})
-	ep, err := Open(context.Background(), f.cfg("a"))
+	ep, err := OpenSession(context.Background(), f.cfg("a"), id)
 	if err != nil {
 		t.Fatalf("same parent and start time: %v", err)
 	}
@@ -101,13 +91,12 @@ func TestSameSessionNeverAcrossSessionsOrMachines(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			setSession(t, c.mine)
 			stubHolderGone(t, func(string, string) bool { return false })
 			f := newFixture(t, "a")
 			kv := heldBy(t, f, tkey("a"), c.holder)
 			cfg := f.cfg("a")
 			cfg.LaunchToken = c.launch[0]
-			_, err := Open(context.Background(), cfg)
+			_, err := OpenSession(context.Background(), cfg, c.mine)
 			var held *LeaseHeldError
 			if !errors.As(err, &held) {
 				t.Fatalf("got %v, want held", err)
@@ -123,7 +112,6 @@ func TestSameSessionNeverAcrossSessionsOrMachines(t *testing.T) {
 // caller retries at once.
 func TestSameSessionTakeoverLosesToLiveWriter(t *testing.T) {
 	id := ours(t)
-	setSession(t, id)
 	f := newFixture(t, "a")
 	kv := heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), Session: id.Session})
 	live := leaseValue{Instance: "live", Host: "h", PID: "4243", Since: "y", Machine: ourMachine(), Session: id.Session}
@@ -131,7 +119,7 @@ func TestSameSessionTakeoverLosesToLiveWriter(t *testing.T) {
 		putLease(t, f, tkey("a"), live) // a write between the read and the compare-and-set
 		return false
 	})
-	_, err := Open(context.Background(), f.cfg("a"))
+	_, err := OpenSession(context.Background(), f.cfg("a"), id)
 	var held *LeaseHeldError
 	if !errors.As(err, &held) || !held.SameSession {
 		t.Fatalf("got %v, want held with SameSession", err)
@@ -145,7 +133,6 @@ func TestSameSessionTakeoverLosesToLiveWriter(t *testing.T) {
 // later serve give up: the key is read again once and the takeover decided again.
 func TestSameSessionTakeoverRetriesAfterRefreshRace(t *testing.T) {
 	id := ours(t)
-	setSession(t, id)
 	f := newFixture(t, "a")
 	kv := heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), Session: id.Session})
 	refreshed := false
@@ -156,7 +143,7 @@ func TestSameSessionTakeoverRetriesAfterRefreshRace(t *testing.T) {
 		}
 		return false
 	})
-	ep, err := Open(context.Background(), f.cfg("a"))
+	ep, err := OpenSession(context.Background(), f.cfg("a"), id)
 	if err != nil {
 		t.Fatalf("the later serve of the same session must take over after a refresh race: %v", err)
 	}
@@ -172,11 +159,10 @@ func TestSameSessionTakeoverRetriesAfterRefreshRace(t *testing.T) {
 // A cross-session holder is not flagged SameSession.
 func TestHeldErrorSameSessionFlagOnlyForSameSession(t *testing.T) {
 	id := ours(t)
-	setSession(t, id)
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a")
 	heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), Session: "another"})
-	_, err := Open(context.Background(), f.cfg("a"))
+	_, err := OpenSession(context.Background(), f.cfg("a"), id)
 	var held *LeaseHeldError
 	if !errors.As(err, &held) || held.SameSession || held.PID != "4242" {
 		t.Fatalf("got %v (%+v)", err, held)
@@ -190,10 +176,9 @@ func TestSameSessionEarlierServeStepsDown(t *testing.T) {
 	LeaseRefresh = 100 * time.Millisecond
 	t.Cleanup(func() { LeaseRefresh = old })
 	id := ours(t)
-	setSession(t, id)
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")
-	first, err := Open(context.Background(), f.cfg("a"))
+	first, err := OpenSession(context.Background(), f.cfg("a"), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +191,7 @@ func TestSameSessionEarlierServeStepsDown(t *testing.T) {
 	// session's launcher would. Only that refusal is retried.
 	var second *Endpoint
 	for attempt := 0; ; attempt++ {
-		second, err = Open(context.Background(), f.cfg("a"))
+		second, err = OpenSession(context.Background(), f.cfg("a"), id)
 		var held *LeaseHeldError
 		if err == nil {
 			break
@@ -234,9 +219,9 @@ func TestSameSessionEarlierServeStepsDown(t *testing.T) {
 
 // A lost lease to another session is not flagged as the same session.
 func TestLeaseLostToOtherSessionIsNotSameSession(t *testing.T) {
-	setSession(t, ours(t))
+	id := ours(t)
 	f := newFixture(t, "a")
-	ep, err := Open(context.Background(), f.cfg("a"))
+	ep, err := OpenSession(context.Background(), f.cfg("a"), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,11 +247,10 @@ func TestSameSessionParentFallbackWhenOneSideHasNoSessionID(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			id := base
 			id.Session = c.mine
-			setSession(t, id)
 			stubHolderGone(t, func(string, string) bool { return false })
 			f := newFixture(t, "a")
 			heldBy(t, f, tkey("a"), leaseValue{Machine: needMachine(t), Session: c.holder, PPID: id.PPID, PStart: id.PStart})
-			ep, err := Open(context.Background(), f.cfg("a"))
+			ep, err := OpenSession(context.Background(), f.cfg("a"), id)
 			if err != nil {
 				t.Fatalf("same parent, a side without a session id: %v", err)
 			}
