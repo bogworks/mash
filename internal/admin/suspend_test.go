@@ -552,7 +552,7 @@ func TestDeprovisionDrainedRefusesMissingStream(t *testing.T) {
 func putUser(t *testing.T, js jetstream.JetStream, name, user string) {
 	t.Helper()
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +617,7 @@ func TestDeprovisionDrainedRefusesSuspendedWithoutRecord(t *testing.T) {
 	ctx := context.Background()
 	e, a, js := setup(t)
 	provisionFor(t, e, a, "w")
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	if err := kv.Purge(ctx, "o_dev_w"); err != nil {
 		t.Fatal(err)
 	}

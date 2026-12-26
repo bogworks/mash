@@ -79,21 +79,19 @@ func (a *Admin) HasRecord(ctx context.Context, addr sap.Address) (bool, error) {
 	if err := addr.Validate(); err != nil {
 		return false, fmt.Errorf("mash: has record: %w", err)
 	}
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return false, err
 	}
 	key := addr.Flat()
-	e, err := kv.Get(ctx, key)
+	rec, err := a.readRecord(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return false, nil
 	}
+	if errors.Is(err, ErrDamaged) {
+		return false, fmt.Errorf("mash: directory record %s is not readable: %w", config.Clean(key), err)
+	}
 	if err != nil {
 		return false, fmt.Errorf("mash: directory %s: %w", config.Clean(key), err)
-	}
-	rec, err := store.ParseRecord(key, e.Value())
-	if err != nil {
-		return false, fmt.Errorf("mash: directory record %s is not readable: %v", config.Clean(key), err)
 	}
 	rid, err := rec.Address()
 	if err != nil {

@@ -81,7 +81,7 @@ func TestRemoveEndpointRemovesOneKeyAndRevokes(t *testing.T) {
 	}
 }
 
-// A rerun over a record without the key and with the revocation is done, whatever the new time is.
+// A rerun over a record without the key and with a revocation that reaches the time asked for is done.
 func TestRemoveEndpointRerunIsDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour)
@@ -89,9 +89,44 @@ func TestRemoveEndpointRerunIsDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour), nil, false, nil, policyapply.OwedRevocations{})
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil, false, nil, policyapply.OwedRevocations{})
 	if err != nil || !done || tok2 != tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
+	}
+}
+
+// The endpoint had two user keys, and a delete that was stopped revoked the first. The second one's older revocation,
+// which a renewal left, does not cover its credential: the rerun raises it.
+func TestRemoveEndpointRerunRaisesAnOlderRevocation(t *testing.T) {
+	w, start, user := removeWorld(t)
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	ac := decode(t, start)
+	ac.Revocations.Revoke(second, at.Add(-2*time.Hour))
+	if start, err = ac.Encode(w.op); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil, false, nil, policyapply.OwedRevocations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, second, at, nil, false, nil, policyapply.OwedRevocations{})
+	if err != nil || done {
+		t.Fatalf("done %v err %v", done, err)
+	}
+	after := decode(t, tok2)
+	if after.Revocations[second] != at.Unix() || after.Revocations[user] != at.Unix() {
+		t.Errorf("revocations %v, want both at %d", after.Revocations, at.Unix())
+	}
+	if parts := apply.ChangedParts(decode(t, tok), after); !slices.Equal(parts, []string{"revocations"}) {
+		t.Errorf("changed parts %v", parts)
 	}
 }
 
@@ -292,13 +327,14 @@ func TestRemoveEndpointRerunOfAFinishedWrite(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	ac := decode(t, start)
 	ac.Revocations = jwt.RevocationList{}
-	ac.Revocations.Revoke(user, time.Now())
+	at := time.Now()
+	ac.Revocations.Revoke(user, at)
 	with, err := ac.Encode(w.op)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// w.newKey is the key the file holds, and it is in the account.
-	tok, done, err := w.issuer(newMemCluster(with, "s1")).RemoveEndpoint(context.Background(), newSender, user, time.Now(),
+	tok, done, err := w.issuer(newMemCluster(with, "s1")).RemoveEndpoint(context.Background(), newSender, user, at,
 		nil, true, []string{w.newKey}, policyapply.OwedRevocations{})
 	if err != nil || !done || tok != with {
 		t.Fatalf("recorded: done = %v, err = %v", done, err)
@@ -314,7 +350,7 @@ func TestRemoveEndpointRerunOfAFinishedWrite(t *testing.T) {
 }
 
 // Without a key for the endpoint in the key store (one made while the policy switch was off has none) only the user key
-// is revoked, every signing key stays, and a rerun signs nothing.
+// is revoked, every signing key stays, and a rerun for the same time signs nothing.
 func TestRemoveEndpointWithoutAStoredKeyOnlyRevokes(t *testing.T) {
 	w, start, user := removeWorld(t)
 	delete(w.keys.endpoints, newSender)
@@ -327,7 +363,7 @@ func TestRemoveEndpointWithoutAStoredKeyOnlyRevokes(t *testing.T) {
 	if parts := apply.ChangedParts(before, after); !slices.Equal(parts, []string{"revocations"}) || after.Revocations[user] != at.Unix() {
 		t.Errorf("changed parts %v, revocations %v", parts, after.Revocations)
 	}
-	if again, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour), nil, true, nil, policyapply.OwedRevocations{}); err != nil || !done || again != tok {
+	if again, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil, true, nil, policyapply.OwedRevocations{}); err != nil || !done || again != tok {
 		t.Errorf("rerun: done %v err %v", done, err)
 	}
 }

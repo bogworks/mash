@@ -30,10 +30,22 @@ var accountResolver = func(nc *nats.Conn, servers int) apply.Resolver {
 }
 
 // revokeUserKeys opens the key store (the operator and account keys), connects with the system account credentials and
-// revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
-// revocation time; nil means the current time.
-func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, now func() time.Time) (int, error) {
-	return revokeKeysAt(ctx, cfg, env, servers, users, nil, stdout, now)
+// revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil at gives
+// the revocation time of each key; nil means the current time. These keys are given up, so one that a server revokes later
+// already is left as it is; revokeUsersAt refuses there.
+func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, at func(user string) time.Time) (int, error) {
+	var now func() time.Time
+	all := map[string]time.Time{}
+	if at != nil {
+		for _, u := range users {
+			if t := at(u); t.Equal(ctl.RevokedForAll) {
+				all[u] = t
+			} else {
+				now = func() time.Time { return t } // the same for every other key
+			}
+		}
+	}
+	return revokeKeysAt(ctx, cfg, env, servers, users, all, stdout, now)
 }
 
 // revokeUsersAt revokes user keys, each at its own time (at, by public key); a test replaces it.

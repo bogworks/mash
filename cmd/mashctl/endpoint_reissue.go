@@ -141,7 +141,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		return refuse(&epRefusal{"no_account_key", err.Error()})
 	}
 	announceTarget(cfg, env, stderr, in.detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
 			return t, epResult{}, f
@@ -589,7 +589,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	if k.rotating {
 		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
 		// that credential. Refused here, nothing has been changed.
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, k.revokeAt, warn); err != nil {
+		if _, err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, k.revokeAt, warn); err != nil {
 			return k, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -622,7 +622,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		for i, key := range k.lost {
 			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: key}
 		}
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, k.revokeAt, warn); err != nil {
+		if _, err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, k.revokeAt, warn); err != nil {
 			return k, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -759,22 +759,24 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
 	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
 	// this is the check that counts. A refusal revokes nothing.
-	checkRevoke := func(ctx context.Context, users []string) error {
+	checkRevoke := func(ctx context.Context, users []string) (map[string]time.Time, error) {
 		targets := make([]ctl.RevokeTarget, len(users))
 		for i, k := range users {
 			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
 		}
-		if err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
-			return &epFutureIssuedError{err}
+		times, err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr)
+		if err != nil {
+			return nil, &epFutureIssuedError{err}
 		}
-		return nil
+		return times, nil
 	}
 	revoke := func(ctx context.Context, users, again []string) error {
-		if err := checkRevoke(ctx, users); err != nil {
+		times, err := checkRevoke(ctx, users)
+		if err != nil {
 			return err
 		}
 		var out proofBuffer
-		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] })
 		printWarnings(out.String(), r.stderr)
 		acked = n
 		*r.proof = out.proof
@@ -870,12 +872,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				// The old key and the lost ones go in one write, before the credential is published: a failure leaves the
 				// staged key or the marker, and the same command does the write again.
 				write := func(ctx context.Context, users, again []string, record func(context.Context) error) error {
-					if err := checkRevoke(ctx, users); err != nil {
+					times, err := checkRevoke(ctx, users)
+					if err != nil {
 						return err
 					}
 					together = len(again)
 					var recorded error
-					err := push(ctx, users, revokeAt, func(ctx context.Context) error {
+					err = push(ctx, users, latestFor(users, func(u string) time.Time { return times[u] }), func(ctx context.Context) error {
 						recorded = record(ctx)
 						return recorded
 					})

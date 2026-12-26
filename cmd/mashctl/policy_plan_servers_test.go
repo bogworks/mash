@@ -1315,7 +1315,7 @@ func TestPlanServersAdminCredentials(t *testing.T) {
 	p := newPlanFixture(t)
 	p.file("policy.json", planSameFile)
 	foreign := filepath.Join(t.TempDir(), "foreign.creds")
-	writeForeignCreds(t, foreign)
+	writeForeignCreds(t, foreign, p.accountPub())
 	missing := filepath.Join(t.TempDir(), "gone")
 	for creds, what := range map[string]string{foreign: "the server refused the admin credentials", missing: "cannot read " + missing} {
 		p.env["MASH_ADMIN_CREDS"] = creds

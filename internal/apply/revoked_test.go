@@ -428,3 +428,67 @@ func TestKeyRevocationsIsKeyRevocationFromOneRead(t *testing.T) {
 		t.Fatalf("silent: %+v %v, want %v", got, err, want)
 	}
 }
+
+// Only a key that every copy revokes, stored and applied, is there, with the earliest time.
+func TestRevocationsInEveryCopy(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, apub, _ := ks.Account()
+	u, other := userKey(t), userKey(t)
+	at := func(entries map[string]int64) string {
+		ac := jwt.NewAccountClaims(apub)
+		ac.Revocations = jwt.RevocationList{}
+		for k, unix := range entries {
+			ac.Revocations.Revoke(k, time.Unix(unix, 0))
+		}
+		tok, err := ac.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	none, early, late := at(nil), at(map[string]int64{u: 100}), at(map[string]int64{u: 200, other: 200})
+	applied := func(s1, s2 string) map[string]Applied {
+		return map[string]Applied{"s1": {Name: "s1", JWT: s1}, "s2": {Name: "s2", JWT: s2}}
+	}
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	p := RevokeParams{Keys: ks, Resolver: fk, Servers: 2}
+	for name, c := range map[string]struct {
+		stored  []string
+		applied map[string]Applied
+		want    map[string]int64
+	}{
+		"in all":                      {[]string{late, late}, applied(late, late), map[string]int64{u: 200, other: 200}},
+		"in one stored copy":          {[]string{none, late}, nil, nil},
+		"in the stored copies only":   {[]string{late, late}, applied(late, none), nil},
+		"in the applied copies only":  {[]string{none, none}, applied(late, late), nil},
+		"different times":             {[]string{late, early}, nil, map[string]int64{u: 100}},
+		"an earlier time is applied":  {[]string{late, late}, applied(late, early), map[string]int64{u: 100}},
+		"all keys, and one by itself": {[]string{at(map[string]int64{jwt.All: 150}), late}, nil, map[string]int64{u: 150, other: 150}},
+		"all keys in every copy":      {[]string{at(map[string]int64{jwt.All: 150}), at(map[string]int64{jwt.All: 300, u: 50})}, nil, map[string]int64{jwt.All: 150, u: 150}},
+	} {
+		fk.all, fk.applied = c.stored, c.applied
+		got, err := RevocationsInEveryCopy(context.Background(), p)
+		if err != nil || len(got) != len(c.want) {
+			t.Errorf("%s: %v %v, want %v", name, got, err, c.want)
+		}
+		for k, unix := range c.want {
+			if got[k].Unix() != unix {
+				t.Errorf("%s: %.8s at %v, want %d", name, k, got[k], unix)
+			}
+		}
+	}
+	// a server that does not answer for its stored or its applied copy
+	for name, c := range map[string]struct {
+		stored  []string
+		applied map[string]Applied
+	}{
+		"stored":  {[]string{late}, applied(late, late)},
+		"applied": {[]string{late, late}, map[string]Applied{"s1": {Name: "s1", JWT: late}}},
+	} {
+		fk.all, fk.applied = c.stored, c.applied
+		if got, err := RevocationsInEveryCopy(context.Background(), p); err == nil || got != nil {
+			t.Errorf("a silent server, %s: %v %v", name, got, err)
+		}
+	}
+}

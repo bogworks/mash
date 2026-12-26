@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,12 +22,32 @@ import (
 // another's revocation: a key that was cancelled is accepted again. These functions find the earlier keys of an
 // address that this has happened to, so that delete and reissue can cancel them again.
 
+// errNotListed: the issue record holds more keys than could be read in the time there is for them.
+var errNotListed = errors.New("the issue record could not be read in time")
+
+// issueShare is the time a removal has for the whole issue record; a test replaces it.
+var issueShare = adminShare
+
 // earlierKeys are the keys addr used before, each with the time its revocation has to reach (cancelBound). They are
 // the recorded endpoint keys of the address that mash has revoked and, for a deleted address (marker is its retired
 // marker), the marker's user key, recorded or not, unless the issue record says it belongs to another address now.
-// damaged says which entries of the issue record could not be used: their keys are not looked at.
+// damaged says which entries of the issue record could not be used: their keys are not looked at. An endpoint can add
+// keys to the issue record, so the list has a share of the time only; when that is not enough, damaged says so
+// (errNotListed), and keys has the marker's key at most.
 func earlierKeys(ctx context.Context, adm *admin.Admin, addr sap.Address, marker *store.Retired) (keys map[string]time.Time, damaged []error, err error) {
-	recs, _, damaged, err := adm.IssuedReadable(ctx)
+	lctx, cancel := context.WithTimeout(ctx, issueShare(ctx))
+	defer cancel()
+	recs, _, damaged, err := adm.IssuedReadable(lctx)
+	if err != nil && lctx.Err() != nil && ctx.Err() == nil {
+		recs, damaged, err = nil, []error{errNotListed}, nil
+		if marker != nil && marker.User != "" {
+			var rec store.Issued
+			var found bool
+			if rec, found, err = adm.IssuedByKey(ctx, marker.User); found {
+				recs = append(recs, rec)
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -63,7 +84,7 @@ func cancelBound(ctx context.Context, adm *admin.Admin, r store.Issued) time.Tim
 		return latestTime(r.IssuedAt, r.MaxIssuedAt)
 	}
 	t, found, err := adm.IssuedHistoryByKey(ctx, r.PublicKey)
-	if err != nil || !found || (t.Truncated && !t.Covered) {
+	if err != nil || !found || (t.Truncated || t.PushedOut) && !t.Covered {
 		return latestTime(r.IssuedAt, r.RevokedAt)
 	}
 	return t.Max
@@ -71,9 +92,17 @@ func cancelBound(ctx context.Context, adm *admin.Admin, r store.Issued) time.Tim
 
 // warnDamaged says that damaged entries of the issue record may hide an earlier key of addr.
 func warnDamaged(stderr io.Writer, addr sap.Address, damaged []error) {
-	if len(damaged) > 0 {
+	switch {
+	case slices.Contains(damaged, errNotListed):
+		fmt.Fprintf(stderr, "warning: %s\n", notAllChecked(addr))
+	case len(damaged) > 0:
 		fmt.Fprintf(stderr, "warning: not every earlier key of %s could be checked: %s\n", addr, config.Clean(plainMsg(damaged[0].Error())))
 	}
+}
+
+// notAllChecked says what errNotListed means for addr.
+func notAllChecked(addr sap.Address) string {
+	return fmt.Sprintf("not every earlier key of %s could be checked in time; an old credential may still work", addr)
 }
 
 // latestTime is the latest of the RFC 3339 times that can be read, or the zero time.
@@ -110,17 +139,23 @@ func stillAccepted(ctx context.Context, cfg config.Config, env func(string) stri
 	return out, nil
 }
 
-// revocationCovers checks for each of users that a revocation at the time at covers it: the issue record, and the creds
-// file at credsPath when there is one. It changes nothing.
-func revocationCovers(ctx context.Context, adm *admin.Admin, name, credsPath string, users []string, at time.Time, stderr io.Writer) error {
+// revocationCovers checks for each of users that a revocation covers it: the issue record, and the creds file at credsPath
+// when there is one. It gives the time to revoke each at, which is at unless ctl.CheckNotFutureIssued says a later one. It
+// changes nothing.
+func revocationCovers(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, at time.Time, stderr io.Writer) (map[string]time.Time, error) {
+	times := make(map[string]time.Time, len(users))
 	// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 	// complete, refuses the removal.
-	targets := make([]ctl.RevokeTarget, len(users))
-	for i, u := range users {
-		targets[i] = ctl.RevokeTarget{Name: name, Key: u}
-	}
-	if err := ctl.CheckNotFutureIssued(ctx, adm, targets, at, stderr); err != nil {
-		return err
+	for _, u := range users {
+		until, err := ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Name: name, Key: u}}, at, stderr)
+		var cut *ctl.HistoryCutError
+		if errors.As(err, &cut) && alreadyCancelled(ctx, cfg, env, servers, u, cut.Max) {
+			until, err = map[string]time.Time{u: at}, nil // by an earlier run, whose own entry filled the history
+		}
+		if err != nil {
+			return nil, err
+		}
+		times[u] = until[u]
 	}
 	// The creds file is an optional source of a user's JWT. A JWT dated after the revocation time, or a creds file
 	// that exists but cannot be checked, refuses.
@@ -128,32 +163,45 @@ func revocationCovers(ctx context.Context, adm *admin.Admin, name, credsPath str
 		for _, u := range users {
 			claims, err := credsIssuedClaims(credsPath, u)
 			if err != nil {
-				return fmt.Errorf("%w; nothing was changed", err)
+				return nil, fmt.Errorf("%w; nothing was changed", err)
 			}
-			if err := refuseFutureIssued(name, claims, at); err != nil {
-				return err
+			if err := refuseFutureIssued(name, claims, times[u]); err != nil {
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return times, nil
 }
 
-// revokeChecked cancels users in one call, all at one time, after revocationCovers has passed them. One refusal refuses
+// latestFor is the latest of the times that at gives for users. One account write under a policy revokes all its keys at
+// one time, and each of them is given up for good.
+func latestFor(users []string, at func(user string) time.Time) time.Time {
+	var out time.Time
+	for _, u := range users {
+		if t := at(u); t.After(out) {
+			out = t
+		}
+	}
+	return out
+}
+
+// revokeChecked cancels users in one call after revocationCovers has passed them. One refusal refuses
 // all, and then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure. push, when not nil,
-// revokes in place of revokeUsers.
+// revokes in place of revokeUsers, each key at the time that at gives for it.
 func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
-	push func(context.Context, time.Time) error) (checkErr, revokeErr error) {
+	push func(ctx context.Context, at func(user string) time.Time) error) (checkErr, revokeErr error) {
 	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
-	if err := revocationCovers(ctx, adm, name, credsPath, users, at, stderr); err != nil {
+	times, err := revocationCovers(ctx, adm, cfg, env, servers, name, credsPath, users, at, stderr)
+	if err != nil {
 		return err, nil
 	}
 	if push == nil {
-		push = func(ctx context.Context, at time.Time) error {
-			_, err := revokeUsers(ctx, cfg, env, servers, users, out, func() time.Time { return at })
+		push = func(ctx context.Context, at func(string) time.Time) error {
+			_, err := revokeUsers(ctx, cfg, env, servers, users, out, at)
 			return err
 		}
 	}
-	if err := push(ctx, at); err != nil {
+	if err := push(ctx, func(u string) time.Time { return times[u] }); err != nil {
 		return nil, err
 	}
 	for _, u := range users {
