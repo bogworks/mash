@@ -23,9 +23,12 @@ import (
 )
 
 // renewEngine is fakeReissueEngine with what a renewal needs: a step between the name lock and the push, a count of
-// what was pushed, and the servers of fakeRenew holding what was pushed.
+// what was pushed, and the servers of fakeRenew holding what was pushed. As the engine it refuses another generation in
+// force, and a write the servers already hold pushes nothing and repairs the record in force.
 type renewEngine struct {
 	*fakeReissueEngine
+	t       *testing.T
+	s       *showEnv
 	servers *renewFake // takes a pushed revocation; nil with none
 	before  func()     // runs before the record of a write
 	inside  bool       // the engine, and so the policy lock, is held
@@ -36,11 +39,19 @@ func (e *renewEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint
 	run func(context.Context, func(context.Context) (nkeys.KeyPair, error), engine.ReissueWriteFunc) error) (engine.ReissueEndpointResult, error) {
 	e.inside = true
 	defer func() { e.inside = false }()
+	cur, err := e.s.ledger.InForce()
+	if err != nil {
+		return engine.ReissueEndpointResult{}, err
+	}
+	if cur.Generation != gen && e.pre == nil {
+		return engine.ReissueEndpointResult{}, &engine.CreateMovedError{Expected: gen, Now: cur.Generation}
+	}
 	return e.fakeReissueEngine.ReissueEndpoint(ctx, addr, gen, func(ctx context.Context, scoped func(context.Context) (nkeys.KeyPair, error), write engine.ReissueWriteFunc) error {
 		return run(ctx, scoped, func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (engine.ReissueWritten, error) {
 			if e.before != nil {
 				e.before()
 			}
+			e.done = e.servers.cancelled(users, at)
 			pushed := false
 			w, err := write(ctx, users, at, func(ctx context.Context) error {
 				err := record(ctx)
@@ -58,15 +69,37 @@ func (e *renewEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint
 					f.mu.Unlock()
 				}
 			}
+			if err == nil && w.Done {
+				replaceRecord(e.t, e.s, func(c *jwt.AccountClaims) {
+					for _, u := range users {
+						revokeKeyAt(u, at)(c)
+					}
+				})
+			}
 			return w, err
 		})
 	})
 }
 
+// cancelled reports whether the servers revoke every one of users at or after at.
+func (f *renewFake) cancelled(users []string, at time.Time) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, u := range users {
+		if held, ok := f.revoked[u]; !ok || held.Before(at) {
+			return false
+		}
+	}
+	return true
+}
+
 // useRenewEngine puts e between a renewal and the fake engine of fakeReissue.
-func useRenewEngine(t *testing.T, fake *fakeReissueEngine, f *renewFake) *renewEngine {
+func useRenewEngine(t *testing.T, s *showEnv, fake *fakeReissueEngine, f *renewFake) *renewEngine {
 	t.Helper()
-	e := &renewEngine{fakeReissueEngine: fake, servers: f}
+	e := &renewEngine{fakeReissueEngine: fake, t: t, s: s, servers: f}
 	prev := policyReissueConnect
 	policyReissueConnect = func(context.Context, config.Config) (reissueEngine, error) { return e, nil }
 	t.Cleanup(func() { policyReissueConnect = prev })
@@ -118,6 +151,39 @@ func commitRecord(t *testing.T, s *showEnv, prev, gen uint64, edit func(*jwt.Acc
 	}
 }
 
+// replaceRecord edits the account record in force at its own generation, as a write of the engine does.
+func replaceRecord(t *testing.T, s *showEnv, edit func(*jwt.AccountClaims)) {
+	t.Helper()
+	ctx := context.Background()
+	unlock, err := s.ledger.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	rec, err := s.ledger.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := s.ledger.InForceJWT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, _, err := s.ledger.InForceListSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := policyapply.InForceDetail{ListSet: &ls, JWT: showResigned(t, tok, edit)}
+	if err := s.ledger.ReplaceInForce(ctx, rec.Generation, rec, d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listed commits and pends as state does, with a in the list set in force too.
+func listed(s *showEnv, a sap.Address, inForce, pending uint64) {
+	s.t.Helper()
+	s.stateOf(showGroupFile(), append(strings.Fields(showEndpoints), a.String()), inForce, pending, policyapply.StateApplied)
+}
+
 func revokeKeyAt(pub string, at time.Time) func(*jwt.AccountClaims) {
 	return func(c *jwt.AccountClaims) {
 		if c.Revocations == nil {
@@ -137,7 +203,7 @@ func TestRenewUnderPolicySignsWithScopedKeyAndCancelsThroughEngine(t *testing.T)
 	var e *renewEngine
 	heldInWait := false
 	f := renewAtProof(t, s.fleetEnv, a, true, func(*renewFake, *jwt.UserClaims) { heldInWait = e.inside })
-	e = useRenewEngine(t, fake, f)
+	e = useRenewEngine(t, s, fake, f)
 	out, se, code := s.run("endpoint", "renew", a.String())
 	if code != 0 {
 		t.Fatalf("exit %d, %q %q", code, out, se)
@@ -183,6 +249,7 @@ func TestRenewUnderPolicyRefusals(t *testing.T) {
 		gen   uint64
 		pend  uint64
 		dry   bool
+		list  bool // the endpoint is in the list set in force
 		want  []string
 	}{
 		{name: "generation unreadable", gen: 3, setup: func(_ *testing.T, s *showEnv, _ string, _ *fakeReissueEngine) {
@@ -198,6 +265,14 @@ func TestRenewUnderPolicyRefusals(t *testing.T) {
 		{name: "pending over one in force", gen: 3, setup: func(_ *testing.T, _ *showEnv, _ string, f *fakeReissueEngine) {
 			f.pre = &engine.CreatePendingError{}
 		}, want: []string{"nothing was changed"}},
+		{name: "pending over one in force, dry run", gen: 3, pend: 4, dry: true, list: true, want: []string{
+			"not applied: o.g.bob: generation 4 is pending, not on every server; nothing was changed", "hint: mashctl policy apply --finish"}},
+		{name: "pending over one in force, dry run without the key", gen: 3, pend: 4, dry: true, list: true, noKey: true, want: []string{
+			"not applied: o.g.bob: generation 4 is pending, not on every server; nothing was changed", "hint: mashctl policy apply --finish"}},
+		{name: "not under the policy, dry run", gen: 3, dry: true, want: []string{
+			"not applied: o.g.bob is not under the policy in force: it has no scoped key; nothing was changed", "hint: mashctl policy show"}},
+		{name: "not under the policy, dry run without the key", gen: 3, dry: true, noKey: true, want: []string{
+			"not applied: o.g.bob is not under the policy in force: it has no scoped key; nothing was changed", "hint: mashctl policy show"}},
 		{name: "no operator key", gen: 3, noKey: true, want: []string{"not applied: under a policy, renew needs the operator key; nothing was changed"}},
 		{name: "not under the policy", gen: 3, setup: func(_ *testing.T, _ *showEnv, _ string, f *fakeReissueEngine) {
 			f.pre = errNoScoped
@@ -220,12 +295,16 @@ func TestRenewUnderPolicyRefusals(t *testing.T) {
 			}
 			fake, _ := fakeReissue(t, s, !c.noKey)
 			f := fakeRenew(t, func(int) []apply.ConnzConn { return nil })
-			e := useRenewEngine(t, fake, f)
+			e := useRenewEngine(t, s, fake, f)
 			if c.setup != nil {
 				c.setup(t, s, user, fake)
 			}
 			bucket := s.env[policyapply.PolicyBucketEnv]
-			s.state(c.gen, c.pend, policyapply.StateApplied)
+			if c.list {
+				listed(s, a, c.gen, c.pend)
+			} else {
+				s.state(c.gen, c.pend, policyapply.StateApplied)
+			}
 			s.env[policyapply.PolicyBucketEnv] = bucket
 			before := issueMark(t, s, user)
 			args := []string{"endpoint", "renew", a.String(), "--wait", "0s"}
@@ -254,11 +333,27 @@ func TestRenewUnderPolicyRefusals(t *testing.T) {
 	}
 }
 
+func TestRenewUnderPolicyDryRun(t *testing.T) {
+	s := newShowEnv(t, true)
+	a := ad("bob")
+	renewSeed(t, s, a)
+	listed(s, a, 3, 0)
+	fake, _ := fakeReissue(t, s, true)
+	f := fakeRenew(t, func(int) []apply.ConnzConn { return nil })
+	out, se, code := s.run("endpoint", "renew", a.String(), "--dry-run")
+	if code != 0 || !strings.Contains(out, "Would renew the credential of "+a.String()) {
+		t.Errorf("exit %d, %q %q", code, out, se)
+	}
+	if len(fake.calls) != 0 || len(s.inboxMessages(a)) != 0 || len(f.revokeCalls()) != 0 {
+		t.Errorf("something was done: %v", fake.calls)
+	}
+}
+
 func TestRenewUnderPolicyDryRunWithoutKey(t *testing.T) {
 	s := newShowEnv(t, true)
 	a := ad("bob")
 	renewSeed(t, s, a)
-	s.state(3, 0, policyapply.StateApplied)
+	listed(s, a, 3, 0)
 	fake, _ := fakeReissue(t, s, false)
 	noAccountRead(t)
 	out, se, code := s.run("endpoint", "renew", a.String(), "--dry-run")
@@ -283,7 +378,7 @@ func TestRenewUnderPolicyPendingCredential(t *testing.T) {
 				s.state(3, 0, policyapply.StateApplied)
 			}
 			f, first, connect := pendingRenew(t, s.fleetEnv, a, connOf)
-			e := useRenewEngine(t, fake, f)
+			e := useRenewEngine(t, s, fake, f)
 			if !byScoped {
 				s.state(3, 0, policyapply.StateApplied)
 			}
@@ -312,11 +407,11 @@ func TestRenewUnderPolicyPendingCredential(t *testing.T) {
 func TestRenewUnderPolicyRunAgainAfterLedgerNotUpdated(t *testing.T) {
 	s := newShowEnv(t, true)
 	a := ad("bob")
-	renewSeed(t, s, a)
+	user, _ := renewSeed(t, s, a)
 	s.state(3, 0, policyapply.StateApplied)
 	fake, _ := fakeReissue(t, s, true)
 	f := renewAtProof(t, s.fleetEnv, a, true, func(*renewFake, *jwt.UserClaims) {})
-	e := useRenewEngine(t, fake, f)
+	e := useRenewEngine(t, s, fake, f)
 	fake.writeErr = &engine.LedgerUpdateError{Err: errors.New("no ledger")}
 	_, se, code := s.run("endpoint", "renew", a.String())
 	if code != 1 || !strings.Contains(flat(se), "cancelled on every server but the policy record was not updated") {
@@ -324,8 +419,20 @@ func TestRenewUnderPolicyRunAgainAfterLedgerNotUpdated(t *testing.T) {
 	}
 	fake.writeErr = nil
 	out, se, code := s.run("endpoint", "renew", a.String())
-	if code != 0 || len(s.inboxMessages(a)) != 1 || e.pushes != 2 {
+	if code != 0 || len(s.inboxMessages(a)) != 1 || e.pushes != 1 || !fake.done {
 		t.Errorf("exit %d, %d messages, %d pushes, %q %q", code, len(s.inboxMessages(a)), e.pushes, out, se)
+	}
+	tok, err := s.ledger.InForceJWT()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, uc := s.theMessage(a)
+	if got := ac.Revocations[apply.RevocationKey(user)]; got != uc.IssuedAt-1 {
+		t.Errorf("the record in force revokes at %d, new iat %d", got, uc.IssuedAt)
 	}
 }
 
@@ -341,11 +448,16 @@ func TestRenewUnderPolicyCancellationStops(t *testing.T) {
 			return nil
 		}, []string{"this run did not cancel the old one", "run the same command again"}},
 		{"engine refuses", func(_ *testing.T, _ *showEnv, _ sap.Address, e *renewEngine) func(string, int64) {
-			return func(string, int64) { e.pre = &engine.CreatePendingError{} }
-		}, []string{"uses the new credential, but the old one is not cancelled: ", "run the same command again"}},
+			return func(string, int64) { e.pre = &engine.CreatePendingError{Generation: 4} }
+		}, []string{"uses the new credential, but the old one is not cancelled: generation 4 is pending, not on every server; " +
+			"finish the policy first, then run the same command again", "hint: mashctl policy apply --finish"}},
 		{"record revokes at the new credential", func(t *testing.T, s *showEnv, _ sap.Address, _ *renewEngine) func(string, int64) {
-			return func(user string, iat int64) { commitRecord(t, s, 3, 4, revokeKeyAt(user, time.Unix(iat, 0))) }
+			return func(user string, iat int64) { replaceRecord(t, s, revokeKeyAt(user, time.Unix(iat, 0))) }
 		}, []string{"the record of the policy in force has a revocation", "so this run cancelled nothing"}},
+		{"another generation applied", func(t *testing.T, s *showEnv, _ sap.Address, _ *renewEngine) func(string, int64) {
+			return func(string, int64) { commitRecord(t, s, 3, 4, func(*jwt.AccountClaims) {}) }
+		}, []string{"uses the new credential, but the old one is not cancelled: generation 4 was applied by another run; " +
+			"run the same command again", "hint: mashctl endpoint renew o.g.bob"}},
 		{"write fails", func(_ *testing.T, _ *showEnv, _ sap.Address, e *renewEngine) func(string, int64) {
 			e.writeErr = errors.New("boom")
 			return nil
@@ -364,7 +476,7 @@ func TestRenewUnderPolicyCancellationStops(t *testing.T) {
 					during(uc.Subject, uc.IssuedAt)
 				}
 			})
-			e := useRenewEngine(t, fake, f)
+			e := useRenewEngine(t, s, fake, f)
 			during = c.setup(t, s, a, e)
 			out, se, code := s.run("endpoint", "renew", a.String())
 			if code != 1 || out != "" || e.pushes != 0 || len(f.revokeCalls()) != 0 {

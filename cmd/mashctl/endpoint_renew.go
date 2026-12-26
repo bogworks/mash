@@ -308,12 +308,12 @@ func (r *renewRun) policyRefusal(err error) *cliframe.Error {
 // notCancelled words a policy reason that stops the cancellation: the new credential is in use by then.
 func (r *renewRun) notCancelled(err error) *cliframe.Error {
 	why := strings.TrimSuffix(config.Clean(admin.RewordUnavailable(err.Error())), "; nothing was changed")
-	hint := r.hint("renew")
+	hint, then := r.hint("renew"), "run the same command again"
 	var pend *policyPendingError
 	if errors.As(err, &pend) {
-		hint = "mashctl policy apply --finish"
+		hint, then = "mashctl policy apply --finish", "finish the policy first, then "+then
 	}
-	return cliframe.Failf("%s uses the new credential, but the old one is not cancelled: %s; run the same command again", r.addr, why).
+	return cliframe.Failf("%s uses the new credential, but the old one is not cancelled: %s; %s", r.addr, why, then).
 		WithHint(hint).WithWrap()
 }
 
@@ -528,6 +528,13 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 		return renewResult{}, err
 	}
 	if in.flags["--dry-run"] {
+		if r.gen > 0 { // a real run is refused these by the engine, under its lock
+			ctx, cancel := r.ctx()
+			defer cancel()
+			if err := policyRenewDryRun(ctx, cfg, env, adm, addr, r.gen, r.hint("renew")); err != nil {
+				return renewResult{}, err
+			}
+		}
 		if r.noKey {
 			fmt.Fprintln(stderr, cliframe.Fold("warning: the servers and the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
 		}
