@@ -35,8 +35,15 @@ not on the merge queue's combined pull request, which has no body of its own.
 
 * Good, because a lost or silenced test stops the pull request.
 * Bad, because a removal that is meant needs a line in the body, one line per test name.
-* Bad, because subtests, a changed skip condition, a skip through another package and a skip through a local alias of
-  the testing value (`tb := t`) are not seen.
+* Bad, because the check has limits. It does not see:
+  * subtests (`t.Run`) that are removed or renamed;
+  * a changed skip condition;
+  * another skip added to a test that already skips;
+  * a skip more than one call deep: helpers are followed one call deep;
+  * a skip in a helper that is passed as a value (`t.Run("s", needsServer)`) rather than called;
+  * a skip through another package;
+  * a skip through a local alias of the testing value (`tb := t`);
+  * a `TestMain` that does not run the tests.
 
 ### Confirmation
 

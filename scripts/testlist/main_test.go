@@ -41,9 +41,24 @@ func commitFiles(t *testing.T, dir string, change files) {
 	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "c")
 }
 
+// clearGitEnv unsets every GIT_ variable for the rest of the test. A hook or a worktree sets GIT_DIR and others, which
+// would point the test's git at a real repository, -C notwithstanding.
+func clearGitEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restores the value when the test ends
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // repo makes a repository with before on the branch main and change committed on a branch from it.
 func repo(t *testing.T, before, change files) string {
 	t.Helper()
+	clearGitEnv(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	dir := t.TempDir()
@@ -57,7 +72,12 @@ func repo(t *testing.T, before, change files) string {
 func testlist(t *testing.T, dir, body string) (int, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	env := func(string) string { return body }
+	env := func(name string) string {
+		if name == "PR_BODY" {
+			return body
+		}
+		return ""
+	}
 	code := run([]string{"--root", dir, "--base", "main", "--head", "pr"}, env, &out, &errOut)
 	return code, out.String() + errOut.String()
 }
@@ -205,6 +225,28 @@ func TestCompare(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An inherited GIT_DIR must not make the tests write into the repository it names.
+func TestInheritedGitDirUntouched(t *testing.T) {
+	clearGitEnv(t)
+	other := t.TempDir()
+	gitIn(t, other, "init", "-q", "-b", "trunk")
+	commitFiles(t, other, files{"other.txt": "x"})
+	gitDir := filepath.Join(other, ".git")
+	state := func() string {
+		out, err := exec.Command("git", "--git-dir", gitDir, "log", "--all", "--format=%H %D").CombinedOutput()
+		if err != nil {
+			t.Fatalf("git log: %v %s", err, out)
+		}
+		return string(out)
+	}
+	want := state()
+	t.Setenv("GIT_DIR", gitDir)
+	repo(t, files{"a/x_test.go": src(fn("TestA"))}, files{})
+	if got := state(); got != want {
+		t.Errorf("the repository in GIT_DIR changed:\n%swas:\n%s", got, want)
 	}
 }
 

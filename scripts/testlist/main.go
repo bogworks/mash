@@ -11,17 +11,22 @@
 // not see (testdata, vendor, names starting with "." or "_") are left out, and so are nested modules. An Example counts
 // only if it has an output comment, without which it is not run.
 //
-// It does NOT see subtests (t.Run): a subtest that is removed or renamed goes unnoticed. Nor does it see a skip through a
-// local alias of the testing value (tb := t).
-//
 // It fails when:
 //   - a test is gone from its package and no new copy of the name appears in another package (copies are counted);
 //     a test that moved to another package is printed;
 //   - a test that existed before now calls Skip, Skipf or SkipNow, itself or through a function or method of the same
-//     package (one level only; methods are matched by name), and did not before;
+//     package (methods are matched by name), and did not before;
 //   - the build constraint of a test's file changed (the //go:build line, or a filename suffix such as _darwin).
 //
-// It does not notice a change to the condition under which an already skipping test skips.
+// Its limits. It does NOT see:
+//   - subtests (t.Run): a subtest that is removed or renamed goes unnoticed;
+//   - a changed skip condition;
+//   - another skip added to a test that already skips;
+//   - a skip more than one call deep: helpers are followed one call deep;
+//   - a skip in a helper that is passed as a value (t.Run("s", needsServer)) rather than called;
+//   - a skip through another package;
+//   - a skip through a local alias of the testing value (tb := t);
+//   - a TestMain that does not run the tests.
 //
 // A line in the pull request body accepts all of these for one test, and needs a reason:
 //
