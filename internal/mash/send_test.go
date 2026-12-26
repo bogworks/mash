@@ -561,6 +561,7 @@ func muter(t *testing.T, url string) (string, func(mark string) <-chan struct{})
 		go func() {
 			defer s.Close()
 			buf := make([]byte, 64<<10)
+			var tail []byte // of the reads before: the mark may be split
 			for {
 				n, err := c.Read(buf)
 				if err != nil {
@@ -569,12 +570,16 @@ func muter(t *testing.T, url string) (string, func(mark string) <-chan struct{})
 				mark := muted.Load()
 				if mark == nil {
 					_, _ = s.Write(buf[:n])
-				} else if bytes.Contains(buf[:n], []byte(*mark)) {
+					continue
+				}
+				got := append(tail, buf[:n]...)
+				if bytes.Contains(got, []byte(*mark)) {
 					select {
 					case seen <- struct{}{}:
 					default:
 					}
 				}
+				tail = append([]byte(nil), got[max(0, len(got)-len(*mark)+1):]...)
 			}
 		}()
 	})

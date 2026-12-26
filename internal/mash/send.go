@@ -51,12 +51,37 @@ func (e *Endpoint) send(ctx context.Context, to, text string, o SendOptions) (n 
 		}
 		return 0, downError(e.ep.Disconnected())
 	}
-	r, err := e.ep.SendDetailed(ctx, to, text, endpoint.SendOptions{InReplyTo: o.InReplyTo, Via: o.Forwards,
-		Urgent: o.Urgent, Kind: kind.Kind(o.Kind), ID: o.Key})
-	if err != nil {
-		return 0, e.sendError(e.orGone(ctx, to, err))
+	// Made here, so that a Send that gives up the wait can name it.
+	key := o.Key
+	if key == "" {
+		if key, err = endpoint.NewSendKey(); err != nil {
+			return 0, apiErr(err)
+		}
 	}
-	return r.Seq, nil
+	ended := ctx.Err()
+	type sent struct {
+		n   uint64
+		err error
+	}
+	r, ok := beside(ctx, func() sent {
+		// The core publishes nothing once ctx has ended. A publish that had passed that check and then waited for the
+		// client can still go out, if the client gets a connection again.
+		r, err := e.ep.SendDetailed(ctx, to, text, endpoint.SendOptions{InReplyTo: o.InReplyTo, Via: o.Forwards,
+			Urgent: o.Urgent, Kind: kind.Kind(o.Kind), ID: key})
+		if err != nil {
+			err = e.orGone(ctx, to, err)
+		}
+		return sent{r.Seq, err}
+	})
+	switch {
+	case !ok && ended != nil:
+		return 0, apiErr(ended)
+	case !ok:
+		return 0, &UncertainError{Key: key, Err: ctx.Err()}
+	case r.err != nil:
+		return 0, e.sendError(r.err)
+	}
+	return r.n, nil
 }
 
 // orGone is err, or a *endpoint.NoEndpointError when a mailbox that took nothing is that of an endpoint removed since the
@@ -74,29 +99,30 @@ func (e *Endpoint) orGone(ctx context.Context, to string, err error) error {
 
 // downError is why nothing is sent while the connection is down.
 func downError(why error) error {
-	if why != nil && refusesCredentials(why) {
+	if why != nil && saysWhatToDo(why) {
 		return apiErr(why)
 	}
 	why = cmp.Or(why, nats.ErrDisconnected)
 	return &apiError{text: "mash: " + cannotReach + ": " + said(why), kind: ErrUnreachable, cause: why}
 }
 
-// refusesCredentials is a reason that the credentials, or their file, are at fault.
-func refusesCredentials(err error) bool {
+// saysWhatToDo is a reason for a lost connection that names its own remedy: the credentials, their file or TLS is at
+// fault.
+func saysWhatToDo(err error) bool {
 	var file *natsauth.CredsFileError
-	return endpoint.IsAuthFailure(err) || errors.Is(err, natsauth.ErrOtherUser) ||
+	return endpoint.IsAuthFailure(err) || endpoint.TLSFailure(err) != nil || errors.Is(err, natsauth.ErrOtherUser) ||
 		errors.Is(err, natsauth.ErrNotJWTCreds) || errors.As(err, &file)
 }
 
-// sendError is apiErr, and ErrCredentials for a send that found no server because the server refuses the credentials
-// or the credentials file cannot be used or has another key.
+// sendError is apiErr, and what Open says for a send that found no server because the server refuses the credentials,
+// the credentials file cannot be used or has another key, or TLS fails.
 func (e *Endpoint) sendError(err error) error {
 	out := apiErr(err)
 	if !errors.Is(out, ErrUnreachable) {
 		return out
 	}
 	down := e.ep.Disconnected()
-	if down != nil && refusesCredentials(down) {
+	if down != nil && saysWhatToDo(down) {
 		return apiErr(down)
 	}
 	return out
@@ -104,7 +130,7 @@ func (e *Endpoint) sendError(err error) error {
 
 // downDuring is the error of a call that failed with err while the connection was down.
 func (e *Endpoint) downDuring(err error) error {
-	if down := e.ep.Disconnected(); down != nil && refusesCredentials(down) {
+	if down := e.ep.Disconnected(); down != nil && saysWhatToDo(down) {
 		return apiErr(down)
 	}
 	return downError(err)

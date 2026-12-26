@@ -166,7 +166,9 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		if dl, _ := octx.Deadline(); !time.Now().Before(dl) && !errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("%w (%w)", err, context.DeadlineExceeded)
 		}
-		if len(o.Servers) > 1 {
+		// A server that let the client in has not refused it, whatever failed afterwards.
+		var unconnected *endpoint.ConnectError
+		if len(o.Servers) > 1 && errors.As(err, &unconnected) {
 			return nil, severalServers(apiErr(err))
 		}
 		return nil, apiErr(err)

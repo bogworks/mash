@@ -57,12 +57,12 @@ func (e *Endpoint) ask(ctx context.Context, to, text string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var answer strings.Builder
+	var answer partial
 	err = e.prompt(ctx, sap.KeyOf(to), payload, &answer)
 	if err != nil {
 		err = e.askError(ctx, sap.Display(sap.KeyOf(to)), err)
 	}
-	return answer.String(), err
+	return answer.take(), err
 }
 
 // promptPayload is what Ask publishes for text. A receiver reads a text that starts with '{', after white space, as
@@ -84,7 +84,7 @@ func promptPayload(text string) (string, error) {
 	return payload, nil
 }
 
-func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings.Builder) error {
+func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial) error {
 	// The record is read first: an address that is not there is not waited for, and one whose key was replaced since
 	// this Endpoint last read it is judged by the new one. When the read fails, nothing is sent: the record held may name
 	// a former key.
@@ -92,7 +92,10 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings
 	if _, ok := ctx.Deadline(); !ok {
 		read, cancel = context.WithTimeout(ctx, e.callTimeout)
 	}
-	err := e.ep.ReloadRecipient(read, key)
+	err, ok := beside(read, func() error { return e.ep.ReloadRecipient(read, key) })
+	if !ok {
+		err = read.Err()
+	}
 	cancel()
 	var unknown *endpoint.NoEndpointError
 	if errors.As(err, &unknown) {
@@ -104,20 +107,40 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings
 		}
 		return &unreadError{err}
 	}
-	var subject string
-	lost, err := e.askAnew(ctx, func() (bool, error) {
-		var err error
-		subject, err = e.ep.DiscoverRecipient(ctx, key)
-		var offline *endpoint.NotOnlineError
-		return !errors.As(err, &offline), err // an answer that came is good whatever the connection did
+	type found struct {
+		subject string
+		lost    bool
+		err     error
+	}
+	r, ok := beside(ctx, func() found {
+		var subject string
+		lost, err := e.askAnew(ctx, func() (bool, error) {
+			var err error
+			subject, err = e.ep.DiscoverRecipient(ctx, key)
+			var offline *endpoint.NotOnlineError
+			return !errors.As(err, &offline), err // an answer that came is good whatever the connection did
+		})
+		return found{subject, lost, err}
 	})
-	if lost && !errors.Is(ctx.Err(), context.Canceled) {
-		return &lostError{err}
+	if !ok {
+		return &endpoint.PromptUnsentError{Err: ctx.Err()}
 	}
-	if err != nil {
-		return err
+	if r.lost && !errors.Is(ctx.Err(), context.Canceled) {
+		return &lostError{r.err}
 	}
-	return e.ep.Prompt(ctx, subject, text, answer)
+	if r.err != nil {
+		return r.err
+	}
+	ended := ctx.Err()
+	err, ok = beside(ctx, func() error { return e.ep.Prompt(ctx, r.subject, text, answer) })
+	switch {
+	case !ok && ended != nil:
+		return &endpoint.PromptUnsentError{Err: ended}
+	case !ok:
+		// Whether the prompt was published is not known.
+		return &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
+	}
+	return err
 }
 
 // askError is err, from the core's discovery or prompt of to, as Ask returns it.
@@ -143,7 +166,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		}
 		return &apiError{text: "mash: " + to + " refused the prompt: " + config.Clean(refused.Code) + " " +
 			config.Clean(refused.Desc), kind: kind, cause: err}
-	case !e.ep.Conn().IsConnected():
+	case e.ep.Down():
 		out := e.downDuring(err)
 		if a, ok := out.(*apiError); ok {
 			a.text += sent
