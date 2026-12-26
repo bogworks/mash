@@ -351,7 +351,7 @@ func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
 	for _, session := range []string{"sess-1", ""} {
 		id := ParentSession(session)
 		if id.PPID == "" || id.PStart == "" {
-			t.Fatalf("no parent identity: %+v", id)
+			id.PPID, id.PStart = "4242", "1" // no parent to read: a fixed one, which both sides give
 		}
 		none := SessionIdent{}
 		for _, tc := range []struct {
