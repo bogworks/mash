@@ -561,7 +561,7 @@ func muter(t *testing.T, url string) (string, func(mark string) <-chan struct{})
 		go func() {
 			defer s.Close()
 			buf := make([]byte, 64<<10)
-			var tail []byte // of the reads before: the mark may be split
+			var seek markSeeker
 			for {
 				n, err := c.Read(buf)
 				if err != nil {
@@ -572,14 +572,12 @@ func muter(t *testing.T, url string) (string, func(mark string) <-chan struct{})
 					_, _ = s.Write(buf[:n])
 					continue
 				}
-				got := append(tail, buf[:n]...)
-				if bytes.Contains(got, []byte(*mark)) {
+				if seek.found(buf[:n], *mark) {
 					select {
 					case seen <- struct{}{}:
 					default:
 					}
 				}
-				tail = append([]byte(nil), got[max(0, len(got)-len(*mark)+1):]...)
 			}
 		}()
 	})
@@ -587,6 +585,15 @@ func muter(t *testing.T, url string) (string, func(mark string) <-chan struct{})
 		muted.Store(&mark)
 		return seen
 	}
+}
+
+// markSeeker finds a mark in a stream that is read in chunks: the mark may be split between them.
+type markSeeker struct{ tail []byte } // the end of the chunks before
+
+func (m *markSeeker) found(chunk []byte, mark string) bool {
+	got := append(m.tail, chunk...)
+	m.tail = append([]byte(nil), got[max(0, len(got)-len(mark)+1):]...)
+	return bytes.Contains(got, []byte(mark))
 }
 
 // Close while a Send waits for the server: it returns what a later call returns, unless the mail may be stored.
