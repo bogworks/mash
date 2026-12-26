@@ -20,6 +20,14 @@ func (e *NotOnlineError) Error() string {
 
 func (e *NotOnlineError) Unwrap() error { return e.Cause }
 
+// PromptUnsentError is a prompt that was not published because the caller's context had ended. Only an endpoint opened
+// with ClientOptions.EndDiscoveryWithContext returns it.
+type PromptUnsentError struct{ Err error }
+
+func (e *PromptUnsentError) Error() string { return "mash: the prompt was not sent: " + e.Err.Error() }
+
+func (e *PromptUnsentError) Unwrap() error { return e.Err }
+
 // PromptRefusedError is the error chunk the other side ended a prompt with. Both fields are the other side's text.
 type PromptRefusedError struct{ Code, Desc string }
 

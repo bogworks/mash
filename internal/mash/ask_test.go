@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nats.go/micro"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -58,9 +60,51 @@ func askFails(t *testing.T, e *Endpoint, ctx context.Context, to, text string, w
 	return r.answer, r.err
 }
 
-// notPublished checks that the text does not say that the other side may have the prompt.
-func notPublished(t *testing.T, err error) {
+// prompts is what arrives on the prompt subject of any endpoint, on the administrator's connection. Watch before Ask.
+func (d *deployment) prompts(t *testing.T) *nats.Subscription {
 	t.Helper()
+	nc := d.env.Conn(t, d.env.AdminCreds)
+	sub, err := nc.SubscribeSync("agents.prompt.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.LastError(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Error(err)
+		}
+	})
+	d.watch = nc
+	return sub
+}
+
+// arrived is how many requests reached sub, once the server has handled all that e sent.
+func (d *deployment) arrived(t *testing.T, e *Endpoint, sub *nats.Subscription) int {
+	t.Helper()
+	if err := e.ep.Conn().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.watch.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	n, _, err := sub.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// notPublished checks that no prompt was published, and that the text does not say the other side may have one.
+func (d *deployment) notPublished(t *testing.T, e *Endpoint, sub *nats.Subscription, err error) {
+	t.Helper()
+	if n := d.arrived(t, e, sub); n != 0 {
+		t.Errorf("%q: %d prompts were published", err, n)
+	}
 	if strings.Contains(err.Error(), mayHaveIt) {
 		t.Errorf("%q: nothing was published", err)
 	}
@@ -75,6 +119,7 @@ func TestAsk(t *testing.T) {
 		_ = ep.Reply(p.RequestID, "; done", true)
 	})
 	e := openOK(t, a)
+	sent := d.prompts(t)
 	for _, to := range []string{peer, "alice_dev_review"} {
 		got, err := e.Ask(context.Background(), to, "hello")
 		if err != nil || got != "alice_dev_design asked hello; done" {
@@ -83,6 +128,9 @@ func TestAsk(t *testing.T) {
 	}
 	if _, err := e.Ask(context.Background(), peer, strings.Repeat("x", endpoint.MaxPromptBytes)); err != nil {
 		t.Error(err)
+	}
+	if n := d.arrived(t, e, sent); n != 3 { // without this, notPublished could be watching nothing
+		t.Errorf("%d prompts seen, want 3", n)
 	}
 }
 
@@ -109,11 +157,12 @@ func TestAskNobody(t *testing.T) {
 	b, _ := d.add(t, peer)
 	other, _ := d.add(t, "alice.dev.other")
 	e := openOK(t, a)
+	sent := d.prompts(t)
 
 	_, err := askFails(t, e, context.Background(), "alice.dev.nobody", "x", ErrNoEndpoint, "alice.dev.nobody", "Who")
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 	_, err = askFails(t, e, context.Background(), peer, "x", ErrNotOnline, peer, "takes no prompts", "Send")
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 	// With no registration at all the server says so at once; with another's, the discovery waits.
 	answering(t, other, silent)
 
@@ -143,7 +192,7 @@ func TestAskNobody(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = askFails(t, e, ctx, peer, "x", context.Canceled, "looked for "+peer)
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 }
 
 // The key of the other side is replaced after this Endpoint first asked it.
@@ -182,7 +231,7 @@ func TestAskWhenTheRecordCannotBeRead(t *testing.T) {
 		}
 		_ = ep.Reply(p.RequestID, "yes", true)
 	})
-	a.Servers = []string{losing(t, d.env.URL, "."+address(t, peer).Flat()+" ", &lost)}
+	a.Servers = []string{losing(t, d.env.URL, "."+address(t, peer).Flat()+" ", lost.Load)}
 	a.callTimeout = 2 * time.Second
 	e := openOK(t, a)
 	if got, err := e.Ask(context.Background(), peer, "x"); err != nil || got != "yes" {
@@ -193,14 +242,15 @@ func TestAskWhenTheRecordCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	lost.Store(true)
+	sent := d.prompts(t)
 
 	_, err := askFails(t, e, context.Background(), peer, "x", ErrUnreachable, "reading the directory")
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 	t.Log(err)
 
 	_, err = askFails(t, e, within(t, 500*time.Millisecond), peer, "x", context.DeadlineExceeded,
 		"the context ended while Ask looked for "+peer)
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 	if errors.Is(err, ErrNotOnline) || errors.Is(err, ErrUnreachable) {
 		t.Errorf("%v: the context ended", err)
 	}
@@ -210,13 +260,101 @@ func TestAskWhenTheRecordCannotBeRead(t *testing.T) {
 	defer cancel()
 	time.AfterFunc(500*time.Millisecond, cancel)
 	_, err = askFails(t, e, ctx, peer, "x", context.Canceled, "the context ended while Ask looked for "+peer)
-	notPublished(t, err)
+	d.notPublished(t, e, sent, err)
 	t.Log(err)
 }
 
-// losing is a proxy to the server that, once on is set, spoils each request whose line holds at, so that no answer to
-// it comes. The connection stays up.
-func losing(t *testing.T, url, at string, on *atomic.Bool) string {
+// The directory is made again, numbering its records from the start, and the other side has a new key in it.
+func TestAskAfterTheDirectoryWasMadeAgain(t *testing.T) {
+	for _, readable := range []bool{true, false} {
+		d := start(t, testenv.Options{})
+		ctx := context.Background()
+		a, _ := d.add(t, alice)
+		b, _ := d.add(t, peer)
+		for _, text := range []string{"one", "two"} { // the revision of the record goes up
+			if _, err := d.adm["alice"].SetMeta(ctx, address(t, peer), admin.MetaUpdate{Description: &text}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reply := func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, "yes", true) }
+		first := answering(t, b, reply)
+		// Once lost is set, the first read of the record gets through and the next one does not.
+		var lost atomic.Bool
+		var reads atomic.Int32
+		a.Servers = []string{losing(t, d.env.URL, "."+address(t, peer).Flat()+" ",
+			func() bool { return lost.Load() && reads.Add(1) > 1 })}
+		a.callTimeout = 2 * time.Second
+		e := openOK(t, a)
+		if got, err := e.Ask(ctx, peer, "x"); err != nil || got != "yes" {
+			t.Fatalf("%q %v", got, err)
+		}
+		first.Close()
+
+		kv := d.directory(t)
+		records := map[string][]byte{}
+		var before uint64
+		for _, s := range []string{alice, peer} {
+			v, err := kv.Get(ctx, address(t, s).Flat())
+			if err != nil {
+				t.Fatal(err)
+			}
+			records[s], before = v.Value(), v.Revision()
+		}
+		js, err := jetstream.New(d.env.Conn(t, d.env.AdminCreds))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := js.DeleteKeyValue(ctx, store.DirectoryBucket); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.adm["alice"].Init(ctx); err != nil {
+			t.Fatal(err)
+		}
+		creds, user := d.env.Mint(t, address(t, peer))
+		var rec store.Record
+		if err := json.Unmarshal(records[peer], &rec); err != nil {
+			t.Fatal(err)
+		}
+		rec.User = user
+		if records[peer], err = json.Marshal(rec); err != nil {
+			t.Fatal(err)
+		}
+		kv, err = testenv.Directory(ctx, js) // signed, as mashctl writes
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := kv.Put(ctx, address(t, peer).Flat(), records[peer])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after >= before {
+			t.Fatalf("revision %d is not below %d: nothing is tested", after, before)
+		}
+		if _, err := kv.Put(ctx, address(t, alice).Flat(), records[alice]); err != nil {
+			t.Fatal(err)
+		}
+		b.Credentials = creds
+		answering(t, b, reply)
+
+		if readable {
+			if got, err := e.Ask(ctx, peer, "x"); err != nil || got != "yes" {
+				t.Errorf("%q %v", got, err)
+			}
+			continue
+		}
+		sent := d.prompts(t)
+		lost.Store(true)
+		_, err = askFails(t, e, ctx, peer, "x", ErrUnreachable, "reading the directory")
+		d.notPublished(t, e, sent, err)
+		if n := reads.Load(); n < 2 {
+			t.Errorf("%d reads of the record: it was not read again", n)
+		}
+	}
+}
+
+// losing is a proxy to the server that spoils each request whose line holds at and for which spoil says so, so that no
+// answer to it comes. The connection stays up.
+func losing(t *testing.T, url, at string, spoil func() bool) string {
 	t.Helper()
 	return "nats://" + listen(t, func(c net.Conn) {
 		s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
@@ -229,7 +367,7 @@ func losing(t *testing.T, url, at string, on *atomic.Bool) string {
 			r := bufio.NewReader(c)
 			for {
 				line, err := r.ReadBytes('\n')
-				if on.Load() && bytes.Contains(line, []byte(at)) {
+				if bytes.Contains(line, []byte(at)) && spoil() {
 					line = bytes.Replace(line, []byte("$JS.API.DIRECT.GET."), []byte("$JS.API.DIRECT.GEX."), 1)
 				}
 				if _, werr := s.Write(line); err != nil || werr != nil {
@@ -372,4 +510,12 @@ func TestAskErrors(t *testing.T) {
 		&endpoint.PromptSilentError{Wait: time.Minute, Err: nats.ErrNoResponders})
 	wantKind(t, gone, ErrNotOnline)
 	wantKind(t, e.askError(context.Background(), peer, nats.ErrMaxPayload), ErrTooLarge)
+
+	ended, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	unsent := e.askError(ended, peer, &endpoint.PromptUnsentError{Err: ended.Err()})
+	if s := unsent.Error(); !strings.Contains(s, "before Ask sent the prompt to "+peer) || strings.Contains(s, mayHaveIt) ||
+		!errors.Is(unsent, context.DeadlineExceeded) || errors.Is(unsent, ErrUnreachable) {
+		t.Errorf("%q", s)
+	}
 }

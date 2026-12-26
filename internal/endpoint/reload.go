@@ -51,5 +51,39 @@ func (e *Endpoint) ReloadRecipient(ctx context.Context, arg string) error {
 	if r.err != nil {
 		return fmt.Errorf("mash: looking up %q: %w", sap.Display(key), r.err)
 	}
+	e.mu.RLock()
+	held := e.dirRev[key]
+	e.mu.RUnlock()
+	if r.rev > 0 && r.rev < held {
+		return e.rereadRecipient(ctx, key, held)
+	}
 	return nil
+}
+
+// rereadRecipient reads again a record that learn refused, being at a lower revision than prev, the one held. That is a
+// late answer, or a directory that was restored or made again; a fresh read, the stream's current value (History 1),
+// tells which. As in installDirectoryAt, it is installed only while the revision held is still prev. An error means
+// that no current record could be established.
+func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64) error {
+	r := e.readFresh(ctx, key)
+	if hp := rereadHook.Load(); hp != nil {
+		(*hp)()
+	}
+	if errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted) {
+		return &NoEndpointError{Name: sap.Display(key)}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.warnBad(key, r)
+	if r.err != nil {
+		return fmt.Errorf("mash: looking up %q: %w", sap.Display(key), r.err)
+	}
+	if e.dirRev[key] == prev {
+		e.learnRecord(key, r)
+		return nil
+	}
+	if _, ok := e.dir[key]; ok && e.dirRev[key] >= r.rev {
+		return nil // a concurrent read installed a record at least as new: it stays
+	}
+	return fmt.Errorf("mash: looking up %q: the directory record changed while it was read; try again", sap.Display(key))
 }

@@ -88,6 +88,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var refused *endpoint.PromptRefusedError
 	var offline *endpoint.NotOnlineError
 	var unread *unreadError
+	var unsent *endpoint.PromptUnsentError
 	sent := ""
 	errors.As(err, &offline)
 	if errors.As(err, &silent) {
@@ -109,10 +110,13 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 			a.text += sent
 		}
 		return out
-	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread)):
+	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread) || errors.As(err, &unsent)):
 		what := "the context ended while Ask looked for " + to
-		if silent != nil {
+		switch {
+		case silent != nil:
 			what = "the context ended before the whole answer came from " + to
+		case unsent != nil:
+			what = "the context ended before Ask sent the prompt to " + to
 		}
 		return &apiError{text: "mash: " + what + sent + ": " + ctx.Err().Error(), cause: err}
 	// As Who says it. Before the next case: a read that nothing answered does not show that to is offline.

@@ -22,6 +22,7 @@ func init() {
 }
 
 func (e *Endpoint) who(ctx context.Context) ([]Peer, error) {
+	caller := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -44,6 +45,10 @@ func (e *Endpoint) who(ctx context.Context) ([]Peer, error) {
 	// The wait for who is online does not notice a lost connection: it would report everyone offline.
 	case !e.ep.Conn().IsConnected():
 		return nil, e.downError(cmp.Or(errors.Join(err, ctx.Err()), nats.ErrDisconnected))
+	// The caller ended the wait: that says nothing of the server. Who's own time limit is judged below.
+	case err != nil && caller.Err() != nil:
+		return nil, &apiError{text: "mash: the context ended while Who asked who is online: " + caller.Err().Error(),
+			cause: fmt.Errorf("%w: %w", caller.Err(), err)}
 	case err != nil:
 		return nil, apiErr(err)
 	}

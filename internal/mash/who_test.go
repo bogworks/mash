@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,8 +107,12 @@ func cutting(t *testing.T, url, at string) string {
 	return "nats://" + listen(t, func(c net.Conn) {
 		mu.Lock()
 		defer mu.Unlock()
+		if cut {
+			_ = c.Close()
+			return
+		}
 		s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
-		if cut || err != nil {
+		if err != nil {
 			_ = c.Close()
 			return
 		}
@@ -307,6 +312,40 @@ func TestWhoContext(t *testing.T) {
 	if _, err := openOK(t, short).Who(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("call_timeout: %v", err)
 	}
+}
+
+// The caller's context ends while Who waits for the answers to who is online.
+func TestWhoContextEndsWhileItAsks(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	// A subscriber that does not answer: the wait lasts the whole probe window.
+	nc := d.env.Conn(t, d.env.AdminCreds)
+	var onAsked atomic.Pointer[context.CancelFunc]
+	if _, err := nc.Subscribe("$SRV.INFO.agents", func(*nats.Msg) {
+		if f := onAsked.Load(); f != nil {
+			(*f)()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, want error) {
+		t.Helper()
+		p, err := e.Who(ctx)
+		if p != nil || !errors.Is(err, want) || errors.Is(err, ErrUnreachable) ||
+			!strings.Contains(err.Error(), "while Who asked who is online") {
+			t.Errorf("got %+v, %v; want %v", p, err, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	onAsked.Store(&cancel)
+	check(ctx, context.Canceled)
+	onAsked.Store(nil)
+	check(within(t, 500*time.Millisecond), context.DeadlineExceeded)
 }
 
 func TestWhoAndAskAtOnce(t *testing.T) {

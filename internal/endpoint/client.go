@@ -467,20 +467,26 @@ func (e *Endpoint) learn(got map[string]recordResult) {
 			if r.rev != 0 && r.rev < e.dirRev[name] {
 				continue // read at an older revision than the record held: it was replaced since
 			}
-			if old, ok := e.dir[name]; ok && old.User != r.rec.User && e.byUser[old.User] == name {
-				delete(e.byUser, old.User) // a replaced key no longer names this record
-			}
-			if old, ok := e.dir[name]; ok && old.User != r.rec.User {
-				delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
-			}
-			if old, ok := e.dir[name]; !ok || old.User != r.rec.User {
-				e.markLearnedOutside(name) // installed outside the poll: a new key, or a different one
-			}
-			e.dir[name] = r.rec
-			e.setDirRev(name, r.rev)
-			e.byUser[r.rec.User] = name
+			e.learnRecord(name, r)
 		}
 	}
+}
+
+// learnRecord installs a record that was read outside the poll. The caller holds e.mu and has judged its revision.
+func (e *Endpoint) learnRecord(name string, r recordResult) {
+	old, ok := e.dir[name]
+	if ok && old.User != r.rec.User && e.byUser[old.User] == name {
+		delete(e.byUser, old.User) // a replaced key no longer names this record
+	}
+	if ok && old.User != r.rec.User {
+		delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
+	}
+	if !ok || old.User != r.rec.User {
+		e.markLearnedOutside(name) // installed outside the poll: a new key, or a different one
+	}
+	e.dir[name] = r.rec
+	e.setDirRev(name, r.rev)
+	e.byUser[r.rec.User] = name
 }
 
 // ownLease is the raw value of this endpoint's own lease: the one read at open when it is fresh, else a direct get now.
