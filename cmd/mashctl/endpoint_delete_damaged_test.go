@@ -1145,3 +1145,18 @@ func TestEndpointDeleteStopsWhenAHiddenKeyIsCancelledOnOneServer(t *testing.T) {
 	d.damage()
 	d.stopped("unsigned entries fill the issue record of 1 key", "see docs/operations.md, A key that the issue record hides, for "+older, d.key)
 }
+
+// The issue record of a key is read one entry at a time, so over a slow connection a delete can need longer than the lock
+// of its endpoint lasts. The lock is extended meanwhile, and the first run deletes.
+func TestEndpointDeleteOverASlowConnection(t *testing.T) {
+	for _, oneWay := range []time.Duration{36 * time.Millisecond, 100 * time.Millisecond} {
+		t.Run((2 * oneWay).String(), func(t *testing.T) {
+			d := newDamageWorld(t)
+			d.flood(d.key)
+			d.a.env["MASH_SERVER"] = testenv.NewRTTProxy(t, d.url, oneWay).URL()
+			d.a.env["MASH_ADMIN_TIMEOUT"] = "30m"
+			d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+			d.gone(d.key)
+		})
+	}
+}
