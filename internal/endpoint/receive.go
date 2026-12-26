@@ -96,11 +96,18 @@ type Receiver struct {
 	created time.Time
 }
 
+// beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
+var beforeRegister func()
+
 // StartReceiving starts to receive the mail of the name the endpoint holds. There is one Receiver for each time the
-// name is taken. Stop it before DropName or Close.
+// name is taken. Stop it before DropName or Close. One still being started when those are called fails.
 func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
-	if e.leaseKV == nil || e.leaseGone.Load() {
-		return nil, fmt.Errorf("mash: %s does not hold its name; it cannot receive", e.Display())
+	notHeld := fmt.Errorf("mash: %s does not hold its name; it cannot receive", e.Display())
+	e.receiveMu.Lock()
+	lease, renew := e.receivable, e.renew
+	e.receiveMu.Unlock()
+	if lease == nil || e.leaseGone.Load() {
+		return nil, notHeld
 	}
 	stream := e.ident.InboxStream()
 	cons, err := e.js.Consumer(ctx, stream, store.Consumer)
@@ -108,13 +115,22 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
 	}
 	ci := cons.CachedInfo()
-	r := &Receiver{e: e, stream: stream, cons: cons, loss: e.loss, renew: e.renew,
+	r := &Receiver{e: e, stream: stream, cons: cons, loss: lease, renew: renew,
 		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry,
 		list: map[uint64]*receiveEntry{}, changed: make(chan struct{}), seen: newSeenSet(e.dupWindow()),
 		top: ci.Delivered.Consumer, created: ci.Created}
 	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	if beforeRegister != nil {
+		beforeRegister()
+	}
+	e.receiveMu.Lock()
+	defer e.receiveMu.Unlock()
+	if e.receivable != lease {
+		r.cancel()
+		return nil, notHeld
+	}
 	if !e.receiver.CompareAndSwap(nil, r) {
 		r.cancel()
 		return nil, fmt.Errorf("mash: %s already receives", e.Display())
@@ -458,9 +474,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	}
 	en := &receiveEntry{msg: m, p: p}
 	r.list[p.mail.Seq] = en
-	i, _ := slices.BinarySearchFunc(r.waiting, p.mail.Seq,
-		func(w *receiveEntry, seq uint64) int { return cmp.Compare(w.p.mail.Seq, seq) })
-	r.waiting = slices.Insert(r.waiting, i, en)
+	r.waitLocked(en)
 	r.open++
 	return true
 }
@@ -587,6 +601,32 @@ func (r *Receiver) Next(ctx context.Context) (*Received, error) {
 		case <-again:
 		}
 	}
+}
+
+// Gave reports whether m is mail that r handed out.
+func (r *Receiver) Gave(m *Received) bool { return m != nil && m.r == r }
+
+// PutBack is for mail that was taken and never reached the program: it waits again, in stream order, and is not taken
+// for a copy of itself. After the receiver has ended it does nothing: the mail is given back to the server then.
+func (r *Receiver) PutBack(m *Received) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.Gave(m) || m.en.done || r.failedLocked() != nil {
+		return
+	}
+	r.seen.forget(m.en.p)
+	r.waitLocked(m.en)
+	if r.pull != nil {
+		r.pull.Taken(-1) // it counts as open again; a later loop counts what waits when it starts
+	}
+	r.wakeLocked()
+}
+
+// waitLocked puts en among the waiting mail, oldest first.
+func (r *Receiver) waitLocked(en *receiveEntry) {
+	i, _ := slices.BinarySearchFunc(r.waiting, en.p.mail.Seq,
+		func(w *receiveEntry, seq uint64) int { return cmp.Compare(w.p.mail.Seq, seq) })
+	r.waiting = slices.Insert(r.waiting, i, en)
 }
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first. It returns none when nothing waits, or

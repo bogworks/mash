@@ -1032,3 +1032,18 @@ func TestReceiveNameLost(t *testing.T) {
 		g.next(receive(g, q), seq)
 	})
 }
+
+// The name is given back while StartReceiving asks the server: no Receiver is registered for it.
+func TestReceiveStartedForANameGivenBack(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.open(g.line.url())
+	if err := p.ep.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	beforeRegister = p.ep.DropName
+	defer func() { beforeRegister = nil }()
+	r, err := p.ep.StartReceiving(context.Background())
+	if err == nil || r != nil || p.ep.receiver.Load() != nil {
+		t.Fatalf("a receiver started: %v", err)
+	}
+}

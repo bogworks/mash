@@ -213,8 +213,8 @@ func TestHoldLeavesMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := c.CachedInfo(); i.NumPending != 2 || i.Delivered.Consumer != 0 || i.NumAckPending != 0 {
-		t.Errorf("%d mails wait, %d were delivered, %d not confirmed; want 2, 0, 0", i.NumPending, i.Delivered.Consumer, i.NumAckPending)
+	if i := c.CachedInfo(); int(i.NumPending)+i.NumAckPending != 2 {
+		t.Errorf("%d mails wait and %d are not confirmed; want 2 together", i.NumPending, i.NumAckPending)
 	}
 }
 

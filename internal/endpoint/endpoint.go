@@ -151,6 +151,10 @@ type Endpoint struct {
 	// by keepLease). Only a Receiver reads them (receive.go).
 	loss  *leaseLoss
 	renew chan struct{}
+	// receivable is loss while a Receiver may be started for the lease, nil once stopLease has begun. receiveMu guards
+	// it, renew where StartReceiving reads it, and the registering of a Receiver.
+	receiveMu  sync.Mutex
+	receivable *leaseLoss
 	// receiver is the Receiver of the lease held now, if any. nameFree is set from when a refresh found the name free
 	// until the receiver has seen that nobody else received meanwhile: nothing counts as held while it is set.
 	receiver atomic.Pointer[Receiver]
@@ -999,8 +1003,10 @@ func (e *Endpoint) keepLease() {
 	}
 	e.loseOwn = lose
 	renew := make(chan struct{}, 1)
-	e.loss, e.renew = told, renew
+	e.receiveMu.Lock()
+	e.loss, e.renew, e.receivable = told, renew, told
 	e.receiver.Store(nil)
+	e.receiveMu.Unlock()
 	e.nameFree.Store(false)
 	watching.Add(1)
 	go func() {
@@ -1319,7 +1325,11 @@ func (e *Endpoint) Close() {
 
 // stopLease stops the lease's refresh and releases the lease, where there is one.
 func (e *Endpoint) stopLease() {
-	if r := e.receiver.Load(); r != nil {
+	e.receiveMu.Lock()
+	e.receivable = nil // a StartReceiving still under way registers nothing
+	r := e.receiver.Load()
+	e.receiveMu.Unlock()
+	if r != nil {
 		r.Stop() // first: the unconfirmed mail goes back before the name does
 	}
 	done := e.leaseDone

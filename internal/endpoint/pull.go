@@ -107,8 +107,8 @@ func (p *inboxPull) Drain() {
 // Closed is closed when the loop has ended and the handler does not run any more.
 func (p *inboxPull) Closed() <-chan struct{} { return p.done }
 
-// Taken says that n open messages do not count any more. It may be called from any goroutine, also from the handler and
-// after the end.
+// Taken says that n open messages do not count any more; a negative n counts that many again. It may be called from any
+// goroutine, also from the handler and after the end.
 func (p *inboxPull) Taken(n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

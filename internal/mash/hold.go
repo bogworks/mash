@@ -71,18 +71,35 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 	inTime := context.AfterFunc(ctx, stopBeat)
 	// Both can stick in the program's log, so ctx's end gives them up. A service registered after that stops itself:
 	// beat has ended then.
-	err, ok := beside(actx, func() error {
+	type started struct {
+		rcv *endpoint.Receiver
+		err error
+	}
+	s, ok := beside(actx, func() started {
 		// Live prompts are admitted only from a sender in the directory.
 		if err := e.ep.LoadDirectory(actx); err != nil {
-			return err
+			return started{err: err}
 		}
 		// No service when this was given up, or for a name that is lost already.
 		if err := actx.Err(); err != nil || e.ep.NameLost() {
-			return err
+			return started{err: err}
 		}
-		return e.ep.StartServiceAs(beat,
+		err := e.ep.StartServiceAs(beat,
 			endpoint.Agent{Name: "mash", Description: "mash program: " + e.ep.Display()}, nil)
+		if err != nil || e.ep.NameLost() {
+			return started{err: err}
+		}
+		// One that is still under way when this is given up registers nothing after DropName.
+		rcv, err := e.ep.StartReceiving(actx)
+		switch {
+		case e.ep.NameLost():
+			return started{} // told below, by KeepName
+		case err != nil:
+			return started{err: receivingError(err)}
+		}
+		return started{rcv: rcv}
 	})
+	err := s.err
 	if !ok {
 		err = actx.Err()
 	}
@@ -104,7 +121,7 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 			// must not end, or it may return nil.
 			err = e.ep.KeepName(context.WithoutCancel(actx))
 		default:
-			e.kept = kept
+			e.kept, e.rcv = kept, s.rcv
 		}
 		e.holdMu.Unlock()
 	}
