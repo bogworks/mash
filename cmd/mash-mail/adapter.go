@@ -62,10 +62,6 @@ func warnSkipEncryption(stderr io.Writer) { config.WarnSkipEncryption(lookup, st
 // lease and returns it as a mailbox. When it
 // cannot, it says why on stderr and the second result is the exit status.
 func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) {
-	// This program is never a Claude session's own newer serve: no parent and no
-	// session id, so a name that is held is always refused, never taken over.
-	endpoint.OurSession = func() endpoint.SessionIdent { return endpoint.SessionIdent{} }
-
 	env := os.Getenv
 	home := config.HomeDir(env)
 	if se := config.CheckSkipEncryption(lookup, home); se != nil {
@@ -86,6 +82,8 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}
 	openCtx, cancel := context.WithTimeout(ctx, cfg.OpenTimeout)
+	// This program is never a session's own newer serve: it opens with no session
+	// identity, so a name that is held is always refused, never taken over.
 	ep, err := endpoint.Open(openCtx, cfg)
 	cancel()
 	if err != nil {
