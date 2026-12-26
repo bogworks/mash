@@ -22,6 +22,24 @@ func (e *PartialDirectoryError) Error() string {
 
 func (e *PartialDirectoryError) Unwrap() error { return e.err }
 
+// PresenceWaitError is a Reload whose context ended while it waited for the answers to who is online: the directory
+// was read, so it does not show a server that cannot be reached.
+type PresenceWaitError struct{ Err error }
+
+func (e *PresenceWaitError) Error() string {
+	return "mash: waiting for who is online: " + e.Err.Error()
+}
+
+func (e *PresenceWaitError) Unwrap() error { return e.Err }
+
+// CheckPrompt is the name rule's refusal of a prompt to arg, from this endpoint, else nil. It asks nothing of the server.
+func (e *Endpoint) CheckPrompt(arg string) error {
+	if err := e.checkSelf(pointPromptSender); err != nil {
+		return err
+	}
+	return e.checkKey(pointPromptRecipient, sap.KeyOf(arg))
+}
+
 // Reload reads the directory again and then asks who is online, as Refresh does; Who has the result. It is for a
 // client that stays open and does not Run.
 func (e *Endpoint) Reload(ctx context.Context) error {
@@ -32,19 +50,27 @@ func (e *Endpoint) Reload(ctx context.Context) error {
 		}
 		return err
 	}
-	return e.Refresh(ctx)
+	err := e.Refresh(ctx)
+	if end := ctx.Err(); end != nil && errors.Is(err, end) {
+		return &PresenceWaitError{err}
+	}
+	return err
 }
 
 // ReloadRecipient reads the directory record of a recipient again, so that a client that stays open does not judge an
-// answer by a record that was replaced. It returns a *NoEndpointError when the directory has none. A key that the name
-// rule refuses is not read.
+// answer by a record that was replaced. It returns a *NoEndpointError when the directory has none, and the record held
+// is then dropped. A key that the name rule refuses is not read.
 func (e *Endpoint) ReloadRecipient(ctx context.Context, arg string) error {
 	key := sap.KeyOf(arg)
 	if !validDirectoryKey(key) || e.checkKey(pointPromptRecipient, key) != nil {
 		return nil // DiscoverRecipient says why
 	}
+	e.mu.RLock()
+	was := e.dirRev[key]
+	e.mu.RUnlock()
 	r := e.fetchRecord(ctx, key)
 	if errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted) {
+		e.dropRecord(key, was, r.rev)
 		return &NoEndpointError{Name: sap.Display(key)}
 	}
 	e.learn(map[string]recordResult{key: r})
@@ -70,6 +96,7 @@ func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64)
 		(*hp)()
 	}
 	if errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted) {
+		e.dropRecord(key, prev, r.rev)
 		return &NoEndpointError{Name: sap.Display(key)}
 	}
 	e.mu.Lock()
@@ -86,4 +113,24 @@ func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64)
 		return nil // a concurrent read installed a record at least as new: it stays
 	}
 	return fmt.Errorf("mash: looking up %q: the directory record changed while it was read; try again", sap.Display(key))
+}
+
+// dropRecord forgets the record held for a key that a read found absent or deleted, unless a concurrent read has
+// installed something since the revision held was was. rev is the delete marker's revision, 0 when there is none.
+func (e *Endpoint) dropRecord(key string, was, rev uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dirRev[key] != was {
+		return
+	}
+	if old, ok := e.dir[key]; ok && e.byUser[old.User] == key {
+		delete(e.byUser, old.User)
+	}
+	delete(e.dir, key)
+	delete(e.lastSeen, key)
+	if rev > 0 {
+		e.setDirRev(key, rev) // a read of the old record made before the delete is refused
+	} else {
+		delete(e.dirRev, key)
+	}
 }

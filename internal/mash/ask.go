@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	agents "github.com/bogworks/synadia-agents.go"
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/config"
@@ -16,6 +17,12 @@ import (
 
 // mayHaveIt ends the text of an Ask that failed after the prompt was published.
 const mayHaveIt = "; the other side may have got the prompt"
+
+// lostError is a discovery whose answers were lost with the connection, with no time to ask again.
+type lostError struct{ err error }
+
+func (e *lostError) Error() string { return e.err.Error() }
+func (e *lostError) Unwrap() error { return e.err }
 
 // unreadError is a directory record of the recipient that could not be read: nothing was published.
 type unreadError struct{ err error }
@@ -42,17 +49,39 @@ func (e *Endpoint) ask(ctx context.Context, to, text string) (string, error) {
 	if text == "" {
 		return "", errors.New("mash: the argument text is empty")
 	}
-	if len(text) > endpoint.MaxPromptBytes {
-		return "", &apiError{text: fmt.Sprintf("mash: the text is too long: it is %d bytes and a live prompt is at most "+
-			"%d; send it as mail (Send)", len(text), endpoint.MaxPromptBytes), kind: ErrTooLarge,
-			cause: errors.New("prompt too large")}
+	// Before anything that needs the server: the refusal stays the same while the connection is down.
+	if err := e.ep.CheckPrompt(to); err != nil {
+		return "", apiErr(err)
+	}
+	payload, err := promptPayload(text)
+	if err != nil {
+		return "", err
 	}
 	var answer strings.Builder
-	err := e.prompt(ctx, sap.KeyOf(to), text, &answer)
+	err = e.prompt(ctx, sap.KeyOf(to), payload, &answer)
 	if err != nil {
 		err = e.askError(ctx, sap.Display(sap.KeyOf(to)), err)
 	}
 	return answer.String(), err
+}
+
+// promptPayload is what Ask publishes for text. A receiver reads a text that starts with '{', after white space, as
+// SAP's envelope (SAP section 5.3), so such a text goes inside one. The limit counts what is published.
+func promptPayload(text string) (string, error) {
+	payload, wrapped := text, ""
+	if strings.HasPrefix(strings.TrimLeft(text, "\t\n\r "), "{") {
+		b, err := agents.Envelope{Prompt: text}.Encode()
+		if err != nil {
+			return "", fmt.Errorf("mash: the argument text: %w", err)
+		}
+		payload, wrapped = string(b), " as it is sent (a text that starts with { goes inside SAP's JSON envelope)"
+	}
+	if len(payload) > endpoint.MaxPromptBytes {
+		return "", &apiError{text: fmt.Sprintf("mash: the text is too long: it is %d bytes%s and a live prompt is at "+
+			"most %d; send it as mail (Send)", len(payload), wrapped, endpoint.MaxPromptBytes), kind: ErrTooLarge,
+			cause: errors.New("prompt too large")}
+	}
+	return payload, nil
 }
 
 func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings.Builder) error {
@@ -75,7 +104,16 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings
 		}
 		return &unreadError{err}
 	}
-	subject, err := e.ep.DiscoverRecipient(ctx, key)
+	var subject string
+	lost, err := e.askAnew(ctx, func() (bool, error) {
+		var err error
+		subject, err = e.ep.DiscoverRecipient(ctx, key)
+		var offline *endpoint.NotOnlineError
+		return !errors.As(err, &offline), err // an answer that came is good whatever the connection did
+	})
+	if lost && !errors.Is(ctx.Err(), context.Canceled) {
+		return &lostError{err}
+	}
 	if err != nil {
 		return err
 	}
@@ -89,6 +127,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var offline *endpoint.NotOnlineError
 	var unread *unreadError
 	var unsent *endpoint.PromptUnsentError
+	var lost *lostError
 	sent := ""
 	errors.As(err, &offline)
 	if errors.As(err, &silent) {
@@ -110,6 +149,10 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 			a.text += sent
 		}
 		return out
+	case errors.As(err, &lost):
+		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask looked for " + to +
+			", and there was no time to ask again", kind: ErrUnreachable,
+			cause: errors.Join(err, ctx.Err(), nats.ErrDisconnected)}
 	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread) || errors.As(err, &unsent)):
 		what := "the context ended while Ask looked for " + to
 		switch {

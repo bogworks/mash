@@ -75,7 +75,7 @@ func TestReloadRecipientFailsWhenTheRereadGivesNoRecord(t *testing.T) {
 	if err := a.ReloadRecipient(context.Background(), tkey("b")); !errors.As(err, &unknown) {
 		t.Errorf("gone: %v", err)
 	}
-	holds(t, a, lost, f.users["b"])
+	forgotten(t, a, lost, f.users["b"])
 }
 
 // The cache moves between the two reads.
@@ -183,5 +183,56 @@ func TestPromptPublishesNothingWhenTheContextEndedBeforeThePublish(t *testing.T)
 		if !errors.Is(err, context.Canceled) || errors.As(err, &unsent) != ends {
 			t.Errorf("ends %v, waiting: %v", ends, err)
 		}
+	}
+}
+
+// forgotten checks that no record is held for b and that neither key names it.
+func forgotten(t *testing.T, a *Endpoint, keys ...string) {
+	t.Helper()
+	a.mu.RLock()
+	if _, ok := a.dir[tkey("b")]; ok {
+		t.Error("the record of b is still held")
+	}
+	for _, k := range keys {
+		if n, ok := a.byUser[k]; ok {
+			t.Errorf("a key still names %q", n)
+		}
+	}
+	a.mu.RUnlock()
+	for _, p := range a.Who() {
+		if flatOf(p.Record) == tkey("b") {
+			t.Error("Who still lists b")
+		}
+	}
+}
+
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestReloadRecipientForgetsARemovedRecord(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, f *fixture){
+		"deleted": func(t *testing.T, f *fixture) {
+			if err := f.adm.Deprovision(context.Background(), taddr("b")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"absent": func(t *testing.T, _ *fixture) {
+			h := func(string) error { return jetstream.ErrKeyNotFound }
+			fetchRecordHook.Store(&h)
+			t.Cleanup(func() { fetchRecordHook.Store(nil) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "a", "b")
+			a := f.client(t, "a")
+			if err := a.ReloadRecipient(context.Background(), tkey("b")); err != nil {
+				t.Fatal(err)
+			}
+			holds(t, a, f.users["b"], "")
+			remove(t, f)
+			var unknown *NoEndpointError
+			if err := a.ReloadRecipient(context.Background(), tkey("b")); !errors.As(err, &unknown) {
+				t.Fatalf("%v", err)
+			}
+			forgotten(t, a, f.users["b"])
+		})
 	}
 }

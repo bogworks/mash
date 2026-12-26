@@ -425,3 +425,57 @@ func TestOpenSeedOfAnotherUser(t *testing.T) {
 	o.Servers = []string{"nats://" + closedAddr(t)} // the file alone is what fails
 	openFails(t, context.Background(), o, ErrCredentials)
 }
+
+// The endpoint is removed after this one last read its record: the mail is published once and the error says that
+// there is no such endpoint. Where the record cannot be read, or is still there, the error is as before.
+func TestSendToARemovedEndpoint(t *testing.T) {
+	d := start(t, testenv.Options{})
+	ctx := context.Background()
+	a, _ := d.add(t, alice)
+	d.add(t, peer)
+	d.add(t, "alice.dev.other")
+	var lost atomic.Bool
+	var published atomic.Int32
+	subjects, err := address(t, peer).Subjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := losing(t, d.env.URL, "PUB "+subjects.Mail+" ", func() bool { published.Add(1); return false })
+	a.Servers = []string{losing(t, counted, "."+address(t, peer).Flat()+" ", lost.Load)}
+	a.callTimeout = 2 * time.Second
+	e := openOK(t, a)
+	for _, to := range []string{peer, "alice.dev.other"} {
+		if _, err := e.Send(ctx, to, "x", SendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Who reads the directory, which is then held: without it a send reads the record each time.
+	whoOK(t, e)
+	if _, err := d.adm["alice"].Suspend(ctx, address(t, "alice.dev.other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Send(ctx, "alice.dev.other", "x", SendOptions{}); errors.Is(err, ErrNoEndpoint) ||
+		err == nil || !strings.Contains(err.Error(), "takes no mail") {
+		t.Errorf("suspended: %v", err)
+	}
+	if err := d.adm["alice"].Deprovision(ctx, address(t, peer)); err != nil {
+		t.Fatal(err)
+	}
+
+	lost.Store(true)
+	published.Store(0)
+	if _, err := e.Send(ctx, peer, "x", SendOptions{}); errors.Is(err, ErrNoEndpoint) ||
+		err == nil || !strings.Contains(err.Error(), "takes no mail") {
+		t.Errorf("record not readable: %v", err)
+	}
+	lost.Store(false)
+
+	// The client itself tries a publish that no stream answered again, so the count is compared with that of the send
+	// above, which this package does not look into further.
+	once := published.Swap(0)
+	_, err = e.Send(ctx, peer, "x", SendOptions{})
+	wantKind(t, err, ErrNoEndpoint)
+	if n := published.Load(); once == 0 || n != once {
+		t.Errorf("%d publishes, want %d", n, once)
+	}
+}

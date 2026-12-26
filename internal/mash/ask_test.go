@@ -519,3 +519,56 @@ func TestAskErrors(t *testing.T) {
 		t.Errorf("%q", s)
 	}
 }
+
+// A text that a receiver would read as SAP's envelope arrives as it was given.
+func TestAskSendsAJSONTextAsItIs(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, p.Text, true) })
+	e := openOK(t, a)
+	sent := d.prompts(t)
+	for _, text := range []string{`{"prompt":"x","id":1}`, "  \t\r\n {\"a\": \"<b> & \u2028\"}\n", "{ not JSON", "{",
+		`{"attachments":[1]}`, "plain { text", "  plain\n"} {
+		if got, err := e.Ask(context.Background(), peer, text); err != nil || got != text {
+			t.Errorf("sent %q, got %q, %v", text, got, err)
+		}
+		if err := d.watch.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		m, err := sent.NextMsg(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(strings.TrimSpace(text), "{") && string(m.Data) != text {
+			t.Errorf("%q went out as %q", text, m.Data)
+		}
+	}
+
+	// The limit counts the envelope.
+	const around = len(`{"prompt":""}`)
+	fits := "{" + strings.Repeat("x", endpoint.MaxPromptBytes-around-1)
+	if got, err := e.Ask(context.Background(), peer, fits); err != nil || got != fits {
+		t.Errorf("%d bytes, %v", len(got), err)
+	}
+	askFails(t, e, context.Background(), peer, fits+"x", ErrTooLarge, "envelope", "Send")
+	askFails(t, e, context.Background(), peer, "{\xff", nil, "UTF-8")
+}
+
+func TestAskNameRuleWhileTheConnectionIsDown(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	d.add(t, peer)
+	a.nameRule = refusing(t, "review")
+	e := openOK(t, a)
+	d.env.Shutdown()
+	for end := time.Now().Add(10 * time.Second); e.ep.Conn().IsConnected(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("still connected")
+		}
+	}
+	_, err := askFails(t, e, within(t, time.Second), peer, "x", nil, "not here")
+	if errors.Is(err, ErrUnreachable) {
+		t.Errorf("%v", err)
+	}
+}
