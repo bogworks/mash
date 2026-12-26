@@ -649,7 +649,8 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 }
 
 // A reissue that another one overtook removes only its own files: a join file and a staged key that another run has
-// written at the same paths since are left, and the error says so.
+// written at the same paths since are left, and the error says so. The staged key of its own superseded key is removed, also
+// when an earlier, stopped run staged it.
 func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -679,5 +680,28 @@ func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s was removed or changed: %v", path, err)
 		}
+	}
+
+	b := ad("overtaken-resumed")
+	h.seed(b)
+	p = filepath.Join(t.TempDir(), "r.join")
+	epBeforeVerify = nil
+	if code := killAt(h, &epAfterStage, "endpoint", "reissue", b.String(), "--out", p); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	mustRead(t, p+".pending")
+	epBeforeVerify = func() {
+		rec, _ := h.record(b)
+		_, other := h.e.Mint(h.t, ad("other-resumed"))
+		if _, err := h.adminOf().SetUser(context.Background(), b, h.e.Account, rec.User, other); err != nil {
+			h.t.Error(err)
+		}
+	}
+	so, se, code = h.run("endpoint", "reissue", b.String(), "--out", p, "--json")
+	if code != 1 || !strings.Contains(so, "another reissue changed") {
+		t.Fatalf("resumed: %d %q %q", code, so, se)
+	}
+	if _, err := os.Lstat(p + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the superseded staged key stayed: %v", err)
 	}
 }

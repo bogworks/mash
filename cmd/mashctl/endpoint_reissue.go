@@ -1150,7 +1150,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			fate = fmt.Sprintf("%s does not hold them now and was left", outPath)
 		}
 		if makeKey {
-			if made && epStagedPub(pending) == res.PublicKey {
+			if epStagedPub(pending) == res.PublicKey { // staged by this run or by the stopped one it finishes
 				os.Remove(pending)
 			}
 		} else if ok, _ := epMarkerMatches(outPath, res.PublicKey, addr); ok && !resume {
