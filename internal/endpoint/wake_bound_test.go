@@ -42,7 +42,7 @@ func boundFixtureE(t *testing.T, idle time.Duration) (*Endpoint, *events, spool.
 // mail as held only after the spool Put, so a drain taken on the spool count can land before the last arrival is held.
 func waitHeld(t *testing.T, e *Endpoint, n int) {
 	t.Helper()
-	until(t, fmt.Sprintf("%d held by the endpoint", n), func() bool { return e.heldN.Load() == int32(n) })
+	until(t, fmt.Sprintf("%d held by the endpoint", n), func() bool { return e.delivery.heldN.Load() == int32(n) })
 }
 
 // noWakeBefore fails if the session was woken again (beyond the already wakes seen) before d has passed since start; it
@@ -263,7 +263,7 @@ func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
 	// Serve reads its lease before it spools: when that read times out on a slow host, the mail is handed back and comes
 	// again a second later, so a few slow reads can use up 5 s (#2256). 20 s is the idle wake of these tests.
 	untilWithin(t, 20*time.Second, "6 spooled", func() bool { return len(waiting(t, sp)) == 6 }, func() string {
-		return fmt.Sprintf("%d spooled, %d held, %d wakes, lease gone %v, lease confirmed %v", len(waiting(t, sp)), ep.heldN.Load(),
+		return fmt.Sprintf("%d spooled, %d held, %d wakes, lease gone %v, lease confirmed %v", len(waiting(t, sp)), ep.delivery.heldN.Load(),
 			len(ev.all()), ep.leaseGone.Load(), ep.verdict() == verdictHeld)
 	})
 	waitHeld(t, ep, 6)

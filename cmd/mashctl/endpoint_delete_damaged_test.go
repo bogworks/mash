@@ -342,7 +342,7 @@ func TestEndpointDeleteStopsWhenAKeyIsHidden(t *testing.T) {
 func (d *damageWorld) renewed() {
 	d.t.Helper()
 	cfg, env := d.config()
-	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return time.Now().Add(-10 * time.Minute) }); err != nil {
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return time.Now().Add(-10 * time.Minute) }, nil); err != nil {
 		d.t.Fatal(err)
 	}
 	if !revokedNow(d, d.key) || !d.connects() {
@@ -383,17 +383,24 @@ func TestEndpointDeleteThatStopsSaysWhatIsLeft(t *testing.T) {
 	d.flood(d.key)
 	d.damage()
 	prev := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys []string, out io.Writer, at func(string) time.Time) (int, error) {
+	var lose func() // set inside the removal, run after its revocation
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys []string, out io.Writer, at func(string) time.Time, check func(context.Context) error) (int, error) {
 		fmt.Fprintln(out, "warning: said by the revocation")
-		return prev(ctx, cfg, env, servers, keys, out, at)
-	}
-	beforeRetireRevoke = func() { // the name's lock is lost
-		kv, err := d.js.KeyValue(d.ctx, store.LeaseBucket)
-		if err == nil {
-			err = kv.Delete(d.ctx, "limits-lock."+d.addr.Flat())
+		n, err := prev(ctx, cfg, env, servers, keys, out, at, check)
+		if lose != nil {
+			lose()
 		}
-		if err != nil {
-			t.Error(err)
+		return n, err
+	}
+	beforeRetireRevoke = func() { // the name's lock is lost once the known key is cancelled
+		lose = func() {
+			kv, err := d.js.KeyValue(d.ctx, store.LeaseBucket)
+			if err == nil {
+				err = kv.Delete(d.ctx, "limits-lock."+d.addr.Flat())
+			}
+			if err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	t.Cleanup(func() { revokeUsers, beforeRetireRevoke = prev, nil })
@@ -411,7 +418,7 @@ func TestEndpointDeleteThatStopsSaysWhatIsLeft(t *testing.T) {
 	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
 		t.Errorf("the retired name: %q %v", s, err)
 	}
-	beforeRetireRevoke = nil
+	beforeRetireRevoke, lose = nil, nil
 	r = d.run("endpoint", "delete", "acme.demo.bad", "--yes")
 	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, "acme.demo.bad is deleted and its known key cancelled") || !strings.Contains(text, d.key) {
 		t.Errorf("again: exit %d %q %q", r.code, r.out, r.errs)
@@ -731,7 +738,7 @@ func TestAKeyWithAFullHistoryIsCancelledForEveryIssueTime(t *testing.T) {
 		}, del, true},
 		"delete after a run that stopped": {func(d *damageWorld) {
 			cfg, env := d.config()
-			if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return before() }); err != nil {
+			if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return before() }, nil); err != nil {
 				d.t.Fatal(err)
 			}
 			d.flood(d.key)
@@ -915,8 +922,8 @@ func (d *damageWorld) stopAfterRevocation() {
 	d.t.Helper()
 	cfg, env := d.config()
 	ctx, cancel := context.WithCancel(d.ctx)
-	stopped := d.adm.WithRevoker(func(ctx context.Context, u string) error {
-		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil)
+	stopped := d.adm.WithRevoker(func(ctx context.Context, _ admin.NameLock, u string) error {
+		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil, nil)
 		defer cancel()
 		if err == nil {
 			err = d.adm.MarkRevoked(d.ctx, u, time.Now())
@@ -987,7 +994,7 @@ func TestDoctorSaysThatCancelledKeysWereNotChecked(t *testing.T) {
 		t.Errorf("no account: %q", got)
 	}
 	cfg, env := d.config()
-	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, nil); err != nil {
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := doctor(); !strings.Contains(got, "the key of 1 endpoint is cancelled: acme.demo.bad") {
@@ -1102,7 +1109,7 @@ func (d *damageWorld) cancelledOnOneServer(key string, at time.Time) {
 		d.t.Fatalf("%d copies: %v", len(before), err)
 	}
 	time.Sleep(1100 * time.Millisecond) // the copies differ in their issue time, which is in seconds
-	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{key}, io.Discard, func(string) time.Time { return at }); err != nil {
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{key}, io.Discard, func(string) time.Time { return at }, nil); err != nil {
 		d.t.Fatal(err)
 	}
 	var changed atomic.Bool

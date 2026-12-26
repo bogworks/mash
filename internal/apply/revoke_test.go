@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -268,6 +269,80 @@ func (l *lateFail) AppliedAll(ctx context.Context, a string) (map[string]Applied
 		}
 	}
 	return l.fake.AppliedAll(ctx, a)
+}
+
+// readCount counts every read of the servers and notes how many there were when the push came.
+type readCount struct {
+	*fake
+	reads  atomic.Int64 // the servers are read in parallel
+	atPush int64
+}
+
+func (c *readCount) Lookup(ctx context.Context, a string) (string, error) {
+	c.reads.Add(1)
+	return c.fake.Lookup(ctx, a)
+}
+
+func (c *readCount) LookupAll(ctx context.Context, a string, n int) ([]string, error) {
+	c.reads.Add(1)
+	return c.fake.LookupAll(ctx, a, n)
+}
+
+func (c *readCount) AppliedAll(ctx context.Context, a string) (map[string]Applied, error) {
+	c.reads.Add(1)
+	return c.fake.AppliedAll(ctx, a)
+}
+
+func (c *readCount) Servers(ctx context.Context) (ServerSet, error) {
+	c.reads.Add(1)
+	return c.fake.Servers(ctx)
+}
+
+func (c *readCount) Push(ctx context.Context, tok string, expect []string) ([]ServerAck, error) {
+	c.atPush = c.reads.Load()
+	return c.fake.Push(ctx, tok, expect)
+}
+
+// The caller's check runs once, after the last read and before the push. Its error stops the call with nothing pushed,
+// so it is not an ErrNotConfirmed. That holds too when every key is revoked already and the record is only sent again.
+func TestRevokeUsersCheckRightBeforeThePush(t *testing.T) {
+	lost := errors.New("the lock was lost")
+	for _, again := range []bool{false, true} {
+		ks, fk := setup(t)
+		fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+		u := userKey(t)
+		rc := &readCount{fake: fk}
+		p := RevokeParams{Keys: ks, Resolver: rc, Now: func() time.Time { return revokeAt }}
+		if again {
+			if _, err := RevokeUsers(context.Background(), p, []string{u}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, pushes := fk.token, fk.pushes
+		answer, calls, reads := lost, 0, int64(0)
+		p.Check = func(context.Context) error {
+			calls++
+			reads = rc.reads.Load()
+			if fk.pushes != pushes {
+				t.Errorf("already sent %v: the check ran after the push", again)
+			}
+			return answer
+		}
+		_, err := RevokeUsers(context.Background(), p, []string{u})
+		if !errors.Is(err, lost) || errors.Is(err, ErrNotConfirmed) || calls != 1 {
+			t.Errorf("already sent %v: %v, %d checks", again, err, calls)
+		}
+		if fk.pushes != pushes || fk.token != before || rc.reads.Load() != reads {
+			t.Errorf("already sent %v: %d pushes, %d reads after the check", again, fk.pushes-pushes, rc.reads.Load()-reads)
+		}
+		answer = nil
+		if _, err := RevokeUsers(context.Background(), p, []string{u}); err != nil || fk.pushes != pushes+1 || !revokedIn(t, fk.token, u) {
+			t.Errorf("already sent %v: with the lock held: %v, %d pushes", again, err, fk.pushes-pushes)
+		}
+		if reads == 0 || rc.atPush != reads {
+			t.Errorf("already sent %v: %d reads at the check, %d at the push", again, reads, rc.atPush)
+		}
+	}
 }
 
 // changing swaps the stored token once, on the second LookupAll, to model another writer.

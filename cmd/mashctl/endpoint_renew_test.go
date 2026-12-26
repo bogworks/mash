@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -64,7 +65,7 @@ func fakeRenew(t *testing.T, conns func(read int) []apply.ConnzConn) *renewFake 
 			return connScan{Conns: []apply.ConnzServer{{Name: "s1", Conns: f.conns(f.reads)}}}, nil
 		}, func() {}, nil
 	}
-	revokeUsersAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, at map[string]time.Time, _ io.Writer) (int, error) {
+	revokeUsersAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, at map[string]time.Time, _ io.Writer, _ func(context.Context) error) (int, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.revokes = append(f.revokes, at)
@@ -1009,8 +1010,8 @@ func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := errors.New("stopped after the revocation")
-	_, err = enroll.Reissue(w.ctx, enroll.Deps{Keys: keys, Admin: w.adm, Account: acct, Revoke: func(ctx context.Context, u string) error {
-		if _, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil); err != nil {
+	_, err = enroll.Reissue(w.ctx, enroll.Deps{Keys: keys, Admin: w.adm, Account: acct, Revoke: func(ctx context.Context, _ admin.NameLock, u string) error {
+		if _, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil, nil); err != nil {
 			return err
 		}
 		return stopped
@@ -1048,7 +1049,7 @@ func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 	revocations := 0
 	prevRevoke := revokeUsersAt
 	t.Cleanup(func() { revokeUsersAt = prevRevoke })
-	revokeUsersAt = func(context.Context, config.Config, func(string) string, int, map[string]time.Time, io.Writer) (int, error) {
+	revokeUsersAt = func(context.Context, config.Config, func(string) string, int, map[string]time.Time, io.Writer, func(context.Context) error) (int, error) {
 		revocations++
 		return 1, nil
 	}
@@ -1174,7 +1175,7 @@ func TestEndpointRenewKeyChangedBeforeTheLock(t *testing.T) {
 	open := renewOpenProbe
 	renewOpenProbe = func(cfg config.Config, env func(string) string) (connProbe, func(), error) {
 		_, err := enroll.Reissue(context.Background(), enroll.Deps{Keys: h.keys(), Admin: h.adminOf(), Account: h.accountPub(),
-			Revoke: func(context.Context, string) error { return nil }}, a, "")
+			Revoke: func(context.Context, admin.NameLock, string) error { return nil }}, a, "")
 		if err != nil {
 			t.Error(err)
 		}
@@ -1591,9 +1592,9 @@ func TestEndpointRenewReadBackHasItsOwnTime(t *testing.T) {
 	}
 	var pushCtx context.Context
 	push := revokeUsersAt
-	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer) (int, error) {
+	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer, check func(context.Context) error) (int, error) {
 		pushCtx = ctx
-		return push(ctx, cfg, env, n, at, out)
+		return push(ctx, cfg, env, n, at, out, check)
 	}
 	readBacks := 0
 	prevRead := keyRevokedAt
@@ -1692,9 +1693,9 @@ func newRenewTwoMachines(t *testing.T) *renewTwoMachines {
 			return connScan{Conns: []apply.ConnzServer{{Name: "s1", Conns: []apply.ConnzConn{connOf(uc)}}}}, nil
 		}, func() {}, nil
 	}
-	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer) (int, error) {
+	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer, check func(context.Context) error) (int, error) {
 		m.pushes++
-		return prevAt(ctx, cfg, env, n, at, out)
+		return prevAt(ctx, cfg, env, n, at, out, check)
 	}
 	return m
 }
@@ -1836,7 +1837,7 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 	}
 	early := false
 	push := revokeUsersAt
-	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer) (int, error) {
+	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer, check func(context.Context) error) (int, error) {
 		go func() {
 			o, e, c := m.b.run("endpoint", "reissue", m.addr.String())
 			done <- confRan{o, e, c}
@@ -1847,7 +1848,7 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 			reached <- struct{}{}
 		case <-time.After(3 * time.Second):
 		}
-		acked, err := push(ctx, cfg, env, n, at, out)
+		acked, err := push(ctx, cfg, env, n, at, out, check)
 		early = entered() // renew holds the lock until this returns
 		return acked, err
 	}
@@ -2063,7 +2064,7 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 			[]string{"nothing was cancelled"}, "renew"},
 		{"key changed", func(h *fleetEnv, a sap.Address, _ *renewFake, _ *jwt.UserClaims) {
 			if _, err := enroll.Reissue(context.Background(), enroll.Deps{Keys: h.keys(), Admin: h.adminOf(), Account: h.accountPub(),
-				Revoke: func(context.Context, string) error { return nil }}, a, ""); err != nil {
+				Revoke: func(context.Context, admin.NameLock, string) error { return nil }}, a, ""); err != nil {
 				h.t.Error(err)
 			}
 		}, []string{"its key changed"}, []string{"still works", "nothing was cancelled"}, ""},
@@ -2372,7 +2373,7 @@ func TestEndpointRenewLockedReadMissesASlowCopy(t *testing.T) {
 		}
 		return apply.KeyRevocation(ctx, p, pub)
 	}
-	revokeUsersAt = func(ctx context.Context, _ config.Config, _ func(string) string, servers int, at map[string]time.Time, _ io.Writer) (int, error) {
+	revokeUsersAt = func(ctx context.Context, _ config.Config, _ func(string) string, servers int, at map[string]time.Time, _ io.Writer, _ func(context.Context) error) (int, error) {
 		res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers, At: at}, []string{old.Subject})
 		return res.Acked, err
 	}

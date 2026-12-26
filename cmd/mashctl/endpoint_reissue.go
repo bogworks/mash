@@ -756,7 +756,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		defer release()
 	}
 	acked := 0
-	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
+	// revoke cancels users in one call, under the name's lock l; again are those of them that are earlier keys. The check
 	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
 	// this is the check that counts. A refusal revokes nothing.
 	checkRevoke := func(ctx context.Context, users []string) (map[string]time.Time, error) {
@@ -770,13 +770,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		return times, nil
 	}
-	revoke := func(ctx context.Context, users, again []string) error {
+	revoke := func(ctx context.Context, l admin.NameLock, users, again []string) error {
 		times, err := checkRevoke(ctx, users)
 		if err != nil {
 			return err
 		}
 		var out proofBuffer
-		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] })
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] }, l.Check)
 		printWarnings(out.String(), r.stderr)
 		acked = n
 		*r.proof = out.proof
@@ -791,8 +791,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// cancelLost cancels, by themselves and with revoke, those earlier keys that are neither the current key nor the new
 	// one. A reissue with an old key to cancel cancels them with that one instead.
-	cancelLost := func(revoke func(ctx context.Context, users, again []string) error) error {
-		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+	cancelLost := func(revoke func(ctx context.Context, l admin.NameLock, users, again []string) error) error {
+		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, l admin.NameLock) error {
 			cur, _, err := r.adm.UserOf(ctx, addr) // another run may have changed it since the earlier keys were read
 			if err != nil {
 				return err
@@ -801,7 +801,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if len(users) == 0 {
 				return nil
 			}
-			return revoke(ctx, users, users)
+			return revoke(ctx, l, users, users)
 		})
 	}
 	lostFail := func(err error) *epFail {
@@ -831,13 +831,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return gen, nil },
-		Revoke: func(ctx context.Context, u string) error {
+		Revoke: func(ctx context.Context, l admin.NameLock, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
 			}
 			// Another run may have changed the current key since the earlier keys were read.
 			again := epWithout(lost, u, pub, epStagedPub(pending))
-			return revoke(ctx, append([]string{u}, again...), again)
+			return revoke(ctx, l, append([]string{u}, again...), again)
 		}}
 	var (
 		res      enroll.Result
@@ -908,7 +908,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					})
 				}
 				if !rotating && len(lost) > 0 {
-					err := cancelLost(func(ctx context.Context, users, again []string) error {
+					err := cancelLost(func(ctx context.Context, _ admin.NameLock, users, again []string) error {
 						if epBeforeRevokeCheck != nil {
 							epBeforeRevokeCheck()
 						}

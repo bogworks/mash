@@ -99,7 +99,7 @@ func TestDamagedDirectoryEntry(t *testing.T) {
 			damaged("HasRecord", err)
 			damaged("DeprovisionIfUser", a.DeprovisionIfUser(ctx, ad, user))
 			var revoked []string
-			withRevoker := a.WithRevoker(func(_ context.Context, u string) error { revoked = append(revoked, u); return nil })
+			withRevoker := a.WithRevoker(func(_ context.Context, _ admin.NameLock, u string) error { revoked = append(revoked, u); return nil })
 			if err := withRevoker.Deprovision(ctx, ad); err == nil || !strings.Contains(err.Error(), "damaged") || len(revoked) != 0 {
 				t.Errorf("Deprovision: %v, revoked %v", err, revoked)
 			}

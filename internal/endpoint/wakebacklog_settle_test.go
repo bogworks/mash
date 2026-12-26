@@ -36,10 +36,10 @@ func (r *backlogRig) oldTask() spool.Ref {
 func TestBacklogHonoursTheHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(16, kind.Result, 0)
-	r.e.hl.bind(r.sp, time.Now().Add(-time.Hour))
-	r.e.hl.fromStart()
-	r.e.hl.wakes = HooklessWakes
-	if st := r.e.hl.state(time.Time{}); st != HooklessSuspected {
+	r.e.delivery.hl.bind(r.sp, time.Now().Add(-time.Hour))
+	r.e.delivery.hl.fromStart()
+	r.e.delivery.hl.wakes = HooklessWakes
+	if st := r.e.delivery.hl.state(time.Time{}); st != HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	for range 5 {
@@ -98,7 +98,7 @@ func TestBacklogIsNotSentRightAfterADrain(t *testing.T) {
 func TestBacklogNeverWakesAChannelOnlySession(t *testing.T) {
 	r := newBacklogRig(t, 1, time.Minute)
 	r.addN(20, kind.Task, 2*time.Hour)
-	r.e.spool = nil
+	r.e.delivery.spool = nil
 	r.settle(wakeCooldown).settle(wakeCooldown).want(0)
 }
 
@@ -182,7 +182,7 @@ func TestUrgentWakeIsNotSpacedFromTheBacklogWake(t *testing.T) {
 	r.h.at[ref] = time.Now()
 	r.h.rung = map[spool.Ref]bool{}
 	r.settle(time.Second).want(2)
-	if r.e.lastWake != r.now {
+	if r.e.delivery.lastWake != r.now {
 		t.Fatal("the urgent wake did not set the shared last-wake time")
 	}
 }
@@ -218,7 +218,7 @@ func TestBacklogIsNotSentRightAfterAnyHookRun(t *testing.T) {
 	r.addN(5, kind.Result, 0)
 	r.settle(wakeCooldown + 30*time.Second).want(1) // past the start hold: the first backlog wake
 	r.wakes = nil
-	r.e.lastWake = time.Time{}
+	r.e.delivery.lastWake = time.Time{}
 	marker := filepath.Join(r.sp.Dir, ".hooked")
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)

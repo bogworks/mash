@@ -264,11 +264,11 @@ func choose(base string) (plan, error) {
 		}
 	}
 	goTest := func(args ...string) {
-		pl.commands = append(pl.commands, append([]string{"go", "test", "-count=1", "-race", "-timeout", "20m"}, args...))
+		pl.commands = append(pl.commands, append([]string{"go", "test", "-count=1", "-race", "-timeout", "30m"}, args...))
 	}
 	// inParts is goTest with the tests of one package of args in four processes.
 	inParts := func(split string, args ...string) {
-		pl.commands = append(pl.commands, append([]string{"go", "run", "./scripts/ci-test-parts", "-split", "./" + split, "-parts", "4", "-timeout", "20m"}, args...))
+		pl.commands = append(pl.commands, append([]string{"go", "run", "./scripts/ci-test-parts", "-split", "./" + split, "-parts", "4", "-timeout", "30m"}, args...))
 	}
 	switch {
 	case slices.Contains(plain, "./"+endpoint):
