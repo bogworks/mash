@@ -130,7 +130,9 @@ func TestHoldShowsTheProgramOnline(t *testing.T) {
 	holdFails(t, e, context.Background(), nil, "closed")
 }
 
+// The two are in one program and in one session of Claude Code, which would let a later mash serve take the name over.
 func TestHoldOfAHeldName(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")
 	_, a, _, _ := holdPair(t)
 	first, second := openOK(t, a), openOK(t, a)
 	wantKind(t, first.holding(), ErrNotHeld)
