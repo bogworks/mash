@@ -2,12 +2,16 @@ package endpoint
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"log"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/store"
 )
 
 func TestDropNameThenTakeName(t *testing.T) {
@@ -110,18 +114,26 @@ func TestKeepNameEnds(t *testing.T) {
 	}
 }
 
-// stuckLog blocks the one who logs a line with "a newer session took" until release is closed.
-type stuckLog struct{ hit, release chan struct{} }
-
-func (s stuckLog) Write(b []byte) (int, error) {
-	if strings.Contains(string(b), "a newer session took") {
-		close(s.hit)
-		<-s.release
-	}
-	return len(b), nil
+// heldLease holds the first read of the lease that shows another holder: the read is made, and its answer is kept back
+// until release is closed.
+type heldLease struct {
+	jetstream.KeyValue
+	held         atomic.Bool
+	hit, release chan struct{}
 }
 
-// A goroutine of a lease that was given up, waking from a log line that blocked, does not lose the next lease.
+func (h *heldLease) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	cur, err := h.KeyValue.Get(ctx, key)
+	var lv leaseValue
+	if err == nil && json.Unmarshal(cur.Value(), &lv) == nil && lv.Instance == "other" &&
+		h.held.CompareAndSwap(false, true) {
+		close(h.hit)
+		<-h.release
+	}
+	return cur, err
+}
+
+// A goroutine of a lease that was given up, which read another holder before that, does not lose the next lease.
 func TestLateLossAfterDropName(t *testing.T) {
 	old := LeaseWatchEvery
 	LeaseWatchEvery = 50 * time.Millisecond
@@ -129,18 +141,22 @@ func TestLateLossAfterDropName(t *testing.T) {
 	f := newFixture(t, "a")
 	e := f.client(t, "a")
 	ctx := context.Background()
-	stuck := stuckLog{make(chan struct{}), make(chan struct{})}
+	bucket, err := e.js.KeyValue(ctx, store.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := &heldLease{KeyValue: bucket, hit: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
-	release := func() { once.Do(func() { close(stuck.release) }) }
+	release := func() { once.Do(func() { close(read.release) }) }
 	t.Cleanup(release)
-	e.log = log.New(stuck, "", 0)
+	e.hold = holdProbe{kv: read} // the bucket the first lease's goroutines read
 	if err := e.TakeName(ctx); err != nil {
 		t.Fatal(err)
 	}
 	first := e.leaseDone
 	kv := putLease(t, f, tkey("a"), leaseValue{Instance: "other", Host: "h", PID: "1", Since: "x"})
 	select {
-	case <-stuck.hit:
+	case <-read.hit:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the other holder was not seen")
 	}

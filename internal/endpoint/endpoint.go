@@ -1002,8 +1002,8 @@ func (e *Endpoint) keepLease() {
 			stopLater()
 			lastWrite = wakingClock()
 			if err := e.refreshLease(ctx, kv); err != nil {
+				lose(err) // before the line, as in watchLease
 				e.log.Print(err)
-				lose(err)
 				return false
 			}
 			return true
@@ -1073,8 +1073,8 @@ func (e *Endpoint) watchLease(ctx context.Context, kv jetstream.KeyValue, key st
 			continue
 		}
 		l := &LeaseLostError{Key: key, Host: lv.Host, PID: lv.PID, Since: lv.Since, SameSession: e.sameSession(lv)}
+		lost(l) // before the line: a log that blocks must not keep the loss from being told
 		e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
-		lost(l)
 		return
 	}
 }
