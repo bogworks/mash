@@ -28,7 +28,7 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
@@ -40,6 +40,15 @@ jobs:
               # previous head (a new branch, a force push) is code.
               BASE="$BEFORE"
               if [ -z "$BASE" ] || [ -z "${BASE//0/}" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+                echo "code=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            else
+              # HEAD is GitHub's merge of the pull request into its base branch, so what the pull request adds is the diff against the
+              # merge's first parent. The event's base can be older: then the diff also lists what merged since (#3117). Anything
+              # but a merge of exactly this head, or no first parent in the checkout, is code.
+              if [ -z "$PR_HEAD" ] || [ "$(git rev-parse -q --verify 'HEAD^2^{commit}' || true)" != "$PR_HEAD" ] ||
+                ! BASE="$(git rev-parse -q --verify 'HEAD^1^{commit}')"; then
                 echo "code=true" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
