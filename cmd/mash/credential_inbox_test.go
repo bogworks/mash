@@ -267,6 +267,8 @@ func TestInboxTakesACredentialBeneathManyOrdinaryMessages(t *testing.T) {
 			t.Fatalf("publish: %v", err)
 		}
 	}
+	// Reading this many messages can take longer than the default call timeout on a busy machine (#3092).
+	w.env["a"]["MASH_CALL_TIMEOUT"] = "5m"
 	out, errs, code := w.cliSplit(t, "a", "inbox", "--limit", "1")
 	if code != 0 || !strings.Contains(errs, "mash took a new credential") {
 		t.Fatalf("inbox: %d %q %q", code, out, errs)
