@@ -100,6 +100,14 @@ error: no endpoint acme.demo.dave
 hint: mashctl endpoint list
 ```
 
+### A file was at the output path: it is backed up
+
+Stream: stderr. Exit code: 0.
+
+```text
+backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z
+```
+
 ### --json
 
 Stream: stdout. Exit code: 0.

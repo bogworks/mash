@@ -310,7 +310,7 @@ func init() {
 	reg("wide-file-exists", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
 		p := filepath.Join(longDir(t, 100), "join.json")
-		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(aSeed), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--out", p), subs: []string{"<path>", p}}

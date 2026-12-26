@@ -131,7 +131,7 @@ Creates an endpoint: it signs the endpoint's user key with the account signing k
 
 **The address** is `owner.group.name`: three tokens joined by dots. Other forms, such as `alice/dev/design` or a name alone, are a usage error. A group cannot be changed later: delete the endpoint and create a new one. The old address is never reused. Role, host, labels and the other directory fields are set after the endpoint exists, with `mashctl endpoint set`.
 
-**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600, never over an existing file, with one exception: see **A killed run** below). The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
+**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600). A creds file already at that path is first renamed to `<creds file>.bak.<UTC time>` (mode 0600, same folder), then the new one is written, and stderr says `backed up PATH to PATH.bak.TIME` when the command succeeds; a directory or a private-key file there is refused (see **Errors of create and reissue**). The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
 
 **With `--out PATH`** the key pair is made, the user JWT is signed, and nothing is installed on this machine. The command writes a join file at `PATH` for another machine. Take that file to the endpoint's machine and run `mash join` there. The join file holds the seed: move it as you would a creds file.
 
@@ -139,7 +139,7 @@ Creates an endpoint: it signs the endpoint's user key with the account signing k
 
 A key is used at one address, once. A key that was issued before, or revoked, is refused.
 
-**The join file** is JSON, mode 0600, written to a temporary file in the same folder and then renamed. A path that exists is refused, except the file of a killed run that is replaced (see **A killed run** below). A folder that other users can write in (or its group, unless it is sticky), or that another user owns, or that is a link, gets a warning with the fix and the file is written anyway (this holds for `--out` on every form, and for the `<PATH>.pending` file beside it). The CA file may hold certificates only: only its `CERTIFICATE` blocks are copied, and a file with a private key or any other block in it is refused with `error: FILE must hold only certificates`. It has these fields and no others:
+**The join file** is JSON, mode 0600, written to a temporary file in the same folder and then renamed. A join file, or another file with no private key in it, already at the path is first renamed to `PATH.bak.<UTC time>`; a directory or a private-key file is refused; the file of a killed run that already holds the new key is left as it is (see **A killed run** below). A folder that other users can write in (or its group, unless it is sticky), or that another user owns, or that is a link, gets a warning with the fix and the file is written anyway (this holds for `--out` on every form, and for the `<PATH>.pending` file beside it). The CA file may hold certificates only: only its `CERTIFICATE` blocks are copied, and a file with a private key or any other block in it is refused with `error: FILE must hold only certificates`. It has these fields and no others:
 
 | Field | Holds |
 | --- | --- |
@@ -182,7 +182,7 @@ error: --public-key needs --out, the join file to write
 hint: mashctl endpoint create --help
 ```
 
-**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, or every credential of the account was cancelled, the credential in an output file the first run wrote no longer works, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
+**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, or every credential of the account was cancelled, the credential in an output file the first run wrote no longer works, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record. Where `<file>.pending` exists, a file at the output path that the run did not write is not backed up: it is refused with `PATH already exists`. So a run that was stopped before it moved an old file aside is finished by moving that file yourself and running the command again.
 
 ## mashctl endpoint reissue
 
@@ -299,6 +299,8 @@ mash join FILE [--key SEED] [--replace] [--dry-run]
 
 ## Errors of create and reissue
 
+A creds or join file already at the output path (`--out`, or the creds file in the config folder) is not an error when there is no `PATH.pending`: it is renamed to `PATH.bak.<UTC time>` (`20060102T150405Z`, beside it; a number is added if that name is taken; a file is set to mode 0600, a link is moved as a link), the new file is written, and stderr prints `backed up PATH to PATH.bak.TIME`. That line comes only when the command succeeds; a command that fails after the rename names the backup in its error instead (with `--json`, nothing is on stderr then). So is any other file that holds no private key. Three things there are refused (`PATH already exists`) before anything is written: anything that is not a file or a link to one (a directory, a link to nothing), a file that cannot be read, and a private-key file (one that holds an nkey seed or a PEM private key, and is not a creds or join file). A file that appears at a free path while the command runs is not replaced: `reissue` refuses it before anything changes when it is there by the time it takes its lock, and else the error says it `appeared while the command ran` (and names the backup, if one was made). Where `PATH.pending` exists, a file at `PATH` that the run it belongs to did not write is refused as `PATH already exists`. A run that is stopped between the rename and the write leaves the backup and `PATH.pending`, and the same command completes it. `reissue` without `--out` replaces only the endpoint's own current creds file, in place, and refuses any other.
+
 Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`. A wrong command line exits 2 with the hint `mashctl endpoint create --help` (or `reissue`). Any other failure exits 1. A command that did part of its work exits 1, says what is left, and is safe to run again: the hint is the command to run.
 
 | Error | Exit | Meaning |
@@ -309,7 +311,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `ADDRESS already exists` | 1 | create: the endpoint exists. Use `endpoint reissue`. |
 | `ADDRESS was deleted and its address cannot be used again` | 1 | create or reissue: the address was deleted. |
 | `no endpoint ADDRESS` | 1 | reissue: no such endpoint. |
-| `PATH already exists` | 1 | The join file path is taken; nothing is written over it. |
+| `PATH already exists` | 1 | The output path holds a directory, a private-key file or another thing that is never replaced; nothing is written. |
 | `no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or "owner" in config.json` | 1 | A server is configured and no owner is: give `--endpoint`, set `MASH_ENDPOINT`, or add `"owner"` to config.json. Nothing was written. |
 | `no server is configured: set MASH_SERVER, or "servers" in config.json` | 1 | A config.json exists and names no server. Nothing was written. |
 | `mash is not set up here` | 1 | There is no server and no config.json: `mashctl init --help` says how to set it up. Nothing was written. |

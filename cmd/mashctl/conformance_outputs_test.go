@@ -717,6 +717,34 @@ func init() {
 		w.do("endpoint", "create", "acme.demo.bob")
 		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob")}
 	})
+	// a file at the join file path the specification names
+	beside := func(t *testing.T, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backedUp := func(t *testing.T, verb, result string) confOutRun {
+		t.Helper()
+		inTmp(t)
+		w := newConfWorld(t, true)
+		if verb == "reissue" {
+			w.do("endpoint", "create", "acme.demo.bob")
+		}
+		beside(t, "acme.demo.bob.join", "old\n")
+		r := w.run("endpoint", verb, "acme.demo.bob", "--out", "acme.demo.bob.join")
+		baks := bakFiles(t, "acme.demo.bob.join")
+		if len(baks) != 1 {
+			t.Fatalf("backups: %v (%d %q)", baks, r.code, r.errs)
+		}
+		return confOutRun{ran: r, subs: []string{"acme.demo.bob.join.bak.20261224T120000Z", baks[0]}, alsoOut: result}
+	}
+	reg("endpoint create A file was at the output path: it is backed up", func(t *testing.T) confOutRun {
+		return backedUp(t, "create", "Created endpoint acme.demo.bob\n")
+	})
+	reg("endpoint reissue A file was at the output path: it is backed up", func(t *testing.T) confOutRun {
+		return backedUp(t, "reissue", "Reissued credentials for acme.demo.bob\n")
+	})
 	reg("endpoint create The address was deleted before", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")

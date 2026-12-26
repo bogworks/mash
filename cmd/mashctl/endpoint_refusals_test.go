@@ -184,7 +184,7 @@ var refusalCases = []refCase{
 		}
 	}, "does not hold a NATS user public key", 1},
 	{"create_path_exists", []string{"endpoint", "create", "o.g.a", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte(aSeed), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}, "the file already exists", 1},
@@ -235,12 +235,12 @@ var refusalCases = []refCase{
 	{"reissue_no_config_dir", []string{"endpoint", "reissue", "o.g.a"}, noConfigDir, "no config folder to write the credentials file in", 1},
 	{"reissue_public_key_unreadable", []string{"endpoint", "reissue", "o.g.a", "--public-key", "{AUX}/missing.pub", "--out", "{AUX}/out.join"}, nil, "cannot read the public key file", 1},
 	{"reissue_path_exists", []string{"endpoint", "reissue", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte(aSeed), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}, "the file already exists", 1},
 	{"reissue_out_path_exists", []string{"endpoint", "reissue", "o.g.a", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte(aSeed), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}, "the file already exists", 1},
@@ -447,7 +447,7 @@ func unfoldFrom(s string, withURL bool) string {
 			out[len(out)-1] += " " + strings.TrimSpace(l)
 			continue
 		}
-		in = strings.HasPrefix(l, "error: ") || strings.HasPrefix(l, "warning: ") || withURL && strings.Contains(l, "://") && !strings.HasPrefix(l, " ")
+		in = strings.HasPrefix(l, "error: ") || strings.HasPrefix(l, "warning: ") || l == "backed up" || withURL && strings.Contains(l, "://") && !strings.HasPrefix(l, " ")
 		out = append(out, l)
 	}
 	return strings.Join(out, "\n")

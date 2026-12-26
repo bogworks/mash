@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -72,9 +73,21 @@ func TestEndpointReissue(t *testing.T) {
 	if _, se, code := h.run("endpoint", "reissue", ad("none").String(), "--out", filepath.Join(out, "n2.join"), "--public-key", newFile); code != 1 || !strings.HasPrefix(se, "error: no endpoint "+ad("none").String()+"\nhint: mashctl endpoint list\n") {
 		t.Errorf("missing: %d %q", code, se)
 	}
-	// an existing join file is never replaced
-	if _, se, code := h.run("endpoint", "reissue", a.String(), "--out", nj, "--public-key", newFile); code != 1 || se != existsErr(nj) { // test fault: the macOS temp path is long and the output folds it (#2472)
-		t.Errorf("existing path: %d %q", code, se)
+	// an existing join file is saved as a backup and replaced
+	oldJoin, _ := os.ReadFile(nj)
+	thirdPub, thirdFile, _ := epKey(t, out, "third")
+	_, se, code = h.run("endpoint", "reissue", a.String(), "--out", nj, "--public-key", thirdFile)
+	baks := bakFiles(t, nj)
+	if code != 0 || len(baks) != 1 || se != "backed up "+nj+" to "+baks[0]+"\n" {
+		t.Fatalf("existing path: %d %q %v", code, se, baks)
+	}
+	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
+		t.Error("the backup does not hold the old join file")
+	}
+	if j, _ := readJoin(t, nj); j.UserJWT == "" {
+		t.Error("the join file was not rewritten")
+	} else if uc, err := jwt.DecodeUserClaims(j.UserJWT); err != nil || uc.Subject != thirdPub {
+		t.Errorf("the new join file names another key: %v", err)
 	}
 }
 
@@ -165,8 +178,32 @@ func TestEndpointReissueOut(t *testing.T) {
 	if strings.Contains(so+se, string(seed)) || strings.Contains(so+se, tok) {
 		t.Error("output holds a secret")
 	}
-	if _, se, code := h.run("endpoint", "reissue", a.String(), "--out", jf); code != 1 || se != existsErr(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
-		t.Errorf("existing path: %d %q", code, se)
+	oldJoin, _ := os.ReadFile(jf)
+	_, se, code = h.run("endpoint", "reissue", a.String(), "--out", jf)
+	baks := bakFiles(t, jf)
+	if code != 0 || len(baks) != 1 || se != "backed up "+jf+" to "+baks[0]+"\n" {
+		t.Fatalf("existing path: %d %q %v", code, se, baks)
+	}
+	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
+		t.Error("the backup does not hold the old join file")
+	}
+	// the join file is the new one: its seed and JWT are for the key the directory records now
+	j2, _ := readJoin(t, jf)
+	kp2, err := jwt.ParseDecoratedUserNKey([]byte(j2.Creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _ := kp2.PublicKey()
+	tok2, err := jwt.ParseDecoratedJWT([]byte(j2.Creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc2, err := jwt.DecodeUserClaims(tok2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := h.record(a); pub2 == pub || rec.User != pub2 || uc2.Subject != pub2 {
+		t.Errorf("new join file: seed %s, JWT %s, directory %s, old key %s", pub2, uc2.Subject, rec.User, pub)
 	}
 }
 
