@@ -85,6 +85,7 @@ type epFail struct {
 	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
 	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
+	noRoom       bool   // the key is good and its issue record has no room: the refusal counts only for a run that signs
 }
 
 // epErrOf is the error a command reports for a refusal or failure of addr. An address that is taken or deleted is
@@ -759,11 +760,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		cutoff = after
 	}
-	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
-	if pendingKey != "" {
-		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
+	// stagedCutoff judges what was read of the staged key's revocations: the cutoff for its credentials, or the refusal.
+	stagedCutoff := func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) (time.Time, error) {
+		revoked, after, unsure, rerr := epRevokedBy(ctx, adm, addr, pendingKey, rev, rerr)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
+			return time.Time{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure, t.reissue)
@@ -771,12 +772,39 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if unsure.noRoom() {
 				e = e.WithWrap()
 			}
-			return t, epResult{}, e
+			return time.Time{}, e
 		}
 		if revoked {
-			return t, epResult{}, epStagedRevoked(pending)
+			return time.Time{}, epStagedRevoked(pending)
+		}
+		return after, nil
+	}
+	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
+	if pendingKey != "" {
+		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pendingKey, revReadFull)
+		after, err := stagedCutoff(ctx, rev, rerr)
+		if err != nil {
+			return t, epResult{}, err
 		}
 		cutoff = after
+	}
+	// stillGood reads the revocations again under the name's lock, before an output with a credential issued at iat is
+	// kept: renew cancels a credential under that lock, so one may have ended since the first read. It sets cutoff.
+	stillGood := func(iat int64) (bool, error) {
+		if epBeforeKeepCheck != nil {
+			epBeforeKeepCheck()
+		}
+		var ferr error
+		err := epUnderNameLock(ctx, adm, cfg, env, servers, addr, pendingKey, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
+			cutoff, ferr = stagedCutoff(ctx, rev, rerr)
+		})
+		if ferr != nil {
+			return false, ferr
+		}
+		if err != nil {
+			return false, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed").WithHint(t.again)
+		}
+		return enroll.IssuedLater(iat, cutoff), nil
 	}
 	// A renewal since the output file was written cancelled its credential: that run is not finished, and the file, which
 	// holds the staged key, is replaced.
@@ -802,9 +830,25 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		default:
-			epRemovePending(outPath, addr, t.join, pendingKey, false)
-			return t, epResult{userPub: pendingKey}, nil
+			good, err := stillGood(outIat)
+			if err != nil {
+				return t, epResult{}, err
+			}
+			if good {
+				epRemovePending(outPath, addr, t.join, pendingKey, false)
+				return t, epResult{userPub: pendingKey}, nil
+			}
+			credsArePending, replaceOut = false, true
 		}
+	}
+
+	// noRoom is the refusal when err says that the key's issue record has no room, else nil.
+	noRoom := func(err error) *epFail {
+		reissue := ""
+		if user, _, uerr := adm.UserOf(ctx, addr); uerr == nil && user == pub {
+			reissue = t.reissue
+		}
+		return epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
 	}
 
 	if dry {
@@ -843,6 +887,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 				return fail("server", admin.RewordUnavailable(err.Error()))
 			} else if ref != nil {
 				return refuse(ref)
+			}
+			if !finished {
+				if err := adm.CheckIssuedRoom(ctx, pub); err != nil {
+					if f := noRoom(err); f != nil {
+						return t, epResult{}, f.err(addr)
+					}
+					return fail("server", admin.RewordUnavailable(err.Error()))
+				}
 			}
 		}
 		return t, epResult{planned: true}, nil
@@ -895,6 +947,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// written to the account for a create that would be refused afterwards. A key this run staged is removed.
 	if gen > 0 {
 		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
+			if f := noRoom(perr); f != nil {
+				return t, epResult{}, f.err(addr)
+			}
 			undoMade()
 			if r, ok := epRefusalOf(perr); ok {
 				return refuse(r)
@@ -916,6 +971,10 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
 		if err != nil {
+			// Under a policy the account was written: that is said below, and the rerun gets this refusal from Precheck.
+			if f := noRoom(err); f != nil && written == nil {
+				return t, epResult{}, f.err(addr)
+			}
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
 					// The staged key stays: it may be the only copy of the live key's seed.
@@ -1039,7 +1098,7 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 }
 
 // epReplaceJoin replaces the join file at path with j, mode 0600, and syncs the folder, so that the new file is durable
-// before the staged seed goes.
+// before the pending file goes.
 func epReplaceJoin(j joinFile, path, pending string) error {
 	data, err := j.Encode()
 	if err != nil {
@@ -1050,7 +1109,7 @@ func epReplaceJoin(j joinFile, path, pending string) error {
 		return err
 	}
 	if err := epSyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
+		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); %s was kept", path, err, pending)
 	}
 	return nil
 }
@@ -1290,7 +1349,8 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 // read of the account JWT said about pub, or why it failed. A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
 // that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
-// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
+// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero. A fail
+// with noRoom comes with that cutoff too.
 func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error, reissue string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
@@ -1304,9 +1364,9 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		case epNoRoom:
 			f.hint = setupFix
 		}
-		f.wrap = unsure.noRoom()
+		f.wrap, f.noRoom = unsure.noRoom(), unsure.noRoom()
 		f.noHint = f.hint == ""
-		return time.Time{}, f
+		return cutoff, f
 	}
 	if revoked {
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}

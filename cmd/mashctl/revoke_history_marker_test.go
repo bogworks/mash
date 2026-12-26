@@ -19,18 +19,24 @@ import (
 // the marker (an older deployment).
 func (h *fleetEnv) unmarkIssuedStream() {
 	h.t.Helper()
-	ctx := context.Background()
 	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	unmarkIssued(h.t, js)
+}
+
+// unmarkIssued is unmarkIssuedStream on any connection that may change the stream.
+func unmarkIssued(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	ctx := context.Background()
 	s, err := js.Stream(ctx, store.IssuedStreamName)
 	if err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 	info, err := s.Info(ctx)
 	if err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 	sc := info.Config
 	md := map[string]string{}
@@ -41,7 +47,7 @@ func (h *fleetEnv) unmarkIssuedStream() {
 	}
 	sc.Metadata = md
 	if _, err := js.UpdateStream(ctx, sc); err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 }
 

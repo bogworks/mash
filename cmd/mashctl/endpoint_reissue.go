@@ -29,6 +29,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -231,13 +232,16 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	_, atOut := os.Lstat(outPath)
 	outExisted := atOut == nil
 	if t.join {
-		// Beside <out>.pending a join file is never written over a file; the one exception is the staged key of a killed
-		// run (below). With no pending file the file there is backed up, unless epOutFree refuses it.
+		// Beside <out>.pending a join file is never written over a file. The exceptions are the files of a killed run
+		// (look): with a key made here its key is staged, and with a supplied key the rotation marker vouches for the
+		// join file. With no pending file the file there is backed up, unless epOutFree refuses it.
 		outFree := epOutFree
 		if _, perr := os.Lstat(outPath + ".pending"); perr == nil {
 			outFree = nil
 			if !t.makeKey {
-				outFree = epPathFree
+				if _, ours := epMarkedJoin(outPath, pub, addr); !ours {
+					outFree = epPathFree
+				}
 			}
 		}
 		if outFree != nil {
@@ -307,10 +311,10 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if !run.noKey {
 			rev, rerr := run.readToSign(addr, pub)
 			after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr, t.reissue)
-			if f != nil {
+			if f != nil && !f.noRoom {
 				return failed(f)
 			}
-			cutoff = after
+			cutoff, run.full = after, f
 		}
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
 		if err != nil {
@@ -396,6 +400,27 @@ func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
 }
 
+// epMarkedJoin reports whether the file at outPath is the join file of an earlier run for the supplied key pub: the
+// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat.
+func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
+	if marked, _ := epMarkerMatches(outPath, pub, addr); !marked {
+		return 0, false
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		return 0, false
+	}
+	j, err := joinfile.Parse(raw)
+	if err != nil || j.Address != addr.String() {
+		return 0, false
+	}
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	if err != nil || uc.Subject != pub || uc.Name != addr.String() {
+		return 0, false
+	}
+	return uc.IssuedAt, true
+}
+
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
 // revokes nothing then, so old credentials would stay usable. Two exceptions go on: the restore case, when the key's
 // issue record is missing or has a malformed issued_at (giving the current key records it again), and a verified
@@ -409,19 +434,28 @@ func epKeyUnchanged(ctx context.Context, adm *admin.Admin, addr sap.Address, pub
 	if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
 		return nil, true, nil
 	}
-	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
-		return nil, false, err // no record: the restore case
-	}
-	_, _, err = adm.IssuedHistoryByKey(ctx, pub)
-	var bad *admin.MalformedIssuedAtError
-	if errors.As(err, &bad) {
-		return nil, false, nil
-	}
-	var incomplete *admin.IncompleteHistoryError
-	if err != nil && !errors.As(err, &incomplete) {
-		return nil, false, err
+	if recorded, err := epIssueRecorded(ctx, adm, pub); err != nil || !recorded {
+		return nil, false, err // the restore case
 	}
 	return &epRefusal{"key_unchanged", "the public key is already this endpoint's key, so nothing would be rotated; make a new key with: mash key create --out NAME.seed"}, false, nil
+}
+
+// epIssueRecorded reports whether pub has an issue record that holds: one is there, and no issued_at in it is missing
+// or malformed. A restore is for a key without one.
+func epIssueRecorded(ctx context.Context, adm *admin.Admin, pub string) (bool, error) {
+	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
+		return false, err
+	}
+	_, _, err := adm.IssuedHistoryByKey(ctx, pub)
+	var bad *admin.MalformedIssuedAtError
+	var incomplete *admin.IncompleteHistoryError
+	switch {
+	case errors.As(err, &bad):
+		return false, nil
+	case err != nil && !errors.As(err, &incomplete):
+		return false, err
+	}
+	return true, nil
 }
 
 // epRevokeNow is the clock for the revocation time of a reissue: the future-issued check and the revocation use one
@@ -514,6 +548,7 @@ type epRun struct {
 	outExisted       bool         // a file was at the output path when the command looked, before the lock
 	again            string       // the command that finishes a run that did part of its work
 	noKey            bool         // a dry run under a policy without the operator key: the account is not read
+	full             *epFail      // the supplied key has no room in its issue record: refused only if the run signs
 	proof            *revokeProof // set by the revoke hook: the servers the revocation was proved on
 	restored         *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 
@@ -596,9 +631,10 @@ func (r epRun) preflight(addr sap.Address) *epFail {
 type epLooked struct {
 	gen      int       // the generation of the policy in force, 0 with none
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
-	written  bool      // the join file already holds the staged key: an earlier run wrote it and was stopped
-	existed  bool      // a file is at the join file's path, with no pending file: it is backed up, then the new one written
-	replace  bool      // it holds the staged key with a credential that a renewal cancelled since: it is written again
+	written  bool      // the join file already holds this key: an earlier run wrote it and was stopped
+	iat      int64     // of the credential in that file
+	existed  bool      // the file at the join file's path is backed up, then the new one written (ADR 0296, ADR 0304)
+	replace  bool      // it holds this key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
 	lost     []string  // the earlier keys that a server still accepts
@@ -608,6 +644,7 @@ type epLooked struct {
 // output, and for a dry run. It changes nothing. The arguments are reissue's.
 func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume bool, cutoff time.Time, dry bool) (epLooked, *epFail) {
 	k := epLooked{cutoff: cutoff}
+	full := r.full // the refusal of a key with no room in its issue record, kept until it is known whether the run signs
 	pending := outPath + ".pending"
 	warn := r.stderr
 	if dry {
@@ -641,19 +678,12 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" && !r.noKey {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			rev, err := r.readToSign(addr, stagedPub)
-			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
-			if rerr != nil {
-				return k, epStagedUnknown(pending, rerr)
+			rev, rerr := r.readToSign(addr, stagedPub)
+			after, f := r.stagedRevokedFail(r.ctx, addr, stagedPub, pending, rev, rerr)
+			if f != nil && !f.noRoom {
+				return k, f
 			}
-			if unsure != epSure {
-				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
-				return k, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
-			}
-			if revoked {
-				return k, &epFail{bare: epStagedRevoked(pending)}
-			}
-			k.cutoff = after
+			k.cutoff, full = after, f
 		}
 		staged := stagedPub != "" && stagedPub == old
 		if r.join {
@@ -663,7 +693,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 				have, iat, herr := epOutUser(outPath, addr, true)
 				switch {
 				case herr == nil && staged && have == stagedPub:
-					k.written = enroll.IssuedLater(iat, k.cutoff)
+					k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
 					k.replace = !k.written
 				case !k.existed:
 					return k, appearedFail(outPath)
@@ -684,8 +714,34 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			*r.restored = !found || rec.Purpose != store.PurposeRotation
 		}
 	} else {
-		if there && !k.existed {
-			return k, appearedFail(outPath)
+		// The one file that may be there and stays is the join file an earlier run of this command wrote before it was
+		// stopped. Any other is backed up (existed) or was put there since the command looked.
+		if there {
+			iat, ours := epMarkedJoin(outPath, pub, addr)
+			switch {
+			case resume && ours:
+				// A restore that was stopped before it recorded the key did not write this file: it is from before, so it
+				// is backed up and a new one is signed and written (ADR 0304).
+				recorded := true
+				if _, restore := epMarkerMatches(outPath, pub, addr); restore {
+					var err error
+					recorded, err = epIssueRecorded(r.ctx, r.adm, pub)
+					switch {
+					case errors.Is(err, admin.ErrNotPlain): // the record is there, over one that was deleted
+						recorded = true
+					case err != nil:
+						return k, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+					}
+				}
+				if !recorded {
+					k.existed = true
+					break
+				}
+				k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
+				k.replace = !k.written
+			case !k.existed:
+				return k, appearedFail(outPath)
+			}
 		}
 		// Only this rotation's own marker may be at the pending path: anything else is another run's.
 		if _, err := os.Lstat(pending); err == nil {
@@ -716,6 +772,21 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	if k.gen > 0 && !r.noKey {
 		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
 			return k, &epFail{bare: err}
+		}
+	}
+	// The key to sign, when it is one there already, needs room for one more entry in its issue record: asked before
+	// anything is changed, an earlier key cancelled included. A run that found its join file written signs nothing.
+	sign, stagedKey := pub, ""
+	if makeKey {
+		stagedKey = epStagedPub(pending)
+		sign = stagedKey
+	}
+	if sign != "" && !k.written {
+		if full != nil {
+			return k, full
+		}
+		if f := r.noRoom(addr, sign, pending, makeKey); f != nil {
+			return k, f
 		}
 	}
 	k.revokeAt = epRevokeNow() // one reading: the future-issued check and the revocation use the same time
@@ -762,6 +833,83 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	return k, nil
 }
 
+// stagedRevokedFail is epKeyRevokedFail for the staged key pub in the file pending.
+func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pending string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+	revoked, cutoff, unsure, err := epRevokedBy(ctx, r.adm, addr, pub, rev, rerr)
+	if err != nil {
+		return time.Time{}, epStagedUnknown(pending, err)
+	}
+	if unsure != epSure {
+		detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
+		return cutoff, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom(), noRoom: unsure.noRoom()}
+	}
+	if revoked {
+		return time.Time{}, &epFail{bare: epStagedRevoked(pending)}
+	}
+	return cutoff, nil
+}
+
+// epBeforeKeepCheck is a test seam called right before checkKept, or a create that would keep its output, takes the
+// name's lock.
+var epBeforeKeepCheck func()
+
+// checkKept decides again, under the name's lock, whether the join file of an earlier run may stay. renew cancels a
+// credential under that lock and not under the output's, so what look read may be from before a renewal ended.
+func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k *epLooked) *epFail {
+	if makeKey {
+		pub = epStagedPub(pending)
+	}
+	if epBeforeKeepCheck != nil {
+		epBeforeKeepCheck()
+	}
+	r.ctx = r.limit.next()
+	var cutoff time.Time
+	var f *epFail
+	err := epUnderNameLock(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, pub, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
+		if makeKey {
+			cutoff, f = r.stagedRevokedFail(ctx, addr, pub, pending, rev, rerr)
+		} else {
+			cutoff, f = epKeyRevokedFail(ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
+		}
+	})
+	if f != nil && !f.noRoom {
+		return f
+	}
+	if err != nil {
+		return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+	}
+	k.cutoff = cutoff
+	if enroll.IssuedLater(k.iat, cutoff) {
+		return nil
+	}
+	if f != nil {
+		return f
+	}
+	k.written, k.replace = false, true // the file is signed again, so the record needs room, as in look
+	return r.noRoom(addr, pub, pending, makeKey)
+}
+
+// noRoom is the refusal when the issue record of pub has no room for another entry, else nil. A key the record refuses
+// for another reason is refused for that one.
+func (r *epRun) noRoom(addr sap.Address, pub, pending string, staged bool) *epFail {
+	err := r.adm.CheckIssuedRoom(r.ctx, pub)
+	if err == nil {
+		return nil
+	}
+	if f := epNoRoomFail(r.cfg, addr, err, pub, pending, staged, ""); f != nil {
+		ref, rerr := epIssuedRefusal(r.ctx, r.adm, addr, pub)
+		switch {
+		case rerr != nil:
+			err = rerr
+		case ref != nil:
+			return &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		default:
+			return f
+		}
+	}
+	return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed"}
+}
+
 // appearedFail refuses, before anything changes, a file at the join file's path that is not to be replaced.
 func appearedFail(outPath string) *epFail {
 	return &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
@@ -774,6 +922,9 @@ func (r *epRun) plan(addr sap.Address, makeKey bool, pub, outPath string, resume
 	k, f := r.look(addr, makeKey, pub, outPath, resume, cutoff, true)
 	if f != nil {
 		return 0, f
+	}
+	if k.written {
+		return len(k.lost), nil // the real run signs and records nothing
 	}
 	if makeKey {
 		pending := outPath + ".pending"
@@ -836,6 +987,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if f != nil {
 		return "", 0, nil, f
 	}
+	if k.written {
+		if f := r.checkKept(addr, makeKey, pub, pending, &k); f != nil {
+			return "", 0, nil, f
+		}
+	}
 	gen, rotating, written, replace, revokeAt, lost := k.gen, k.rotating, k.written, k.replace, k.revokeAt, k.lost
 	cutoff = k.cutoff
 	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
@@ -852,8 +1008,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	marker := outPath + ".pending"
 	made := false // this run wrote the .pending file: the marker, or the staged key
 	if !makeKey && !resume {
-		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
-		// in between is finished by the same command, which finds the marker.
+		// The rotation is recorded before the directory moves, and removed only after the directory record is confirmed: a
+		// run stopped in between is finished by the same command, which finds the marker.
 		if epBeforeMarkerWrite != nil {
 			epBeforeMarkerWrite()
 		}
@@ -1001,6 +1157,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	)
 	r.ctx = r.limit.next()
 	issue := func() (err error) {
+		if written {
+			// The earlier run wrote the join file: nothing is signed or recorded.
+			res.PublicKey = pub
+			return nil
+		}
 		// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new
 		// one can while this lock is held. Refused here, before the issue record is written.
 		if rotating {
@@ -1036,7 +1197,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 						return recorded
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
-					if _, refused := epRefusalOf(recorded); !refused {
+					var full *admin.NoRoomError
+					if _, refused := epRefusalOf(recorded); !refused && !errors.As(recorded, &full) {
 						writeErr = err
 					}
 					if err != nil {
@@ -1111,6 +1273,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			}
 			return "", 0, nil, &epFail{bare: shown}
 		}
+		// Another run took the last room since look asked. The write refused: the old key is not cancelled. A staged key
+		// stays: it may be the only copy of the live key's seed.
+		if f := epNoRoomFail(r.cfg, addr, err, pub, pending, makeKey, ""); f != nil {
+			if !makeKey {
+				undoMade()
+			}
+			return "", 0, nil, f
+		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
 				// A staged key stays: it may be the only copy of the live key's seed. The marker of a rotation that did not
@@ -1132,14 +1302,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	var werr error
 	bak := "" // where the file that was at the output path went
 	// The creds file of the config folder is replaced in place, after epCheckCreds, and so is the join file of a killed
-	// run (written, replace). Any other join file is moved aside first, and the new one is written only where there is
-	// none.
+	// run (written, replace). Any other join file (existed) is moved aside first, and the new one is written only where
+	// there is none.
 	if k.existed {
 		bak, werr = epBackupExisting(outPath)
 	}
 	switch {
 	case werr != nil:
-	case makeKey && written:
+	case written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
 		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace)
@@ -1149,7 +1319,16 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if epAfterEnroll != nil {
 			epAfterEnroll()
 		}
-		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		if replace {
+			// Only the file that look saw is written over, not another one that is there now.
+			iat, ours := epMarkedJoin(outPath, res.PublicKey, addr)
+			replace = ours && iat == k.iat
+		}
+		if j := r.base.withJWT(addr.String(), res.JWT); replace {
+			werr = epReplaceJoin(j, outPath, marker)
+		} else {
+			werr = writeJoinFile(outPath, j)
+		}
 	}
 	if errors.Is(werr, fs.ErrExist) {
 		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written%s", outPath, addr, outPath, oldFileNote(bak)), again: true}

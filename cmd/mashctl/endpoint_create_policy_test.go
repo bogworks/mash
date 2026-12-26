@@ -488,6 +488,11 @@ func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
 			}
 			return f
 		}, "public_key_issued"},
+		{"no room in the key's issue record", func(t *testing.T, s *showEnv, out, addr string) string {
+			pub, f, _ := epKey(t, out, "k")
+			s.noRoomKey(ad("ret"), pub, true)
+			return f
+		}, "no_room"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
