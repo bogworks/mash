@@ -870,8 +870,9 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// never judged and expires normally. The same applies to an earlier serve of this same session, which
 			// is alive but superseded (ADR 0092).
 			reason := e.takeoverReason(lv)
-			// The endpoint's own lease, left by a failed call or by a write of this one whose reply was lost, is taken back
-			// with no grace and no log line.
+			// The endpoint's own lease, left by a failed earlier call, is taken back with no grace and no log line. So is one
+			// left by a write of this call whose reply was lost, unless the session is known: the reason is then "same",
+			// and it is treated as a takeover from the same session, with the grace and the log line.
 			if e.leaseMayBeStored && lv.Instance == e.instance && (earlier || reason == "") {
 				reason = "own"
 			}
