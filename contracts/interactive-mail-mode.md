@@ -38,9 +38,9 @@ storage format. It will likely be thrown away.
 ### REQ-001: a program of its own, on the endpoint library
 
 - MUST: `cmd/mash-mail`, a separate binary; no change to `mash`, its help or any server configuration (it takes and refreshes its lease, sends and acks, as any session does). It opens the endpoint as
-  `mash serve` does (`endpoint.Open`, `internal/endpoint/endpoint.go:578`, the same lease), lists with `ReadInbox` and
+  `mash serve` does (`endpoint.Open`, `internal/endpoint/endpoint.go:616`, the same lease), lists with `ReadInbox` and
   reads with `ReadRef` and sends with `SendDetailed` (the calls `cmd/mash/cmdsvc.go:403,435,112` make), and takes new mail
-  from `Endpoint.Run` (`endpoint.go:940`) with its own `Deliverer`. Its `--help` says it is a basic diagnostic tool.
+  from `Endpoint.Run` (`endpoint.go:1019`) with its own `Deliverer`. Its `--help` says it is a basic diagnostic tool.
 - Pick, against the lead's lean (spawn `mash serve`, speak MCP over stdio): the library. Mash has no MCP client and no MCP
   SDK (`go.mod`; `internal/mcp/server.go` is hand-written), so a client would be new code and a new dependency; and a
   session with no hooks is "proven hookless" only after two tool calls 12 s apart with no hook run
@@ -85,16 +85,16 @@ storage format. It will likely be thrown away.
 
 ### REQ-006: two holders of one mailbox (verified)
 
-- One live holder keeps the lease; mail is never split. A create that finds the key held fails (`endpoint.go:611-726`,
-  `LeaseHeldError` at `:206`); only a dead holder on this machine, or an earlier serve of the same session
-  (`samesession.go:35`), is taken over. Example: alice has a Claude session on `acme.dev.alice`. `mash-mail` as alice
+- One live holder keeps the lease; mail is never split. A create that finds the key held fails (`endpoint.go:689-804`,
+  `LeaseHeldError` at `:228`); only a dead holder on this machine, or an earlier serve of the same session
+  (`samesession.go:34`), is taken over. Example: alice has a Claude session on `acme.dev.alice`. `mash-mail` as alice
   then prints `acme.dev.alice is in use by another session (host h1, pid 4121)` and exits 1: it never waits and never
   takes over. Started the other way round, the Claude session waits and retries every 10 s, its status saying
   `not ready: another session holds this endpoint` (`docs/faq.md:57`), until `mash-mail` quits (it gives the lease back)
-  or dies (its lease lapses 90 s after its last refresh, sooner when a retry on the same machine finds the process gone, `samesession.go:57-68`).
-- MUST: `mash-mail` is never taken for a session's own newer serve, which would take the lease (`samesession.go:35-53`,
-  including the shared-parent fallback at `:40-52`): at start it sets the library's `OurSession` variable (`samesession.go:20`)
-  to an identity with no parent and no session id, so `sameSession` is false and a held name is always refused. Tested with
+  or dies (its lease lapses 90 s after its last refresh, sooner when a retry on the same machine finds the process gone, `samesession.go:56-68`).
+- MUST: `mash-mail` is never taken for a session's own newer serve, which would take the lease (`samesession.go:34-52`,
+  including the shared-parent fallback at `:39-51`): it opens with the library's `Open` (`endpoint.go:616`), which passes
+  an identity with no parent and no session id, so `sameSession` is false and a held name is always refused. Tested with
   two launches from one shell and both orders against a Claude session.
 
 ### REQ-007: what is shown (mash's own facts, nothing renumbered)
