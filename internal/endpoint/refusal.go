@@ -126,8 +126,11 @@ const (
 	// barrierCap bounds the flush barrier regardless of the caller's deadline.
 	barrierCap = 2 * time.Second
 	// sentinelCap bounds the wait for the sentinel's violation; sentinelPrefix is a subject space no mash permission
-	// set allows publishing to.
-	sentinelCap    = 2 * time.Second
+	// set allows publishing to. sentinelCap must stay well under barrierCap: where the sentinel is not denied, no
+	// violation comes, and a wait that outlasts the barrier's context fails every barrier, so the mark is never cleared.
+	// When the flush after the sentinel has returned the violation has already reached the client: only the error
+	// handler's goroutine is waited for.
+	sentinelCap    = 1 * time.Second
 	sentinelPrefix = "_MASH.settle."
 	// settleCap bounds the timer-bounded fallback wait for the error handler's goroutine; settleTick is its polling step.
 	settleCap  = 25 * time.Millisecond

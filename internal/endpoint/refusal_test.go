@@ -630,6 +630,69 @@ func TestSettleWithoutASentinelViolationReturns(t *testing.T) {
 	}
 }
 
+// Where the sentinel is not denied, no violation comes back. The barrier succeeds all the same, as the wait for it ends
+// before the barrier's own limit: the mark is cleared, and neither this send nor a later one is blind or waits again.
+// sentinelWait is left unset on purpose.
+func TestBarrierSucceedsWithoutASentinelViolation(t *testing.T) {
+	r := newRefusals()
+	const subj = "a.b"
+	flushes := 0
+	r.flush = func(context.Context) error { flushes++; return nil }
+	r.publish = func(context.Context, string) error { return nil }
+	r.markDirty(subj) // what a send that timed out leaves
+	ch, rel, err := r.begin(context.Background(), subj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := r.dirty[subj]; n != 0 {
+		t.Fatalf("%d marks left after the barrier", n)
+	}
+	r.note(violation(subj))
+	if !signalled(ch) {
+		t.Fatal("the send after the barrier is blind: a violation did not refuse it")
+	}
+	rel(true)
+	before, start := flushes, time.Now()
+	_, rel2, err := r.begin(context.Background(), subj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel2(true)
+	if d := time.Since(start); flushes != before || d > 500*time.Millisecond {
+		t.Fatalf("the next send ran %d more flushes and took %v", flushes-before, d)
+	}
+}
+
+// The same against a server, with a user that may publish everything.
+func TestBarrierClearsTheMarkForAUserThatMayPublishEverything(t *testing.T) {
+	f := newFixture(t, "ok")
+	p := admin.Permissions(taddr("s"))
+	p.Pub.Allow = []string{">"}
+	c, u := f.e.MintRaw(t, "s", *p)
+	if _, err := f.adm.Provision(context.Background(), taddr("s"), u, f.e.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	f.creds["s"], f.users["s"] = c, u
+	s := f.client(t, "s")
+	subj := taddr("ok").MailSubject()
+	var te *SendTimeoutError
+	if err := cancelledSend(s, "ok"); !errors.As(err, &te) {
+		t.Fatalf("send 1: %v", err)
+	}
+	if _, err := timedSend(s, "ok"); err != nil {
+		t.Fatalf("send 2: %v", err)
+	}
+	s.refusals.mu.Lock()
+	n := s.refusals.dirty[subj]
+	s.refusals.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d marks left after the barrier", n)
+	}
+	if took, err := timedSend(s, "ok"); err != nil || took > 500*time.Millisecond {
+		t.Fatalf("send 3: %v after %v", err, took)
+	}
+}
+
 // A settle that ends with its context still stops promptly.
 func TestSettleSentinelWaitIsBoundedByContext(t *testing.T) {
 	r := newRefusals()
