@@ -99,7 +99,7 @@ chown -R "$(stat -c %u:%g /out)" /out || rc=4
 exit $rc
 '
 VENUE="a throwaway docker container $NAME (image $DIGEST, linux/$ARCH, started with docker run --rm), run as an unprivileged user"
-docker run --rm --init --platform "linux/$ARCH" --name "$NAME" \
+docker run --rm --init --memory=8g --memory-swap=8g --platform "linux/$ARCH" --name "$NAME" \
   -v "$STAGE:/in:ro" -v "$OUT/home:/out" \
   -e AT011_COMMIT="$COMMIT" -e AT011_VERSION="$VERSION" -e AT011_PREV="$PREV" -e AT011_VENUE="$VENUE" \
   -e AT011_GHREPO="$GHREPO" -e AT011_PREV_SUMS="$PREVSUMS" \

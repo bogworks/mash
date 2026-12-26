@@ -23,20 +23,22 @@ runs:
     - name: go vet
       shell: bash
       run: go vet ./...
-    # -timeout 20m: under -race, scripts/releasecheck takes about 150 s on a Linux runner, past go test's default 10 m
-    # on a slow one. A real hang still fails.
+    # -timeout 30m: under -race, cmd/mashctl takes 440 to 1140 s on the Linux runners, and its policy build below passed
+    # 1200 s on the slowest, so 20 m is too short. A real hang still fails.
     # -count=1: the self-hosted runner keeps Go's test cache, which replays a stale pass for tests that read files Go
     # does not track (fixture repos, scripts/ci-changes, binaries they build), as scripts/releasecheck did (#1387).
+    # scripts/ci-test-parts is go test -count=1 -race, with the tests of cmd/mashctl, which one process runs one after the other,
+    # run as four processes side by side. It fails unless every test is in exactly one part (ADR 0275, on main).
     - name: go test
       shell: bash
       env:
         # The words internal to the maintainers (data through env): the standalone source scan in cmd/mash fails on any of them.
         MASH_FORBIDDEN_WORDS: ${{ inputs.forbidden-words }}
-      run: go test -count=1 -race -timeout 20m ./...
+      run: go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m ./...
     # The policy command is built only with the policy tag (ADR 0231; releases never link the engine), so the tagged
     # build is vetted and tested here too, or its path would never run.
     - name: go vet and go test with the policy tag
       shell: bash
       run: |
         go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
-        go test -count=1 -race -timeout 20m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+        go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/

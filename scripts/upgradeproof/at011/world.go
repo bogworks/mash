@@ -109,9 +109,10 @@ type runner struct {
 	natsDir    string
 	natsPID    int
 
-	inv    map[string]*invSet // by recipient address
-	before []inventory.Row    // Alice's listing before the upgrade, as mashctl gave it
-	evid   map[string]any     // what goes to evidence/
+	adminFirst bool               // the upgrade page begins with the administrator's steps
+	inv        map[string]*invSet // by recipient address
+	before     []inventory.Row    // Alice's listing before the upgrade, as mashctl gave it
+	evid       map[string]any     // what goes to evidence/
 }
 
 func (r *runner) baseEnv() []string {

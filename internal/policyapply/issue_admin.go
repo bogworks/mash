@@ -147,8 +147,9 @@ func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error)
 			e.IssuedAt = time.Time{}
 		case err != nil:
 			return nil, fmt.Errorf("issue history of key %s: %w", e.PublicKey, err)
-		case !found, t.Truncated:
-			// A key in the record with no history, or a capped one, cannot be shown complete.
+		case !found, t.Truncated, t.PushedOut:
+			// A key in the record with no history, or a capped one, cannot be shown complete. The same when unsigned
+			// entries may have pushed one out.
 			e.IssuedAt = time.Time{}
 		case t.Max.After(e.IssuedAt):
 			e.IssuedAt = t.Max.UTC()

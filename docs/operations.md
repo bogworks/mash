@@ -140,10 +140,12 @@ Before a command changes anything, `--dry-run` says what it would do: `mashctl e
 - publish its own heartbeat, `agents.hb.<owner>.<group>.<name>`, and answer SAP discovery;
 - subscribe to its own `agents.prompt` and `agents.status` subjects, to `$SRV.>` and to the owner's heartbeats, `agents.hb.<owner>.*.*`;
 - read and acknowledge its own inbox, `inbox-<owner>_<group>_<name>`, and read its own history;
-- read (never write) the directory;
+- read the directory, with no permission to write it;
 - hold its own lease and nothing else.
 
-It cannot read another endpoint's inbox, history or replies (each endpoint receives only under its own `_INBOX.<owner>.<flat key>` prefix, for example `_INBOX.alice.alice_dev_design`), take another endpoint's address, write the directory, create or delete consumers, or delete or purge any stream. It holds no response permission, because NATS grants that for any reply subject an endpoint receives; replies may only go to `_INBOX.<owner>.>` subjects, the reply inboxes of its own owner, so an endpoint of another owner can neither answer your discovery or presence probes nor forge into them. The integration tests assert each of these denials against a real server.
+It cannot read another endpoint's inbox, history or replies (each endpoint receives only under its own `_INBOX.<owner>.<flat key>` prefix, for example `_INBOX.alice.alice_dev_design`), take another endpoint's address, create or delete consumers, or delete or purge any stream. It holds no response permission, because NATS grants that for any reply subject an endpoint receives; replies may only go to `_INBOX.<owner>.>` subjects, the reply inboxes of its own owner, so an endpoint of another owner can neither answer your discovery or presence probes nor forge into them. The integration tests assert each of these denials against a real server.
+
+It has no permission to write the directory either, and the tests assert that too. An endpoint can still overwrite or delete another's record ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)). mash refuses a record that another endpoint wrote, because the administrator's key did not sign it.
 
 ### An endpoint on another machine
 
@@ -238,13 +240,52 @@ There is no policy file; see [mashctl.md](mashctl.md).
 
 `mashctl` keeps a record of every user JWT it issues in the `mash-issued` KV bucket (key: the user's public key; value: public key, address, owner, kind, tags, generation, issue time, purpose, and the revocation time once mash has revoked the key). It exists so a user JWT signed outside `mashctl`, for example with a copy of the account signing key, can be found. The commands are in [mashctl.md](mashctl.md#the-issue-record).
 
-- **Who writes it.** Only the admin connection `mashctl` holds. Endpoint users have no permission on `$KV.mash-issued.>` or on the stream's `$JS.API` subjects, not even to read, and a test asserts that no permission list mash makes grants anything on it. The stream is created by `mashctl init` (or on first use, over the admin connection) with file storage, no TTL, a history of 64 revisions per key (the most a KV bucket allows: the last 64 revisions of a key are kept, and a key is re-recorded only when a credential is reissued under it; a bucket from the first version, with 8, is accepted and `mashctl init` raises it to 64 without losing a record), a size cap of 8 MiB (one more stream, and 8 MiB more disk, in the account's [limits](#account-limits)), discard-new when full (a full bucket refuses new issues instead of losing a record), and rollup, message delete and purge refused. mash verifies these on use and refuses to write to a bucket that was made otherwise (`recreate it as mashctl init makes it, copying its records`). A holder of the admin creds can still write the bucket, so the record protects against signing-key copies, not against the admin creds ([Who holds which key](security/threat-model.md#10-who-holds-which-key)).
+- **Who writes it.** Only the admin connection `mashctl` holds has permission to. An entry that an endpoint wrote all the same is ignored, because the administrator's key did not sign it ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)). Endpoint users have no permission on `$KV.mash-issued.>` or on the stream's `$JS.API` subjects, not even to read, and a test asserts that no permission list mash makes grants anything on it. The stream is created by `mashctl init` (or on first use, over the admin connection) with file storage, no TTL, a history of 64 revisions per key (the most a KV bucket allows: the last 64 revisions of a key are kept, and a key is re-recorded only when a credential is reissued under it; a bucket from the first version, with 8, is accepted and `mashctl init` raises it to 64 without losing a record), a size cap of 8 MiB (one more stream, and 8 MiB more disk, in the account's [limits](#account-limits)), discard-new when full (a full bucket refuses new issues instead of losing a record), and rollup, message delete and purge refused. mash verifies these on use and refuses to write to a bucket that was made otherwise (`recreate it as mashctl init makes it, copying its records`). A holder of the admin creds can still write the bucket, so the record protects against signing-key copies, not against the admin creds ([Who holds which key](security/threat-model.md#10-who-holds-which-key)).
 - **What the check sees.** The `keys` check of `mashctl doctor` sends the system account's `$SYS.REQ.SERVER.PING.CONNZ` request with `auth` on and the MASH account as filter. For a JWT user the server reports the user's public key as `authorized_user`, plus the connection's name, the key that signed its JWT (`issuer_key`) and its tags; the connection's JWT also comes back and is never read or printed. A request asks for up to 8192 connections, so a typical scan is one reply; the rest of a larger server's connections are read with further requests to that server's own subject (offset and limit). Pages are separate snapshots, so a connection closing or opening between two pages can shift the list: the scan of a server is accepted only when the connections collected (by connection id) match the total the server reports on its first and last page with none repeated, is made again up to 3 times otherwise, and a server that still does not reconcile counts as one that did not answer (the check fails with the reason). No key is exempt from the check: the admin user must be in the record (`mashctl init` records it), and the system account's users never appear in the MASH account's connection list. Connections of other accounts are not asked for.
 - **How a connection is named.** `mash serve` and the plugin connect as `mash <owner.group.name>` (for example `mash acme.ops.e01`), so `/connz` and `nats-top` tell endpoints of one name in different groups apart; `mashctl` connections are named `mashctl-...`.
 - **What it does not see.** Only connections open when the check runs: a user that connected and left between checks is not seen, so run it on a schedule and after a key leak. It does not see a user that has not connected. It cannot tell a server that is down from one that has no connections except by the server set: list every server under `servers` in `config.json`, or the `keys` row fails (exit 1) with the reason.
 - **Complete history.** The stream's metadata key `mash_issued_history` says whether a key's retained revisions can be trusted to be all of them: `full` for a bucket created at 64, `raised:N:S` written once by `mashctl init --config` when it raises an older bucket from N (S is the stream's last sequence, read after the limit is raised; if the marker write fails, `init` reports the error, the limit stays raised and the bucket has no marker, so the legacy rule applies until `init` is run again), none for a bucket from before the marker. `endpoint delete` refuses to revoke a key whose history is not shown complete (8 or more revisions with no marker; N or more at or below S after a raise), and say to revoke it by hand in the account JWT only after checking where it was issued. Run `mashctl init` on an older deployment so a later raise is marked; a raise already done without a marker cannot be marked afterwards.
 - **Revoked keys.** `endpoint delete` and `endpoint reissue` set `revoked_at` on the key's entry after the revocation succeeds (best effort: a failure is a warning on stderr, and the revocation stands). A key that is recorded as revoked and still connected is reported as `1 revoked key is still connected` and `doctor` exits 1, because the revocation did not take effect: check that every server holds the account JWT with the revocation, and revoke the key again. `doctor` also fails the `keys` check when not every server answered, or when the issue record is missing; with no `system_creds` in the configuration it reads nothing, and that is a FAIL under `--audit-users` and a warning otherwise. A key revoked outside `mashctl` (nsc) is not marked, so it is not reported this way.
 - **After a finding.** The finding, which only `mashctl doctor --audit-users` reports, names the key. If the signer is a key that should not sign users, remove it from the account (with the tool that added it), replace the credentials of the endpoints it signed, and revoke the unknown key in the account JWT. A key that is yours but predates the record is recorded when its credential is next reissued (`mashctl endpoint reissue`).
+
+## Signed records
+
+The directory says which key belongs to an endpoint. `mashctl` signs every record it writes there with the account's key, and `mash` and `mashctl` use a record only if that signature is good. The signature covers the record's place as well as its content, so a record copied to another endpoint does not count. The entries of the issue record and of the retired names are signed the same way.
+
+A `mashctl` before 0.6.6 signed none of this. The script `signrecords` signs what it left, once ([how to run it](compatibility.md#upgrading-from-065-to-066)). It believes no record by itself. The key of an endpoint must come from one of these:
+
+- the signed issue record;
+- a credentials file: `<address>.creds` in the configuration folder, or one you name with `-creds FILE`;
+- a public key you give: `-key ADDRESS=KEY`;
+- the credential of a connected session, as the server reports it.
+
+A credential counts only if a key that `mashctl` holds signed it, it names that endpoint, and it is not cancelled. An endpoint that no source names is listed and not signed: start its session, or give its credentials file, and run the script again. Where a record names another key than its credential, or two sources disagree, the script stops and names both keys. It takes the note, role, host, labels, description and capabilities as they stand; nothing confirms them, so look at them with `mashctl endpoint show`. A run may take 5 minutes. When the script says that the time ran out, give it more, such as `-timeout 30m`.
+
+**A damaged record.** `mash status` and `mashctl doctor` name an endpoint whose record is damaged, and `mashctl` changes nothing on it. You can delete the endpoint ([below](#removing-an-endpoint)). To write a new record instead:
+
+```sh
+go run github.com/bogworks/mash/scripts/signrecords@v0.6.6 -address acme.dev.design
+```
+
+The endpoint keeps its credentials, its mail and its state: a suspended one stays suspended. The note, role, host, labels, description and capabilities are empty afterwards; set them again with `mashctl endpoint set`.
+
+A run without `-address` names a damaged record, leaves it as it is, signs the others and exits 1.
+
+**An entry that is not the name of an endpoint.** The server can hold an entry such as `a/b` in the directory. The script, `mashctl endpoint list` and `mashctl doctor` name it and go on with the others; no endpoint uses it, and no `mashctl` command removes it. You can remove it with the [`nats` command](nats-server.md) and the administrator's credentials, but only if its name has at most 255 characters, all of them letters, digits or one of `-` `/` `_` `=` `.`. For a server that the setup script made:
+
+```sh
+DIR=$HOME/mash-nats      # the folder the script made (its --dir)
+PORT=4222                # the port the script printed
+ENTRY='a/b'              # the name, as the list shows it
+nats --server "tls://127.0.0.1:$PORT" --tlsca "$DIR/ca.pem" --creds "$DIR/creds/mashadmin.creds" \
+    request '$JS.API.STREAM.PURGE.KV_mash-directory' "{\"filter\":\"\$KV.mash-directory.$ENTRY\"}"
+```
+
+The answer has `"success":true,"purged":1`. With `"purged":0` nothing has that name. Check the name before you run it: a purge of an endpoint's own record takes the endpoint out of the directory.
+
+**Any other name**, such as `*`, `a.*` or `a~b`: leave the entry where it is, and never put its name into the command above. There `*` and `>` stand for every name they match, so `*` would take all endpoints out of the directory, and other characters can change the command itself. Such an entry does no harm. `mashctl endpoint list` names it; the script and `mashctl doctor` mention it and do not fail because of it.
+
+**One endpoint stops every run.** Someone who holds an endpoint's credentials can put another key into a record that is not signed yet, again and again, and the script writes nothing while a record names another key than its credential. Then sign the endpoints one by one with `-address`, the one that does the damage too, and delete that one with `mashctl endpoint delete`.
 
 ## Removing an endpoint
 
@@ -256,9 +297,29 @@ mashctl endpoint delete alice.dev.design --dry-run   # say what would happen; ch
 
 `mashctl endpoint delete` revokes the endpoint's NATS user in the same command. It needs the operator and account keys in the key store and the system account credentials (`system_creds` in `config.json`; the servers are those listed under `servers`). The revocation is added to the account JWT by user key and time, signed with the operator key, pushed to every server, and proved on every server (by the record each applies, or by its stored record where the account is not loaded); a connected user is closed when the server takes the update. It happens before anything is removed, so a revocation that fails or cannot be confirmed (no key store, no system credentials, a server that did not acknowledge) refuses the command with the endpoint intact; running it again is safe. A revoked key stays revoked, so a name that comes back needs a new user key. The account JWT is replaced whole and the resolver has no compare-and-set, so account changes (`endpoint delete`, `endpoint reissue`) are serialised only per key directory: two operators with separate key directories must not run them at the same moment, or the later push can erase the earlier one's change (including a revocation). Run them from one operator at a time.
 
+A damaged record does not stop the command. The key to cancel then comes from the signed issue record, the endpoint's credentials file or its connected session, never from the record. When these name more than one key, all of them are cancelled first, and the result says how many. When none names a key, the command refuses and changes nothing. It also refuses when the keys they name are all cancelled and the endpoint may have a newer one ([below](#a-key-that-the-issue-record-hides)). The same holds for an endpoint that has no record and whose entry in the retired names is not signed.
+
+Without a usable record the command reads the whole issue record, to which anyone with an endpoint's credentials can add entries. When it says that the issue record could not be read in time, give it more, such as `MASH_ADMIN_TIMEOUT=30m`; the signing script takes `-timeout 30m`. The reading may use a third of that time. With the issue record filled to its 8 MiB limit (159,000 entries) and 36 ms for each request, a delete took 6 and a half minutes.
+
 Deleting an endpoint fences the name, then removes the directory record and the inbox stream. The fence is a tombstone in the endpoint's lease key: a session still running under the name stops at its next lease refresh (within 30 seconds), and one starting up is refused, instead of either taking the name back. The tombstone expires with the lease TTL (90 seconds), and creating the name again clears it at once. Endpoint create and delete hold the name's lock ([ADR-0048](decisions/0048-limit-changes-take-a-per-stream-kv-lock-with-expiry.md), see [Limits](#limits)) for their whole run, so a second admin working on the same name waits for the first to finish (up to 20 s, then "try again") and cannot have its new endpoint fenced or its inbox deleted by it. Until the user is revoked, mail it sends still reaches the inbox, but is `[unknown-signer]` because its key is no longer in the directory: serve refuses and counts it unless `accept_unverified` is set. Mail serve had already judged and kept before the sender was deleted stays readable, labelled `[unknown-signer]`.
 
 `mashctl endpoint delete ADDRESS` replaces `NAME.creds` with a marker `NAME.creds.deleted` (`.deleted.1`, `.deleted.2` if that name is taken) so a creds file is never in the way of a new one and mash does not count it as installed; the marker keeps the endpoint's name and its JWT only, no key. A creation killed mid-run can leave a creds file or an inbox with no complete record; `mashctl doctor` shows an inbox with no record, and delete the creds file by hand. A killed `endpoint delete` finishes when you run the same command again; a killed `endpoint create` finishes the same way.
+
+### A key that the issue record hides
+
+The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, such a key may be another one of this endpoint. `mashctl endpoint delete` then cancels the keys that it knows, removes nothing and names the others. A key that the signed directory record of another endpoint names is not among them. A cancelled key can be among them: a renewal may have given it a credential that is newer than the cancellation.
+
+Choose the key that the endpoint's credentials file or its owner names. If nothing names one, take any of them. Then:
+
+```sh
+KEY=U...    # the key you chose
+go run github.com/bogworks/mash/scripts/signrecords@v0.6.6 -address acme.dev.design -key acme.dev.design=$KEY
+mashctl endpoint delete acme.dev.design
+```
+
+The first command makes it the endpoint's key again, the second cancels it and removes the endpoint. A key that never belonged to anyone does no harm there.
+
+This works for one key: the name is retired afterwards, and the script refuses a retired name. It refuses it too when an earlier `endpoint delete` stopped part-way; the next one then finishes the removal, names such keys and exits with 1. **A key that was named and that you did not choose keeps working if it was ever a real one of this endpoint.** This takes all three together: the endpoint was reissued, the credentials file with that key is not here, and nothing is connected with it.
 
 ### Creating and deleting endpoints
 
@@ -275,7 +336,7 @@ A refusal (the name rule, an address already in the directory, a retired address
 
 Deleting an endpoint also burns a retired marker for its address: one key, the flat key `owner_group_name`, in the `mash-retired` bucket. The marker has two states:
 
-1. The marker is written as `pending` first, before the endpoint's user is revoked and before anything is purged. A bucket that is full or failing makes the command fail at this point, with nothing revoked and nothing removed.
+1. The marker is written as `pending` first, before the endpoint's user is revoked and before anything is purged. A bucket that is failing makes the command fail at this point, with nothing revoked and nothing removed. A bucket that is full does not: the user is revoked without a marker, nothing is removed, and the command exits non-zero and says to raise the bucket's max bytes and delete again. Until then the directory record keeps the name taken, and `mashctl doctor` names the endpoint.
 2. The user is revoked, the lease is fenced, the directory record is purged (with the record's revision, so a changed or replaced record is never removed).
 3. After the purge the marker is made `final` (an update with a revision check; the first retired time is kept).
 
@@ -283,7 +344,7 @@ A `pending` marker blocks creating the name exactly like a `final` one: `INV-002
 
 The bucket is checked wherever it is opened (`init`, `endpoint create`, `endpoint delete`) and the command refuses when it has a TTL (a TTL would expire markers and let a retired name come back) or a history other than the configured one, or when its stream evicts messages (a discard policy other than new, a message-age limit or a message-count cap), since a full bucket must refuse a write rather than drop a marker; the message says to fix or recreate the bucket, and mash never changes an existing bucket for this. Provisioning also refuses when the bucket has no room left for one more marker, because the later deprovision could not retire the name.
 
-What an auditor sees: a `final` marker is a retired name; a `pending` marker is a retirement that was started and not finished (the record may still be present, with its user revoked or about to be). A pending marker that stays pending is a removal to finish by running `endpoint delete` again. `mashctl doctor` fails the `endpoints` check for a pending marker (rerun `endpoint delete` for it) and warns when the bucket is at or over 50% of its 64 MiB cap ([doctor.md](doctor.md#endpoints)). No bucket means no retirement was ever recorded.
+What an auditor sees: a `final` marker is a retired name; a `pending` marker is a retirement that was started and not finished (the record may still be present, with its user revoked or about to be). A pending marker that stays pending is a removal to finish by running `endpoint delete` again. `mashctl doctor` fails the `endpoints` check for a pending marker (rerun `endpoint delete` for it) and for an endpoint whose key is cancelled while its record is still there, and warns when the bucket is at or over 50% of its 64 MiB cap ([doctor.md](doctor.md#endpoints)). No bucket means no retirement was ever recorded.
 
 Unlike the lease tombstone above, the marker has no TTL, so the refusal does not lapse after 90 seconds. Nothing in mash deletes a marker except a pending one whose retirement did not happen, and there is no command to release one: a release would need a ruling from the contract and an audit record, neither of which exists yet. An address with no directory record is not burned, so a mistyped `endpoint delete` retires nothing. Endpoint users have no permission on the bucket.
 

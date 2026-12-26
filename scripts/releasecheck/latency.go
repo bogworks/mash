@@ -848,7 +848,7 @@ func measureLatencies(ctx context.Context, bin string, spec serveSpec, hasHook, 
 		return latencies{}, op(err)
 	}
 	defer nc.Close()
-	adm, err := admin.New(nc, ne.Owner)
+	adm, err := admin.New(nc, ne.Owner, ne.AccountKey())
 	if err != nil {
 		return latencies{}, op(err)
 	}

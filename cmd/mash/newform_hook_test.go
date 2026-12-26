@@ -39,7 +39,7 @@ func provisionNewForm(t *testing.T, e *testenv.Env, owner, group, instance strin
 	if _, err := s.CreateOrUpdateConsumer(ctx, store.ConsumerConfig()); err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func cliAsQuiet(env map[string]string, args ...string) string {
 // directory, each hook drains and shows only its own endpoint's mail, and each serve acks only its own.
 func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,20 +58,20 @@ func (a *Admin) EndpointState(ctx context.Context, addr sap.Address, withWaiting
 			}
 		}
 	}
-	lease, err := a.js.KeyValue(ctx, store.LeaseBucket)
+	_, err = a.js.KeyValue(ctx, store.LeaseBucket)
 	switch {
 	case errors.Is(err, jetstream.ErrBucketNotFound):
 		return st, nil
 	case err != nil:
 		return st, fmt.Errorf("mash: lease bucket: %w", err)
 	}
-	e, err := lease.Get(ctx, name)
+	lease, err := a.readLease(ctx, name)
 	switch {
 	case errors.Is(err, jetstream.ErrKeyNotFound):
 	case err != nil:
 		return st, fmt.Errorf("mash: lease %s: %w", name, err)
 	default:
-		st.Online = !isTombstone(e.Value())
+		st.Online = !isTombstone(lease)
 	}
 	return st, nil
 }
