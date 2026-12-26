@@ -945,7 +945,8 @@ type NameLock struct {
 // the lock protects that Admin does not make itself, such as a file.
 func (n NameLock) Check(ctx context.Context) error { return n.l.check(ctx) }
 
-// WithNameLock takes name's lock, runs fn with a context that ends before the lock expires and releases the lock. fn
+// WithNameLock takes name's lock, extends it while fn runs and releases it. The context of fn ends before the lock expires,
+// when it could not be extended. fn
 // does its reads and writes through UserOfLocked and SetUserLocked (the lock is not reentrant: SetUser or UserOf inside
 // fn would wait for it) and re-checks the lock with Check before any write of its own. An error from fn that is the
 // context ending because the lock was about to expire is worded to say so.
@@ -953,7 +954,7 @@ func (a *Admin) WithNameLock(ctx context.Context, addr sap.Address, fn func(ctx 
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("mash: name lock: %w", err)
 	}
-	lk, err := a.lockStream(ctx, addr.Flat())
+	lk, err := a.lockRefreshed(ctx, addr.Flat())
 	if err != nil {
 		return err
 	}
@@ -1100,7 +1101,7 @@ func (a *Admin) Deprovision(ctx context.Context, addr sap.Address) (err error) {
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("mash: deprovision: %w", err)
 	}
-	lk, err := a.lockStream(ctx, addr.Flat())
+	lk, err := a.lockRefreshed(ctx, addr.Flat())
 	if err != nil {
 		return err
 	}
@@ -1396,7 +1397,7 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 	}
 	// The name's lock covers the read, the record delete, the fence and the inbox delete: a Provision of the same
 	// name waits for all of it, so it can never be fenced or have its inbox deleted by this call (ADR-0047).
-	lk, err := a.lockStream(ctx, name)
+	lk, err := a.lockRefreshed(ctx, name)
 	if err != nil {
 		return err
 	}
