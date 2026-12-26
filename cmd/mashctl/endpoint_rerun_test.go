@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/mint"
@@ -384,6 +388,18 @@ func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 		{"another-address", func(t *testing.T, a sap.Address, out, pub string) {
 			mustWrite(t, out, encode(base.withJWT(a.String(), sign(ad("elsewhere"), pub))))
 		}},
+		{"another-outer-address", func(t *testing.T, a sap.Address, out, pub string) {
+			raw, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := joinfile.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.Address = ad("elsewhere").String()
+			mustWrite(t, out, encode(j))
+		}},
 		{"with-a-seed", func(t *testing.T, a sap.Address, out, pub string) {
 			mustWrite(t, out, encode(base.withCreds(a.String(), []byte("creds"))))
 		}},
@@ -484,5 +500,157 @@ func TestEndpointReissueNoRoomCancelsNoEarlierKey(t *testing.T) {
 	}
 	if !w.accepts(creds) || w.key(againAlice) != cur {
 		t.Error("something was changed")
+	}
+}
+
+// keptRun is a stopped reissue that left its join file, with a supplied key or a staged one.
+func keptRun(t *testing.T, h *fleetEnv, a sap.Address, staged bool) (args []string, out, pub string) {
+	t.Helper()
+	if !staged {
+		return stoppedPublicKeyReissue(t, h, a)
+	}
+	args, out = stoppedRun(t, h, "reissue", a, true)
+	return args, out, userOf(t, h, a)
+}
+
+// nameLockFree reports whether the name's lock of a can be taken now.
+func nameLockFree(h *fleetEnv, a sap.Address) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	return h.adminOf().WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
+}
+
+// A renewal that ends after the rerun first read the revocations, and before it decides to keep the join file, has
+// cancelled that file: it is written again. The renewal takes the lock of the output, which the rerun holds here, so
+// its record and its revocation are made directly.
+func TestEndpointReissueCancelledBeforeTheJoinFileIsKept(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("kept")
+			args, out, pub := keptRun(t, h, a, staged)
+			iatOf := func() int64 {
+				if staged {
+					return outIat(t, out, a, true)
+				}
+				return userJWTOf(t, out).IssuedAt
+			}
+			iat := iatOf()
+			prevWait := epLockWait
+			epLockWait = 100 * time.Millisecond
+			t.Cleanup(func() { epLockWait = prevWait })
+			ran := 0
+			epBeforeKeepCheck = func() {
+				ran++
+				if _, err := epLock(h.creds(a) + ".lock"); !errors.Is(err, errEpBusy) {
+					t.Errorf("the output lock is not held: %v", err)
+				}
+				if !nameLockFree(h, a) {
+					t.Error("the name lock is held already")
+				}
+				h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+				fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+				read, first := keyRevokedAt, true
+				keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, p string, rr revRead) (apply.KeyRevocationTimes, error) {
+					if first && nameLockFree(h, a) {
+						t.Error("the revocation was read without the name lock")
+					}
+					first = false
+					return read(ctx, cfg, env, servers, p, rr)
+				}
+				passSecond(iat)
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			so, se, code := h.run(args...)
+			if code != 0 || ran != 1 || !gone(t, out+".pending") {
+				t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+			}
+			if now := iatOf(); now <= iat {
+				t.Errorf("iat %d is not later than the revocation %d", now, iat)
+			}
+			if fileMode(t, out) != 0o600 {
+				t.Error("mode")
+			}
+		})
+	}
+}
+
+// When the read under the name lock fails, the rerun refuses: the join file and the .pending file stay.
+func TestEndpointReissueKeptJoinFileUnknown(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("unread")
+			args, out, _ := keptRun(t, h, a, staged)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) { return false, errors.New("no answer") })
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			so, se, code := h.run(args...)
+			want := "cannot tell whether the public key"
+			if staged {
+				want = "cannot tell whether the staged key"
+			}
+			if code != 1 || so != "" || !strings.Contains(flat(se), want) || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+			}
+			if gone(t, out) || gone(t, out+".pending") {
+				t.Error("a file is gone")
+			}
+		})
+	}
+}
+
+// The marker of a --public-key run goes only once the directory record is confirmed: a run stopped before that, or one
+// that could not confirm, is finished by the same command, which leaves the join file as it is.
+func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
+	for _, rerun := range []bool{false, true} {
+		for _, stop := range []string{"killed", "unconfirmed"} {
+			t.Run(map[bool]string{false: "first run ", true: "rerun "}[rerun]+stop, func(t *testing.T) {
+				h := newFleetEnv(t)
+				fakeRevoke(t, nil)
+				a := ad("marker")
+				var args []string
+				var out string
+				if rerun {
+					args, out, _ = stoppedPublicKeyReissue(t, h, a)
+				} else {
+					h.seed(a)
+					_, file, _ := epKey(t, t.TempDir(), "k")
+					out = filepath.Join(t.TempDir(), "x.join")
+					args = []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+				}
+				if stop == "killed" {
+					if code := killAt(h, &epBeforeVerify, args...); code != -1 {
+						t.Fatalf("not stopped: %d", code)
+					}
+				} else {
+					epVerifyFail = func() error { epVerifyFail = nil; return errors.New("timeout") }
+					t.Cleanup(func() { epVerifyFail = nil })
+					if so, se, code := h.run(args...); code != 1 || !strings.Contains(flat(se), "could not be confirmed") {
+						t.Fatalf("%d %q %q", code, so, se)
+					}
+				}
+				if gone(t, out+".pending") {
+					t.Fatal("the marker is gone")
+				}
+				was, err := os.ReadFile(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+					t.Fatalf("%d %q %q", code, so, se)
+				}
+				if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, was) {
+					t.Errorf("the join file changed (%v)", err)
+				}
+			})
+		}
 	}
 }
