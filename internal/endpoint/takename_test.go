@@ -345,14 +345,13 @@ func TestTakeNameAsTheSameSession(t *testing.T) {
 	wantHolds(t, f, e)
 }
 
-// A program that gives no identity, or that finds a holder that gave none, never takes the name over: the two have the
-// same parent here, as two programs under one session do. The identities are the ones the commands build.
+// A program that gives no identity, or that finds a holder that gave none, never takes the name over, and neither does
+// one whose parent cannot be read. The identities are fixed ones: the two have the same parent, as two programs under
+// one session do, except where it is unknown.
 func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
 	for _, session := range []string{"sess-1", ""} {
-		id := ParentSession(session)
-		if id.PPID == "" || id.PStart == "" {
-			t.Fatalf("no parent identity: %+v", id)
-		}
+		id := SessionIdent{PPID: "4242", PStart: "1", Session: session}
+		unknown := SessionIdent{Session: session} // what ParentSession gives when the parent cannot be read
 		none := SessionIdent{}
 		for _, tc := range []struct {
 			name          string
@@ -362,6 +361,7 @@ func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
 			{"the holder gave one", &id, nil},
 			{"the second gives one", nil, &id},
 			{"the holder gave an empty one", &none, &id},
+			{"neither could read its parent", &unknown, &unknown},
 		} {
 			t.Run(tc.name+", session "+session, func(t *testing.T) {
 				f := newFixture(t, "a")

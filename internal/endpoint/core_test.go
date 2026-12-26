@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type confirmCounter struct{ n int }
@@ -105,5 +106,65 @@ func TestConfirmNeedsTheName(t *testing.T) {
 	e.loseOwn(&LeaseLostError{Key: e.key})
 	if err := e.Confirm(context.Background(), m); err == nil || m.n != 1 {
 		t.Fatalf("after the lease is lost: %v, acks %d", err, m.n)
+	}
+}
+
+// Another session holds the lease and the watch has not noticed: with no kept verdict, Confirm reads the lease itself,
+// returns an error and does not acknowledge.
+func TestConfirmRefusesATakeoverTheWatchHasNotNoticed(t *testing.T) {
+	bigRefresh(t)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := &confirmCounter{}
+	if err := e.Confirm(context.Background(), m); err != nil || m.n != 1 {
+		t.Fatalf("with the name: %v, acks %d", err, m.n)
+	}
+	putLease(t, f, tkey("a"), leaseValue{Instance: "third", Host: "elsewhere", PID: "1", Since: "x"})
+	setLiveGet(e, nil) // drops the kept verdict; the read stays the real one
+	if e.leaseGone.Load() {
+		t.Fatal("the watch must not have noticed (it polls hourly)")
+	}
+	if err := e.Confirm(context.Background(), m); err == nil || m.n != 1 {
+		t.Fatalf("after the takeover: %v, acks %d", err, m.n)
+	}
+}
+
+// Right after Close a verdict confirmed just before is still kept: Confirm refuses all the same.
+func TestConfirmRefusesAfterClose(t *testing.T) {
+	setVar(t, &leaseConfirmFor, time.Hour)
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := &confirmCounter{}
+	if err := e.Confirm(context.Background(), m); err != nil || m.n != 1 {
+		t.Fatalf("with the name: %v, acks %d", err, m.n)
+	}
+	e.Close()
+	if err := e.Confirm(context.Background(), m); err == nil || m.n != 1 {
+		t.Fatalf("after Close: %v, acks %d", err, m.n)
+	}
+}
+
+// A name given up and taken again, as after a TakeName that failed once it had the lease, confirms again.
+func TestConfirmAfterTheNameIsTakenAgain(t *testing.T) {
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.stopLease()
+	e.leaseKV = nil
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := &confirmCounter{}
+	if err := e.Confirm(context.Background(), m); err != nil || m.n != 1 {
+		t.Fatalf("with the name again: %v, acks %d", err, m.n)
 	}
 }

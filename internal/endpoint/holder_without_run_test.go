@@ -192,3 +192,31 @@ func TestLateLossAfterDropName(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A lease goroutine that outlives DropName may still read the session identity, while DropName and TakeNameAs write it
+// (run with -race). The reader here is bare: a real one mostly gets ordered after the writes by what the NATS client
+// and encoding/json share, and then the race detector sees nothing.
+func TestIdentityReadBesideDropNameAndTakeName(t *testing.T) {
+	needMachine(t) // another machine's holder is not looked at for the identity
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	ctx := context.Background()
+	if err := e.TakeName(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		lv := leaseValue{Instance: "other", Machine: ourMachine()}
+		for !stop.Load() {
+			e.sameSession(lv)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	defer func() { stop.Store(true); <-ended }()
+	e.DropName()
+	if err := e.TakeNameAs(ctx, SessionIdent{PPID: "4242", PStart: "1", Session: "next"}); err != nil {
+		t.Fatal(err)
+	}
+}

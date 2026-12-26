@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -567,6 +569,45 @@ func TestAskConnectionLostBetweenPieces(t *testing.T) {
 				t.Error("a second prompt")
 			}
 		})
+	}
+}
+
+// The whole answer has come and the connection goes down for good before Prompt has returned: the answer is whole.
+func TestAskConnectionLostAfterTheWholeAnswer(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	sent := make(chan struct{}, 1)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		_ = ep.Reply(p.RequestID, "whole", true)
+		_ = ep.Conn().Flush()
+		sent <- struct{}{}
+	})
+	g := newGate(t, d.env.URL)
+	a.Servers = []string{g.url}
+	e := openOK(t, a)
+	var answer partial
+	answer.mu.Lock() // holds Prompt at the piece, with the end behind it
+	unlock := sync.OnceFunc(answer.mu.Unlock)
+	defer unlock()
+	ctx := within(t, 40*time.Second)
+	out := make(chan error, 1)
+	go func() { out <- e.prompt(ctx, sap.KeyOf(peer), "x", &answer) }()
+	select {
+	case <-sent:
+	case err := <-out:
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // for the answer and its end to arrive
+	g.set(gateRefuses)
+	eventually(t, "down", e.ep.Down)
+	unlock()
+	if err := <-out; err != nil {
+		t.Errorf("%v", err)
+	}
+	if got := answer.take(); got != "whole" {
+		t.Errorf("answer %q", got)
 	}
 }
 

@@ -46,8 +46,14 @@ func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
 	if e.leaseKV == nil {
 		return fmt.Errorf("mash: %s does not hold its name; the message is not acknowledged", e.Display())
 	}
-	if !e.mayAck(pending{}) {
+	if e.givenUpLease() || !e.mayAck(pending{}) {
 		return fmt.Errorf("mash: %s's name is not confirmed held; the message is not acknowledged", e.Display())
 	}
 	return m.DoubleAck(ctx)
+}
+
+// givenUpLease reports whether stopLease has given up the lease last taken.
+func (e *Endpoint) givenUpLease() bool {
+	done := e.givenUp.Load()
+	return done != nil && *done == e.leaseDone
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,8 +42,11 @@ func TestServeLeaseNamesTheClaudeSession(t *testing.T) {
 		e, err := leaseKV(t, w).Get(context.Background(), tAddr("a").Flat())
 		return err == nil && json.Unmarshal(e.Value(), &lv) == nil
 	})
-	if lv.Session != "S-lease" || lv.PPID != fmt.Sprint(c.pid) || (runtime.GOOS == "linux" && lv.PStart == "") {
+	if lv.Session != "S-lease" || lv.PPID != fmt.Sprint(c.pid) {
 		t.Fatalf("lease identity %+v, want session S-lease and parent %d", lv, c.pid)
+	}
+	if start, ok := startOf(t, c.pid); ok && lv.PStart != start {
+		t.Fatalf("lease parent start %q, want %q, the start of pid %d", lv.PStart, start, c.pid)
 	}
 }
 

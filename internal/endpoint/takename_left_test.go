@@ -282,3 +282,39 @@ func TestDropNameWithTheRefreshStuckInALogLine(t *testing.T) {
 	}
 	wantHolds(t, f, e)
 }
+
+// The endpoint's own leftover lease has its launch token: taking it back says nothing of a shared token.
+func TestTakeNameOfItsOwnLeaseWarnsOfNoSharedToken(t *testing.T) {
+	f := newFixture(t, "a")
+	cfg := f.cfg("a")
+	cfg.LaunchToken = "tok-1"
+	e, err := OpenClient(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	var said bytes.Buffer
+	e.log = log.New(&said, "", 0)
+	e.plainLog = e.log
+	own := leaseValue{Instance: e.instance, Host: "h", PID: "1", Since: "x", LaunchToken: cfg.LaunchToken}
+	putLease(t, f, tkey("a"), own)
+	e.leaseMayBeStored = true // as a release that failed leaves it
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if said.Len() != 0 {
+		t.Errorf("taking back its own lease said %q", said.String())
+	}
+	e.DropName()
+	said.Reset()
+	other := own
+	other.Instance = "other"
+	putLease(t, f, tkey("a"), other)
+	var held *LeaseHeldError
+	if err := e.TakeName(context.Background()); !errors.As(err, &held) {
+		t.Fatalf("TakeName of a name another holds: %v", err)
+	}
+	if !strings.Contains(said.String(), "MASH_LAUNCH_TOKEN is shared") {
+		t.Errorf("a shared token was not warned of: %q", said.String())
+	}
+}

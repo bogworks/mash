@@ -86,13 +86,16 @@ func (e *RefusedError) Is(target error) bool {
 // a timeout.
 //
 // Residual limit: the sentinel closes the window only for an account that denies it. Every permission set mash issues
-// allows publishing only to agents.*, $SRV, $JS, $KV and _INBOX.<owner> subjects, so _MASH.settle.* is denied. For
-// credentials that do not deny it (a broad admin user), or when the sentinel cannot be sent, no violation comes
-// back: the wait ends at sentinelCap and falls back to the older timer-bounded settle (the count of connection errors
-// seen unchanged for two ticks, at most settleCap), which narrows the window and does not close it: a violation still
-// queued behind a slow handler for longer than that can be taken for a later send's. The refusal error carries the
-// send's idempotency key, so acting on such a false refusal by retrying with that key is harmless: it sends at most
-// once within the duplicate window.
+// allows publishing only to agents.*, $SRV, $JS, $KV and _INBOX.<owner> subjects, so _MASH.settle.* is denied. For a
+// user that may publish everything, which mash never issues, no violation comes back, and the wait for it lasts until
+// the barrier's own limit: the barrier fails and the mark stays. After one send that timed out, each later one on that
+// subject waits up to 2 s and reports no definite refusal.
+//
+// When the sentinel cannot be sent, the barrier falls back to the older timer-bounded settle (the count of connection
+// errors seen unchanged for two ticks, at most settleCap), which narrows the window and does not close it: a violation
+// still queued behind a slow handler for longer than that can be taken for a later send's. The refusal error carries
+// the send's idempotency key, so acting on such a false refusal by retrying with that key is harmless: it sends at
+// most once within the duplicate window.
 type refusals struct {
 	mu      sync.Mutex
 	waiters map[string]*waiterSet
@@ -126,11 +129,8 @@ const (
 	// barrierCap bounds the flush barrier regardless of the caller's deadline.
 	barrierCap = 2 * time.Second
 	// sentinelCap bounds the wait for the sentinel's violation; sentinelPrefix is a subject space no mash permission
-	// set allows publishing to. sentinelCap must stay well under barrierCap: where the sentinel is not denied, no
-	// violation comes, and a wait that outlasts the barrier's context fails every barrier, so the mark is never cleared.
-	// When the flush after the sentinel has returned the violation has already reached the client: only the error
-	// handler's goroutine is waited for.
-	sentinelCap    = 1 * time.Second
+	// set allows publishing to.
+	sentinelCap    = 2 * time.Second
 	sentinelPrefix = "_MASH.settle."
 	// settleCap bounds the timer-bounded fallback wait for the error handler's goroutine; settleTick is its polling step.
 	settleCap  = 25 * time.Millisecond

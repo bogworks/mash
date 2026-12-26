@@ -1,7 +1,8 @@
 package endpoint
 
-// The 0.5.x regression of S5: with the switch off (s5Switch nil, which is the state of a test process and was that of every 0.5.x command; the shipped mash
-// sets it at startup, see cmd/mash/s5wire.go), discovery is main's own.
+// The 0.5.x regression of S5: with the checks off (no ClientOptions.VerifyDiscovery, and s5Switch nil, which only the
+// tests of this package set; the mash command passes VerifyDiscovery for each endpoint, see cmd/mash/s5wire.go),
+// discovery is main's own.
 // The recipient discovery of prompt takes the first answer that names the prompt subject (with no directory record
 // read), and nothing is counted.
 

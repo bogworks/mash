@@ -154,7 +154,7 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 		_, was := e.ep.ClientState()
 		err := e.ep.Prompt(ctx, r.subject, text, answer)
 		up, now := e.ep.ClientState()
-		return prompted{err, !up || now != was}
+		return prompted{err, now != was || (!up && err != nil)}
 	})
 	err = p.err
 	switch {
@@ -168,7 +168,8 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	}
 	// Prompt returns nil or a PromptSilentError once it has published. Pieces of the answer may have gone with a lost
 	// connection, also when Prompt saw the end. No second prompt. A whole answer after whose last piece the connection
-	// was made anew at once cannot be told apart from one with a piece missing.
+	// was made anew at once cannot be told apart from one with a piece missing. With no new connection, an end that
+	// Prompt saw means every piece came, although the connection may be down by now.
 	var silent *endpoint.PromptSilentError
 	if p.cut && (err == nil || errors.As(err, &silent)) {
 		return &cutError{err}

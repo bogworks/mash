@@ -77,8 +77,10 @@ type Endpoint struct {
 	cfg config.Config
 	// leaseMayBeStored is set once a lease write may have been stored: a lease with this instance can then be its own.
 	leaseMayBeStored bool
-	// session is who takes and holds the lease, as TakeNameAs was told.
-	session SessionIdent
+	// session is who takes and holds the lease, as TakeNameAs was told. A lease goroutine can outlive DropName, so
+	// it is written by setSession and read by sessionIdent.
+	session   SessionIdent
+	sessionMu sync.Mutex
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
 	// owner_group_instance. Every key and subject of the endpoint derives from these.
 	ident   sap.Address
@@ -91,6 +93,7 @@ type Endpoint struct {
 	self    store.Record
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
+	badSay  []string          // warnBad's lines that unlockAndWarn has yet to write (guarded by mu)
 
 	// noRecords is ClientOptions.NoRecords.
 	noRecords bool
@@ -136,7 +139,10 @@ type Endpoint struct {
 	learnedOutside map[string]uint64
 	learnGen       uint64
 	leaseGone      atomic.Bool
-	runCtx         atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// givenUp holds the leaseDone of the lease stopLease gave up. Only Confirm reads it (givenUpLease): leaseGone would
+	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
+	givenUp atomic.Pointer[chan struct{}]
+	runCtx  atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -342,7 +348,7 @@ func (e *Endpoint) lease() []byte {
 func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
-	id := e.session
+	id := e.sessionIdent()
 	version, commit := e.build()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
@@ -718,11 +724,12 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 		}
 		return fmt.Errorf("mash: %s already holds its name", e.Display())
 	}
-	e.session = who
+	e.setSession(who)
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV, e.session = nil, SessionIdent{}
+		e.leaseKV = nil
+		e.setSession(SessionIdent{})
 		return err
 	}
 	e.pre.forgetLease() // what was read ahead is from before the name was taken
@@ -763,7 +770,7 @@ func (e *Endpoint) dropLease() {
 		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
 	}
 	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
-	e.session = SessionIdent{}
+	e.setSession(SessionIdent{})
 	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
 }
@@ -864,7 +871,8 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			if json.Unmarshal(cur.Value(), &lv) != nil {
 				break
 			}
-			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && !e.warnedToken {
+			// The endpoint's own leftover lease carries its token too, and shares it with no other session.
+			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && lv.Instance != e.instance && !e.warnedToken {
 				e.warnedToken = true
 				e.plainLog.Print("MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
 			}
@@ -1251,7 +1259,7 @@ func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 	return s.down, s.reconnects
 }
 
-// NameLost reports that the name TakeName took is lost; KeepName then returns why.
+// NameLost reports that the name TakeName took is lost; KeepName returns why, once.
 func (e *Endpoint) NameLost() bool { return e.leaseGone.Load() }
 
 // ClientState asks the NATS client whether the connection is up and how often it was made anew. Unlike ConnState it
@@ -1314,6 +1322,8 @@ func (e *Endpoint) stopLease() {
 	if r := e.receiver.Load(); r != nil {
 		r.Stop() // first: the unconfirmed mail goes back before the name does
 	}
+	done := e.leaseDone
+	e.givenUp.Store(&done) // before the release: a verdict kept from before it no longer counts for Confirm
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for

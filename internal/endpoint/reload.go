@@ -113,7 +113,7 @@ func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64)
 		return &NoEndpointError{Name: sap.Display(key)}
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlockAndWarn()
 	e.warnBad(key, r)
 	if r.err != nil {
 		return fmt.Errorf("mash: looking up %q: %w", sap.Display(key), r.err)

@@ -36,9 +36,13 @@ func TestTwoEndpointsShareNoSetting(t *testing.T) {
 	}
 	logA.Reset()
 	logB.Reset()
-	b.plainLog.Print("from b")
-	b.log.Print("from b")
-	if logA.Len() != 0 || logB.Len() == 0 {
-		t.Fatalf("b's reports: a got %q, b got %q", logA.String(), logB.String())
+	a.log.Print("from a")
+	b.plainLog.Print("plain from b")
+	b.log.Print("log from b")
+	if got, want := logA.String(), "from a\n"; got != want {
+		t.Errorf("a's logger got %q, want %q", got, want)
+	}
+	if got, want := logB.String(), "plain from b\nlog from b\n"; got != want {
+		t.Errorf("b's logger got %q, want %q", got, want)
 	}
 }
