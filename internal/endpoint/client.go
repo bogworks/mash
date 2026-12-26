@@ -58,6 +58,9 @@ type ClientOptions struct {
 	IgnoreAuthErrorAbort bool
 	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
 	Log *log.Logger
+	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
+	// state directory is an error.
+	NoRecords bool
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
 	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it.
 	EndDiscoveryWithContext bool

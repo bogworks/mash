@@ -88,6 +88,9 @@ type Endpoint struct {
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
 
+	// noRecords is ClientOptions.NoRecords.
+	noRecords bool
+
 	instance    string // this process's id (lease holder, SAP instance)
 	dirKV       jetstream.KeyValue
 	leaseKV     jetstream.KeyValue
@@ -592,7 +595,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		elog = log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0)
 	}
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
 		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), endDiscovery: opts.EndDiscoveryWithContext,
 		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}

@@ -45,7 +45,7 @@ var (
 	transientBudget = 15 * time.Minute
 
 	// sessionIdent is this process's session, read once: a later Open must not see a changed parent. Tests replace it.
-	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return host.ClaudeSession(os.Getenv) })
+	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return endpoint.ParentSession(delivery.ClaudeSessionID(os.Getenv)) })
 	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) { // replaceable in tests
 		return endpoint.OpenSession(ctx, cfg, sessionIdent())
 	}
