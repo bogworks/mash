@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -613,6 +615,34 @@ func TestEndpointReissueKeptJoinFileUnknown(t *testing.T) {
 	}
 }
 
+// A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
+// rerun refuses. The join file and the .pending file stay.
+func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("lost")
+			args, out, _ := keptRun(t, h, a, staged)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) {
+					h.holdNameLock(a)
+					return false, nil
+				})
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "was lost") || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out), was) {
+				t.Error("a file changed")
+			}
+		})
+	}
+}
+
 // The marker of a --public-key run goes only once the directory record is confirmed: a run stopped before that, or one
 // that could not confirm, is finished by the same command, which leaves the join file as it is.
 func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
@@ -755,5 +785,171 @@ func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
 	}
 	if got := bakFiles(t, out); len(got) != 1 {
 		t.Errorf("backups: %v", got)
+	}
+}
+
+// A restore that was stopped before it wrote the issue record is not finished by a join file from before that holds the
+// key: the rerun signs, records and replaces the file. One stopped after its record and file records nothing more.
+func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		damaged, signed bool // the record is malformed rather than gone; the run got as far as the file
+	}{{name: "no record"}, {name: "malformed", damaged: true}, {name: "after the file", signed: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			calls := fakeRevoke(t, nil)
+			a, out := ad("sr"), filepath.Join(t.TempDir(), "x.join")
+			pub, file, _ := epKey(t, t.TempDir(), "k")
+			if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
+				t.Fatalf("create: %d %q %q", code, so, se)
+			}
+			if c.damaged {
+				h.putIssued(pub, damagedEntry(a, pub))
+			} else {
+				h.deleteIssued(pub)
+			}
+			old := userJWTOf(t, out).IssuedAt
+			time.Sleep(1100 * time.Millisecond) // a credential signed now has a later issue time
+			args := []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+			var stop func()
+			hook := &epBeforeVerify
+			if !c.signed {
+				prev := enrollReissue
+				t.Cleanup(func() { enrollReissue = prev })
+				enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+					if stop != nil {
+						stop()
+					}
+					return prev(ctx, d, a, pub)
+				}
+				hook = &stop
+			}
+			if code := killAt(h, hook, args...); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			if _, restore := epMarkerMatches(out, pub, a); !restore {
+				t.Fatal("no restore marker")
+			}
+			was, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rev uint64
+			if c.signed {
+				rev = h.issueRevision(pub)
+			}
+			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
+				t.Fatalf("dry run: %d %q %q", code, so, se)
+			}
+			so, se, code := h.run(args...)
+			if code != 0 || strings.Contains(so, "no longer work") || !gone(t, out+".pending") {
+				t.Fatalf("rerun: %d %q %q", code, so, se)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.signed {
+				if r := h.issueRevision(pub); r != rev || !bytes.Equal(got, was) {
+					t.Errorf("signed again: record %d, was %d", r, rev)
+				}
+				return
+			}
+			uc := userJWTOf(t, out)
+			rec, ok := h.issued()[pub]
+			if at, err := time.Parse(time.RFC3339, rec.IssuedAt); !ok || err != nil || at.Unix() < uc.IssuedAt {
+				t.Errorf("the issue record is not there: %v %+v", ok, rec)
+			}
+			if uc.Subject != pub || uc.IssuedAt <= old {
+				t.Errorf("the file holds the credential from before: issued at %d, was %d", uc.IssuedAt, old)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("revoked %+v", *calls)
+			}
+		})
+	}
+}
+
+// A renewed key whose record has no room is refused only by a run that must sign: a rerun that finds its join file
+// written and good is finished. With the file gone, or its credential cancelled, the refusal is the one as before.
+func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
+	for _, mode := range []string{"public-key", "staged"} {
+		for _, file := range []string{"good", "gone", "cancelled", "cancelled meanwhile"} {
+			t.Run(mode+" "+file, func(t *testing.T) {
+				h := newFleetEnv(t)
+				fakeRevoke(t, nil)
+				a := ad("fnr")
+				var args []string
+				var out string
+				if mode == "staged" {
+					args, out = stoppedRun(t, h, "reissue", a, true)
+				} else {
+					args, out, _ = stoppedPublicKeyReissue(t, h, a)
+				}
+				pub := userOf(t, h, a)
+				what := fmt.Sprintf("the public key %.8s...", pub)
+				if mode == "staged" {
+					what = "the staged key " + out + ".pending"
+				}
+				var at int64 // the issue time of the credential in the file
+				if mode == "staged" {
+					var err error
+					if _, at, err = epOutUser(out, a, true); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					at = userJWTOf(t, out).IssuedAt
+				}
+				iat := time.Unix(at, 0)
+				renewed, revoked := iat.Add(-time.Minute), iat.Add(-time.Minute-time.Second)
+				if strings.HasPrefix(file, "cancelled") {
+					renewed, revoked = iat.Add(time.Second), iat
+				}
+				h.recordTaggedAt(a, pub, renewTag, renewed)
+				for h.issuedHistory0(pub) < store.IssuedMinHistory-1 {
+					h.recordAt(a, pub, iat.Add(-time.Hour))
+				}
+				h.oldIssuedStream()
+				fakeKeyRevokedAt(t, pub, revoked)
+				switch file {
+				case "gone":
+					mustMove(t, out, filepath.Join(t.TempDir(), "moved.join"))
+				case "cancelled meanwhile": // renewed after the first look at the file
+					fakeKeyRevokedAt(t, pub, iat.Add(-time.Minute-time.Second))
+					epBeforeKeepCheck = func() { fakeKeyRevokedAt(t, pub, revoked) }
+					t.Cleanup(func() { epBeforeKeepCheck = nil })
+				}
+				was, _ := os.ReadFile(out)
+				rev := h.issueRevision(pub)
+				before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+				for _, extra := range [][]string{{"--dry-run", "--json"}, {"--json"}} {
+					so, se, code := h.run(append(slices.Clone(args), extra...)...)
+					// a dry run does not reach the second look
+					if file == "good" || (file == "cancelled meanwhile" && extra[0] == "--dry-run") {
+						if code != 0 {
+							t.Fatalf("%v: %d %q %q", extra, code, so, se)
+						}
+						continue
+					}
+					var got struct{ Error, Hint string }
+					want := "the issue record of " + what + " has no room for another entry"
+					if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 || !strings.HasPrefix(got.Error, want) || got.Hint != setupFix {
+						t.Fatalf("%v: %d %v %q %q", extra, code, err, so, se)
+					}
+				}
+				if got := h.issueRevision(pub); got != rev {
+					t.Errorf("an issue record was written: %d, was %d", got, rev)
+				}
+				if file != "good" {
+					if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+						t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+					}
+					return
+				}
+				if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, was) || !gone(t, out+".pending") {
+					t.Errorf("the output changed or the pending file was left (%v)", err)
+				}
+			})
+		}
 	}
 }

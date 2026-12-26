@@ -16,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
@@ -65,9 +66,51 @@ func policyRecordRevokes(ctx context.Context, cfg config.Config, env func(string
 	return time.Unix(at, 0), nil
 }
 
+// policyRenewDryRun is what the engine refuses a renewal for under its lock, read without it for a dry run: a newer
+// generation pending, and an endpoint not in the list set in force. It words them as a real run does.
+func policyRenewDryRun(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, addr sap.Address, gen int, again string) error {
+	if err := policyRenewRefused(ctx, cfg, env, adm, addr.String(), uint64(gen)); err != nil {
+		return policyReissueError(addr, err, 0, 0, "", again)
+	}
+	return nil
+}
+
+// policyRenewRefused is that refusal as the engine's error.
+func policyRenewRefused(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, name string, gen uint64) error {
+	ledger, err := policyLedgerOf(ctx, cfg, env, adm)
+	if err != nil || ledger == nil {
+		return err
+	}
+	pend, ok, err := ledger.Pending()
+	if err != nil {
+		return err
+	}
+	if ok && pend.Generation > gen {
+		return &engine.CreatePendingError{Generation: pend.Generation}
+	}
+	ls, ok, err := ledger.InForceListSet()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: generation %d", policyapply.ErrNoInForceListSet, gen)
+	}
+	compiled, err := listset.Compile(ls)
+	if err != nil {
+		return fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
+	}
+	for _, e := range compiled.Endpoints {
+		if e.Sender == name {
+			return nil
+		}
+	}
+	return &engine.NotUnderPolicyError{Sender: name}
+}
+
 // policyRenewCancel calls run under the engine's policy lock, with the engine's write that revokes user keys of the
 // endpoint. ran is false when the engine did not call run: err is then its own reason, and nothing was pushed. Else err
-// is run's, and out is what the write did (nil when it never succeeded).
+// is run's, and out is what the write did (nil when it never succeeded). The engine's pending generation is a
+// *policyPendingError, as renew's other reads of the policy give it.
 func policyRenewCancel(ctx context.Context, cfg config.Config, addr sap.Address, gen int,
 	run func(ctx context.Context, push reissuePush) error) (out *policyReissued, ran bool, err error) {
 	eng, err := policyReissueConnect(ctx, cfg)
@@ -87,9 +130,17 @@ func policyRenewCancel(ctx context.Context, cfg config.Config, addr sap.Address,
 		})
 		return runErr
 	})
+	var (
+		pd *engine.CreatePendingError
+		mv *engine.CreateMovedError
+	)
 	switch {
 	case ran:
 		return out, true, runErr
+	case errors.As(err, &pd):
+		err = &policyPendingError{generation: pd.Generation}
+	case errors.As(err, &mv): // its own text speaks of a create
+		err = fmt.Errorf("generation %d was applied by another run", mv.Now)
 	case err == nil:
 		err = errors.New("the account write did not finish")
 	}

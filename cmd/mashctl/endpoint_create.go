@@ -85,6 +85,7 @@ type epFail struct {
 	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
 	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
+	noRoom       bool   // the key is good and its issue record has no room: the refusal counts only for a run that signs
 }
 
 // epErrOf is the error a command reports for a refusal or failure of addr. An address that is taken or deleted is
@@ -1362,7 +1363,8 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 // read of the account JWT said about pub, or why it failed. A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
 // that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
-// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
+// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero. A fail
+// with noRoom comes with that cutoff too.
 func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error, reissue string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
@@ -1376,9 +1378,9 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		case epNoRoom:
 			f.hint = setupFix
 		}
-		f.wrap = unsure.noRoom()
+		f.wrap, f.noRoom = unsure.noRoom(), unsure.noRoom()
 		f.noHint = f.hint == ""
-		return time.Time{}, f
+		return cutoff, f
 	}
 	if revoked {
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
