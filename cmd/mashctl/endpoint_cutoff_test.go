@@ -978,3 +978,34 @@ func TestEndpointCreateKeptOutputLockLost(t *testing.T) {
 		})
 	}
 }
+
+// A key that another run staged at PATH.pending while the server was read is not the finished run's to remove.
+func TestEndpointCreateLeavesAnotherPendingFile(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("staged")
+			args, out := stoppedRun(t, h, "create", a, join)
+			_, _, other := epKey(t, t.TempDir(), "other")
+			ran := 0
+			epBeforeKeepCheck = func() {
+				ran++
+				mustWrite(t, out+".pending", other)
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 0 || ran != 1 {
+				t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out+".pending"), other) {
+				t.Error("the other key is not at the pending path")
+			}
+			if !bytes.Equal(mustRead(t, out), was) {
+				t.Error("the output changed")
+			}
+		})
+	}
+}

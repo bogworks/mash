@@ -831,7 +831,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 				return t, epResult{}, err
 			}
 			if good {
-				os.Remove(pending)
+				if epStagedPub(pending) == pendingKey { // another run may have staged a new key meanwhile
+					os.Remove(pending)
+				}
 				return t, epResult{userPub: pendingKey}, nil
 			}
 			credsArePending, replaceOut = false, true
