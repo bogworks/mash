@@ -50,7 +50,7 @@ type Options struct {
 	DangerouslySkipEncryption bool // allow a server address without TLS
 
 	// Log is where the endpoint reports what it does by itself, each report one record at level Warn with the
-	// attribute "endpoint"; nil: nothing is reported.
+	// attribute "endpoint"; nil: nothing is reported. Calls wait for it, so it must not block.
 	Log *slog.Logger
 
 	nameRule *namerule.Rule // the configuration's, from OptionsFromEnv; Open applies it as the mash command does
