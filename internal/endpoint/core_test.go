@@ -2,12 +2,15 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 type confirmCounter struct{ n int }
@@ -167,4 +170,112 @@ func TestConfirmAfterTheNameIsTakenAgain(t *testing.T) {
 	if err := e.Confirm(context.Background(), m); err != nil || m.n != 1 {
 		t.Fatalf("with the name again: %v, acks %d", err, m.n)
 	}
+}
+
+// blockedAck is a Delivered whose DoubleAck ignores its context and returns only when release is closed.
+type blockedAck struct{ entered, release chan struct{} }
+
+func newBlockedAck() blockedAck { return blockedAck{make(chan struct{}), make(chan struct{})} }
+
+func (b blockedAck) DoubleAck(context.Context) error {
+	close(b.entered)
+	<-b.release
+	return nil
+}
+
+// confirmBlocked takes the name, starts a Confirm with ctx that blocks after its check and then Close. The channel is
+// closed when Close returns.
+func confirmBlocked(t *testing.T, ctx context.Context) <-chan struct{} {
+	t.Helper()
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := newBlockedAck()
+	confirmed := make(chan error, 1)
+	go func() { confirmed <- e.Confirm(ctx, m) }()
+	t.Cleanup(func() {
+		close(m.release)
+		if err := <-confirmed; err != nil {
+			t.Errorf("Confirm: %v", err)
+		}
+	})
+	<-m.entered
+	return closing(e)
+}
+
+// closing calls Close and returns a channel that is closed when it returns.
+func closing(e *Endpoint) <-chan struct{} {
+	closed := make(chan struct{})
+	go func() {
+		e.Close()
+		close(closed)
+	}()
+	return closed
+}
+
+func awaitClose(t *testing.T, closed <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-closed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Close did not return")
+	}
+}
+
+// Close releases the lease only after the Confirms that passed their check have finished; one that starts meanwhile
+// errors.
+func TestCloseWaitsForAConfirm(t *testing.T) {
+	setVar(t, &ackTimeout, time.Minute)
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	kv := putLeaseKV(t, f)
+	ms := []blockedAck{newBlockedAck(), newBlockedAck()}
+	confirmed := make(chan error, len(ms))
+	for _, m := range ms {
+		go func() { confirmed <- e.Confirm(context.Background(), m) }()
+		<-m.entered
+	}
+	closed := closing(e)
+	for _, m := range ms {
+		select {
+		case <-closed:
+			t.Fatal("Close returned while a Confirm was in progress")
+		case <-time.After(300 * time.Millisecond):
+		}
+		if _, err := kv.Get(context.Background(), tkey("a")); err != nil {
+			t.Fatalf("the lease while a Confirm is in progress: %v", err)
+		}
+		late := &confirmCounter{}
+		if err := e.Confirm(context.Background(), late); err == nil || late.n != 0 {
+			t.Fatalf("a Confirm after the lease was given up: %v, acks %d", err, late.n)
+		}
+		close(m.release)
+		if err := <-confirmed; err != nil {
+			t.Fatal(err)
+		}
+	}
+	awaitClose(t, closed)
+	if _, err := kv.Get(context.Background(), tkey("a")); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Fatalf("the lease after Close: %v", err)
+	}
+}
+
+// A DoubleAck that ignores its context holds Close up for ackTimeout and no longer.
+func TestCloseDoesNotWaitForAStuckConfirm(t *testing.T) {
+	setVar(t, &ackTimeout, 200*time.Millisecond)
+	awaitClose(t, confirmBlocked(t, context.Background()))
+}
+
+// Close waits no longer than the Confirm's context allows.
+func TestCloseStopsWaitingWhenTheConfirmContextEnds(t *testing.T) {
+	setVar(t, &ackTimeout, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	closed := confirmBlocked(t, ctx)
+	cancel()
+	awaitClose(t, closed)
 }

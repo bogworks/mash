@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -89,7 +90,7 @@ func TestWakingKindArrivingAfterAFyiWakesWithBoth(t *testing.T) {
 	}
 	var ms []render.Mail
 	for _, e := range waiting(t, sp) { // what the next hook drain shows
-		ms = append(ms, MailOf(e))
+		ms = append(ms, delivery.MailOf(e))
 	}
 	out := render.Batch("a", f.e.Owner, ms, 10, 16384)
 	if !strings.Contains(out, "\nkind: fyi\n> fyi first") || !strings.Contains(out, "\nkind: question\n> then a question") {
@@ -143,7 +144,7 @@ func TestOldSenderWithoutAKindWakes(t *testing.T) {
 		}
 	}
 	for _, e := range waiting(t, sp) {
-		k := MailOf(e).Kind
+		k := delivery.MailOf(e).Kind
 		if e.Seq == 1 && k != kind.FYI || e.Seq != 1 && (k != kind.Task || !k.Wakes()) {
 			t.Fatalf("entry %d is %q", e.Seq, k)
 		}
