@@ -89,7 +89,8 @@ func (e *RefusedError) Is(target error) bool {
 // allows publishing only to agents.*, $SRV, $JS, $KV and _INBOX.<owner> subjects, so _MASH.settle.* is denied. For a
 // user that may publish everything, which mash never issues, no violation comes back, and the wait for it lasts until
 // the barrier's own limit: the barrier fails and the mark stays. After one send that timed out, each later one on that
-// subject waits up to 2 s and reports no definite refusal.
+// subject waits up to 2 s and reports no definite refusal. Sends that wait on the same subject then run their barriers
+// one after another: the Nth waits up to about 2N s, and one whose context ends while it waits is not published.
 //
 // When the sentinel cannot be sent, the barrier falls back to the older timer-bounded settle (the count of connection
 // errors seen unchanged for two ticks, at most settleCap), which narrows the window and does not close it: a violation

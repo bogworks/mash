@@ -67,9 +67,11 @@ type ClientOptions struct {
 	// BeforeAck, when set, is called just before a mail that a hook has drained is acknowledged. `mash serve` sets it
 	// for its crash tests.
 	BeforeAck func(seq uint64)
-	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
-	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it. It works with verified discovery
-	// only (VerifyDiscovery).
+	// EndDiscoveryWithContext lets the caller's context end a prompt before it is published: Prompt then publishes
+	// nothing once the context has ended (*PromptUnsentError), with or without VerifyDiscovery, and with
+	// VerifyDiscovery DiscoverRecipient's wait for the recipient ends with the context too. Without VerifyDiscovery that
+	// wait lasts up to 2 s whatever the context says; without this field it does so either way, as `mash prompt` always
+	// had it.
 	EndDiscoveryWithContext bool
 	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
 	// state directory is an error.
