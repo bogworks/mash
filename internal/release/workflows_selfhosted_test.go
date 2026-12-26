@@ -628,6 +628,48 @@ func TestGateJobsUseGateRunners(t *testing.T) {
 	}
 }
 
+// TestGateCheckersComeFromTheBaseRevision: a check that joins the gate runners only reads the pull request's tree (ADR 0305). Its checker is
+// built from the base revision, which a merge group names in a field of its own: without it the combined commit would build the checker.
+func TestGateCheckersComeFromTheBaseRevision(t *testing.T) {
+	const base = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}"
+	for _, jn := range []string{"docs-lint", "adr-numbers"} {
+		j, ok := load(t, "ci.yml").Jobs[jn]
+		if !ok {
+			t.Errorf("ci.yml has no job %s", jn)
+			continue
+		}
+		refs := map[string]string{}
+		for _, st := range j.Steps {
+			switch {
+			case strings.HasPrefix(st.Uses, "actions/checkout@"):
+				refs[fmt.Sprint(st.With["path"])] = fmt.Sprint(st.With["ref"])
+				if fmt.Sprint(st.With["persist-credentials"]) != "false" {
+					t.Errorf("%s: the checkout into %v keeps its credentials", jn, st.With["path"])
+				}
+			case strings.HasPrefix(st.Uses, "actions/setup-go@"):
+				if v := fmt.Sprint(st.With["go-version-file"]); v != "base/go.mod" {
+					t.Errorf("%s: go-version-file %q, want base/go.mod", jn, v)
+				}
+			case st.Uses != "":
+				t.Errorf("%s: uses %s: a gate runner takes only the checkouts and Go", jn, st.Uses)
+			}
+			for _, bad := range []string{"cd pr", "./pr", "go run", "go -C pr"} {
+				if strings.Contains(st.Run, bad) {
+					t.Errorf("%s: a step contains %q: nothing from the pull request may be built or run\n%s", jn, bad, st.Run)
+				}
+			}
+			for _, line := range strings.Split(st.Run, "\n") {
+				if strings.Contains(line, "go build") && !strings.Contains(line, "(cd base && go build ") {
+					t.Errorf("%s: builds outside base: %s", jn, line)
+				}
+			}
+		}
+		if len(refs) != 2 || refs["base"] != base || refs["pr"] != "<nil>" {
+			t.Errorf("%s: checkouts %v, want pr (the event's own) and base at %s", jn, refs, base)
+		}
+	}
+}
+
 // TestEphJobUsesEphemeralRunners pins which jobs run on the ephemeral one-job runners (ADR 0123): exactly the advisory
 // shadow job nightly.yml/test-eph, and no other job in any workflow.
 func TestEphJobUsesEphemeralRunners(t *testing.T) {

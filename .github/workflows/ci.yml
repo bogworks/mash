@@ -271,7 +271,7 @@ jobs:
   # check.
   adr-numbers:
     timeout-minutes: 5
-    # A gate job (ADR 0086), built like docs-lint: the checker comes from the BASE revision (main itself on a push) and the checked-out
+    # On the gate runners (ADR 0305), built like docs-lint: the checker comes from the BASE revision (main itself on a push) and the checked-out
     # tree is only its input, because gate runners run nothing from a pull request. It is lint of seconds that used to wait behind the
     # test jobs. A change to the checker itself is code, and its own tests run in the test jobs.
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
@@ -282,7 +282,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
           path: base
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -315,7 +315,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
           path: base
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
