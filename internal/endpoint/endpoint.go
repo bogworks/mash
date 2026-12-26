@@ -73,6 +73,8 @@ type Endpoint struct {
 	endDiscovery    bool // ClientOptions.EndDiscoveryWithContext
 
 	cfg config.Config
+	// leaseMayBeStored is set once a lease write may have been stored: a lease with this instance can then be its own.
+	leaseMayBeStored bool
 	// session is who takes and holds the lease, as TakeNameAs was told.
 	session SessionIdent
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
@@ -657,7 +659,8 @@ func OpenSession(ctx context.Context, cfg config.Config, who SessionIdent) (*End
 }
 
 // TakeName takes the lease on an endpoint that OpenClientWith opened, so that it holds its name. After an error it
-// holds nothing, the connection stays up and can still send, and TakeName may be called again. It is an error to call
+// holds nothing, the connection stays up and can still send, and TakeName may be called again. A lease of its own that
+// it could not delete then is taken back by that call. It is an error to call
 // it while the name is held, or after the name was taken and lost.
 //
 // Sends and directory reads may run at the same time. Close, Run and another TakeName or TakeNameAs may not: the caller
@@ -727,13 +730,21 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	// A write follows ctx and, once ctx ends, gets leaseCleanupTimeout more to settle: a cancelled write would return
 	// at once but the request may already be on its way, and the server could apply it after the cleanup below has
 	// looked. A write that settles after ctx ended is deleted at the revision it returned. The deferred dropOwnLease
-	// stays as the fallback for a write that failed, among them one that ran out its extra time.
+	// stays as the fallback for a write that failed, among them one that ran out its extra time, and takes a write whose
+	// outcome is unknown whether or not ctx ended.
+	earlier, unknown := e.leaseMayBeStored, false
 	write := func(do func(wctx context.Context) (uint64, error)) (uint64, error) {
 		wctx, wcancel := context.WithCancel(context.WithoutCancel(ctx))
 		defer wcancel()
 		stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseCleanupTimeout, wcancel) })
 		defer stop()
 		rev, werr := do(wctx)
+		if werr != nil && !e.writeRefused(werr) {
+			unknown = true
+		}
+		if werr == nil || unknown {
+			e.leaseMayBeStored = true
+		}
 		if werr == nil && ctx.Err() != nil {
 			dctx, dcancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 			defer dcancel()
@@ -743,7 +754,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		return rev, werr
 	}
 	defer func() {
-		if err != nil && ctx.Err() != nil && e.leaseKV != nil {
+		if err != nil && (ctx.Err() != nil || unknown) && e.leaseKV != nil {
 			e.dropOwnLease()
 		}
 	}()
@@ -816,6 +827,11 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// never judged and expires normally. The same applies to an earlier serve of this same session, which
 			// is alive but superseded (ADR 0092).
 			reason := e.takeoverReason(lv)
+			// The endpoint's own lease, left by a failed call or by a write of this one whose reply was lost, is taken back
+			// with no grace and no log line.
+			if e.leaseMayBeStored && lv.Instance == e.instance && (earlier || reason == "") {
+				reason = "own"
+			}
 			if reason == "" {
 				break
 			}
@@ -823,7 +839,9 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				return kv.Update(wctx, e.key, val, cur.Revision())
 			}))
 			if uerr == nil {
-				e.log.Print(e.tookOverLine(reason, lv))
+				if reason != "own" {
+					e.log.Print(e.tookOverLine(reason, lv))
+				}
 				if reason == "same" {
 					e.startGrace()
 				}
@@ -852,9 +870,26 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 // read and delete of the cleanup get; a write follows ctx until then.
 var leaseCleanupTimeout = 2 * time.Second
 
-// dropOwnLease is for a takeLease whose context ended: the server may have stored the lease write before the reply was
-// lost, and Close is not called on a failed Open. The key is read again and, if it holds this process's lease, deleted
-// at that revision, so the name is free at once instead of after the TTL. Errors are ignored: the lease then expires.
+// writeRefused reports whether a failed lease write was certainly not stored: the server answered no, nothing answered
+// for the stream, or the server does not let this user publish to the key (that write gets no reply, only an error on
+// the connection).
+func (e *Endpoint) writeRefused(err error) bool {
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) || errors.Is(err, jetstream.ErrNoStreamResponse) {
+		return true
+	}
+	last := e.nc.LastError()
+	if !errors.Is(last, nats.ErrPermissionViolation) {
+		return false
+	}
+	subject, ok := parseViolation(last)
+	return ok && subject == "$KV."+store.LeaseBucket+"."+e.key
+}
+
+// dropOwnLease is for a takeLease whose context ended or whose write has an unknown outcome: the server may have stored
+// the lease write before the reply was lost, and Close is not called on a failed Open. The key is read again and, if it
+// holds this process's lease, deleted at that revision, so the name is free at once instead of after the TTL. Errors are
+// ignored: the lease then expires.
 func (e *Endpoint) dropOwnLease() {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 	defer cancel()
