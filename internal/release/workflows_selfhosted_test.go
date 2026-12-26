@@ -580,6 +580,7 @@ func TestGateJobsUseGateRunners(t *testing.T) {
 		"adr-lint.yml/adr-lint":                 true,
 		"queue-draft-runs.yml/queue-draft-runs": true,
 		"ci.yml/changes":                        true,
+		"ci.yml/adr-numbers":                    true,
 		"ci.yml/docs-lint":                      true,
 		"ci.yml/pr-check":                       true,
 		"ci.yml/full-tier":                      true,
