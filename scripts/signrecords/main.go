@@ -208,15 +208,9 @@ func (s *signer) gather(ctx context.Context, cfg config.Config, ks *ctlkeys.Auth
 	if s.Canceled, err = apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: res, Servers: servers}); err != nil {
 		return err
 	}
-	set, err := res.Servers(ctx)
-	if err != nil {
+	if s.Live, err = liveSessions(ctx, res, s.Account, servers); err != nil {
 		return err
 	}
-	conns, err := res.Connz(ctx, s.Account, set.Names, 0)
-	if err != nil {
-		return fmt.Errorf("the connected sessions: %w", err)
-	}
-	s.Live = keysource.Sessions(conns)
 
 	raw, err := config.ReadCredsFile(cfg.AdminCreds)
 	if err != nil {
@@ -241,6 +235,29 @@ func (s *signer) gather(ctx context.Context, cfg config.Config, ks *ctlkeys.Auth
 		s.full[k.Key] = k.Full
 	}
 	return nil
+}
+
+// connLister is what liveSessions asks the servers through (apply.NATS).
+type connLister interface {
+	Servers(ctx context.Context) (apply.ServerSet, error)
+	Connz(ctx context.Context, account string, expect []string, page int) ([]apply.ConnzServer, error)
+}
+
+// liveSessions is the connected sessions of account. A session that is not seen could be the one whose key disagrees with
+// a record, so it fails unless every server gave its whole list.
+func liveSessions(ctx context.Context, from connLister, account string, servers int) ([]keysource.Credential, error) {
+	set, err := from.Servers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conns, err := from.Connz(ctx, account, set.Names, 0)
+	if err != nil {
+		return nil, fmt.Errorf("the connected sessions: %w", err)
+	}
+	if why, _ := set.WhyConnz(servers, conns); why != "" {
+		return nil, stopf("Run it again when every server answers.", "the connected sessions: %s; nothing was written", why)
+	}
+	return keysource.Sessions(conns), nil
 }
 
 // loadConfig is the configuration as mashctl reads it: the administrator's host may hold the creds files of several

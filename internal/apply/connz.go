@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -198,6 +199,39 @@ func (n NATS) Connz(ctx context.Context, account string, expect []string, page i
 		return 0
 	})
 	return out, ctx.Err()
+}
+
+// WhyConnz says why conns, which Connz gave for the servers of s, is not the whole picture ("" when it is): the server
+// set is incomplete, a server did not answer the connection list, or a list was not read whole. inventory is as in
+// Complete. unsettled is true when the only reason is that some server's list kept changing while it was read.
+func (s ServerSet) WhyConnz(inventory int, conns []ConnzServer) (why string, unsettled bool) {
+	answered := map[string]bool{}
+	var unreconciled, missing []string
+	for _, c := range conns {
+		answered[c.Name] = true
+		if c.Incomplete != "" {
+			unreconciled = append(unreconciled, c.Incomplete)
+		}
+	}
+	for _, n := range s.Names {
+		if !answered[n] {
+			missing = append(missing, n)
+		}
+	}
+	switch {
+	case !s.Complete(inventory):
+		why = s.Why(inventory)
+	case len(missing) > 0:
+		why = fmt.Sprintf("%d server(s) answered the ping but not the connection list: %s", len(missing), config.Clean(strings.Join(missing, ", ")))
+	}
+	if len(unreconciled) == 0 {
+		return why, false
+	}
+	lists := strings.Join(unreconciled, "\n") // one line for each server
+	if why == "" {
+		return lists, true
+	}
+	return why + "\n" + lists, false
 }
 
 func allSeen(expect []string, seen map[string]bool) bool {

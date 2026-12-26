@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -452,6 +453,44 @@ func TestTheTimeIsAnOption(t *testing.T) {
 		}
 	})
 	m.want(1, []string{"Signed 0 now"}, "-timeout", "10m")
+}
+
+type fakeServers struct {
+	set   apply.ServerSet
+	conns []apply.ConnzServer
+}
+
+func (f fakeServers) Servers(context.Context) (apply.ServerSet, error) { return f.set, nil }
+
+func (f fakeServers) Connz(context.Context, string, []string, int) ([]apply.ConnzServer, error) {
+	return f.conns, nil
+}
+
+// A server whose sessions are not all seen stops the script before it writes anything: open fails then.
+func TestEveryServerGivesItsSessions(t *testing.T) {
+	one := apply.ServerSet{Names: []string{"s1"}}
+	two := apply.ServerSet{Names: []string{"s1", "s2"}, Expected: 2, Cluster: "c"}
+	s1, s2 := apply.ConnzServer{Name: "s1"}, apply.ConnzServer{Name: "s2"}
+	changing := apply.ConnzServer{Name: "s2", Incomplete: "server s2's connected users kept changing"}
+	for _, c := range []struct {
+		name    string
+		from    fakeServers
+		servers int
+		want    string // "" when it goes on
+	}{
+		{"one server", fakeServers{one, []apply.ConnzServer{s1}}, 0, ""},
+		{"two servers", fakeServers{two, []apply.ConnzServer{s1, s2}}, 2, ""},
+		{"one gave no list", fakeServers{two, []apply.ConnzServer{s1}}, 2, "1 server(s) answered the ping but not the connection list: s2"},
+		{"the only one gave no list", fakeServers{one, nil}, 0, "1 server(s) answered the ping but not the connection list: s1"},
+		{"a list was not read whole", fakeServers{two, []apply.ConnzServer{s1, changing}}, 2, "kept changing"},
+		{"a server is missing", fakeServers{one, []apply.ConnzServer{s1}}, 2, "1 server(s) replied but the configuration lists 2"},
+	} {
+		_, err := liveSessions(context.Background(), c.from, "A", c.servers)
+		var st *stop
+		if (err == nil) != (c.want == "") || err != nil && (!errors.As(err, &st) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "nothing was written")) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
 }
 
 func TestArguments(t *testing.T) {
