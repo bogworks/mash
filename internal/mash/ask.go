@@ -17,6 +17,12 @@ import (
 // mayHaveIt ends the text of an Ask that failed after the prompt was published.
 const mayHaveIt = "; the other side may have got the prompt"
 
+// unreadError is a directory record of the recipient that could not be read: nothing was published.
+type unreadError struct{ err error }
+
+func (e *unreadError) Error() string { return e.err.Error() }
+func (e *unreadError) Unwrap() error { return e.err }
+
 // checkTo refuses a to that is not an endpoint address. The core words this for the mash command; here it names the
 // argument.
 func checkTo(to string) error {
@@ -51,7 +57,8 @@ func (e *Endpoint) ask(ctx context.Context, to, text string) (string, error) {
 
 func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings.Builder) error {
 	// The record is read first: an address that is not there is not waited for, and one whose key was replaced since
-	// this Endpoint last read it is judged by the new one. A read that fails leaves it to the discovery.
+	// this Endpoint last read it is judged by the new one. When the read fails, nothing is sent: the record held may name
+	// a former key.
 	read, cancel := ctx, context.CancelFunc(func() {})
 	if _, ok := ctx.Deadline(); !ok {
 		read, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -61,6 +68,12 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *strings
 	var unknown *endpoint.NoEndpointError
 	if errors.As(err, &unknown) {
 		return err
+	}
+	if err != nil {
+		if end := ctx.Err(); end != nil && !errors.Is(err, end) {
+			err = fmt.Errorf("%w: %w", err, end)
+		}
+		return &unreadError{err}
 	}
 	subject, err := e.ep.DiscoverRecipient(ctx, key)
 	if err != nil {
@@ -74,6 +87,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var silent *endpoint.PromptSilentError
 	var refused *endpoint.PromptRefusedError
 	var offline *endpoint.NotOnlineError
+	var unread *unreadError
 	sent := ""
 	errors.As(err, &offline)
 	if errors.As(err, &silent) {
@@ -95,12 +109,15 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 			a.text += sent
 		}
 		return out
-	case ctx.Err() != nil && (silent != nil || offline != nil):
+	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread)):
 		what := "the context ended while Ask looked for " + to
 		if silent != nil {
 			what = "the context ended before the whole answer came from " + to
 		}
 		return &apiError{text: "mash: " + what + sent + ": " + ctx.Err().Error(), cause: err}
+	// As Who says it. Before the next case: a read that nothing answered does not show that to is offline.
+	case errors.As(err, &unread):
+		return apiErr(fmt.Errorf("mash: reading the directory: %w", err))
 	case offline != nil, errors.Is(err, nats.ErrNoResponders):
 		return &apiError{text: "mash: " + to + " is not online: it may be offline, or run a program that takes no " +
 			"prompts; mail works either way (Send)", kind: ErrNotOnline, cause: err}

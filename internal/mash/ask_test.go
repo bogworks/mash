@@ -1,11 +1,16 @@
 package mash
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,6 +167,83 @@ func TestAskAfterTheKeyWasReplaced(t *testing.T) {
 	if got, err := e.Ask(context.Background(), peer, "x"); err != nil || got != "yes" {
 		t.Errorf("%q %v", got, err)
 	}
+}
+
+// The key of the other side is replaced and its record cannot be read: the record held would still accept the former
+// holder, who still answers.
+func TestAskWhenTheRecordCannotBeRead(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, old := d.add(t, peer)
+	var lost atomic.Bool
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		if lost.Load() {
+			t.Error("the former holder got the prompt")
+		}
+		_ = ep.Reply(p.RequestID, "yes", true)
+	})
+	a.Servers = []string{losing(t, d.env.URL, "."+address(t, peer).Flat()+" ", &lost)}
+	a.callTimeout = 2 * time.Second
+	e := openOK(t, a)
+	if got, err := e.Ask(context.Background(), peer, "x"); err != nil || got != "yes" {
+		t.Fatalf("%q %v", got, err)
+	}
+	_, user := d.env.Mint(t, address(t, peer))
+	if _, err := d.adm["alice"].SetUser(context.Background(), address(t, peer), d.env.Account, old, user); err != nil {
+		t.Fatal(err)
+	}
+	lost.Store(true)
+
+	_, err := askFails(t, e, context.Background(), peer, "x", ErrUnreachable, "reading the directory")
+	notPublished(t, err)
+	t.Log(err)
+
+	_, err = askFails(t, e, within(t, 500*time.Millisecond), peer, "x", context.DeadlineExceeded,
+		"the context ended while Ask looked for "+peer)
+	notPublished(t, err)
+	if errors.Is(err, ErrNotOnline) || errors.Is(err, ErrUnreachable) {
+		t.Errorf("%v: the context ended", err)
+	}
+	t.Log(err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(500*time.Millisecond, cancel)
+	_, err = askFails(t, e, ctx, peer, "x", context.Canceled, "the context ended while Ask looked for "+peer)
+	notPublished(t, err)
+	t.Log(err)
+}
+
+// losing is a proxy to the server that, once on is set, spoils each request whose line holds at, so that no answer to
+// it comes. The connection stays up.
+func losing(t *testing.T, url, at string, on *atomic.Bool) string {
+	t.Helper()
+	return "nats://" + listen(t, func(c net.Conn) {
+		s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
+		if err != nil {
+			_ = c.Close()
+			return
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		go func() {
+			r := bufio.NewReader(c)
+			for {
+				line, err := r.ReadBytes('\n')
+				if on.Load() && bytes.Contains(line, []byte(at)) {
+					line = bytes.Replace(line, []byte("$JS.API.DIRECT.GET."), []byte("$JS.API.DIRECT.GEX."), 1)
+				}
+				if _, werr := s.Write(line); err != nil || werr != nil {
+					_ = c.Close()
+					_ = s.Close()
+					return
+				}
+			}
+		}()
+		go func() {
+			_, _ = io.Copy(c, s)
+			_ = c.Close()
+		}()
+	})
 }
 
 func TestAskRefusedByTheServer(t *testing.T) {

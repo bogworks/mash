@@ -176,8 +176,8 @@ func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (ui
 }
 
 // Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
-// error the text is what had arrived, and the other side may have got the prompt. A context without a deadline gets
-// none: Ask ends after 60 s of silence.
+// error the text is what had arrived, and the other side may have got the prompt. Ask reads the directory record of to
+// first, and sends nothing when it cannot. A context without a deadline gets none: Ask ends after 60 s of silence.
 func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) {
 	return e.ask(ctx, to, text)
 }
