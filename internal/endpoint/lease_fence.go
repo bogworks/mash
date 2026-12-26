@@ -97,10 +97,11 @@ func (e *Endpoint) readKey(key string, lose func(error)) leaseVerdict {
 	if lv.Instance == e.instance {
 		return verdictHeld
 	}
-	e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
+	// Told before the line is written: who reads the log finds the endpoint knowing it.
 	if lose != nil {
 		lose(&LeaseLostError{Key: key, Host: lv.Host, PID: lv.PID, Since: lv.Since, SameSession: e.sameSession(lv)})
 	}
+	e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
 	return verdictLost
 }
 
