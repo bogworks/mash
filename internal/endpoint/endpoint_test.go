@@ -44,6 +44,7 @@ type fixture struct {
 	creds map[string]string
 	users map[string]string
 	idle  time.Duration // cfg.IdleWake for endpoints built by cfg; 0 = the package default
+	who   SessionIdent  // the session run and runSpooled open as; zero = none
 	// settle is cfg.SettleMS for endpoints built by cfg; 0 = 50 ms. A test that needs a burst to arrive as ONE event
 	// sets it well above any scheduling gap: on a loaded runner the consumer can pause longer than 50 ms mid-burst,
 	// and the worker then closes the batch early (a 4+1 or 9+2 split).
@@ -133,7 +134,7 @@ func (ev *events) waitFor(t *testing.T, n int, d time.Duration) []string {
 func (f *fixture) run(t *testing.T, name string) (*Endpoint, *events) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	ep, err := Open(ctx, f.cfg(name))
+	ep, err := OpenSession(ctx, f.cfg(name), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
