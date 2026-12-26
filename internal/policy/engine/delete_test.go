@@ -77,7 +77,7 @@ func newDeleteWorld(t *testing.T, endpoints []string, servers ...string) *delete
 			t.Fatal(err)
 		}
 	}
-	rem := &fakeRemover{tok: w.accountToken(t, 0), from: w.agreed}
+	rem := &fakeRemover{tok: w.agreed, from: w.agreed}
 	dw := &deleteWorld{createWorld: w, rem: rem}
 	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, Issued: w.issued, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
 		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
@@ -167,6 +167,7 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 
 func TestDeleteEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	w.rem.tok = w.accountToken(t, 1) // a record unlike the agreed one, so a stale one left in the ledger shows
 	calls, wrote := 0, 0
 	var inRun DeleteEndpointResult
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
