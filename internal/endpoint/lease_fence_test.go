@@ -206,41 +206,55 @@ func TestFenceConfirmationIsReusedWithinItsWindow(t *testing.T) {
 
 // (c) A serve that took the lease from a live holder of its session consumes nothing before the grace, and does after.
 func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
-	bigRefresh(t)
-	setVar(t, &LeaseWatchEvery, 500*time.Millisecond) // grace 2 x = 1s
-	setSession(t, ours(t))
-	stubHolderGone(t, func(string, string) bool { return false })
-	f := newFixture(t, "a", "snd")
-	first, err := Open(context.Background(), f.cfg("a"))
-	if err != nil {
-		t.Fatal(err)
+	// takeOver opens a serve and a second one that takes over from it, sends a message and runs the second.
+	takeOver := func(t *testing.T, watchEvery time.Duration) (second *Endpoint, ev *events, before time.Time) {
+		t.Helper()
+		bigRefresh(t)
+		setVar(t, &LeaseWatchEvery, watchEvery) // the grace is 2 x this
+		setSession(t, ours(t))
+		stubHolderGone(t, func(string, string) bool { return false })
+		f := newFixture(t, "a", "snd")
+		first, err := Open(context.Background(), f.cfg("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(first.Close)
+		before = time.Now()
+		second, err = Open(context.Background(), f.cfg("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(second.Close)
+		snd := f.client(t, "snd")
+		if _, err := snd.Send(context.Background(), tdot("a"), "after takeover", 0); err != nil {
+			t.Fatal(err)
+		}
+		ev = &events{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { _ = second.Run(ctx, ev.deliver); close(done) }()
+		t.Cleanup(func() { cancel(); <-done })
+		return second, ev, before
 	}
-	defer first.Close()
-	opened := time.Now()
-	second, err := Open(context.Background(), f.cfg("a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Close()
-	snd := f.client(t, "snd")
-	if _, err := snd.Send(context.Background(), tdot("a"), "after takeover", 0); err != nil {
-		t.Fatal(err)
-	}
-	ev := &events{}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = second.Run(ctx, ev.deliver) }()
-	time.Sleep(400 * time.Millisecond)
-	if got := ev.all(); len(got) != 0 {
-		t.Fatalf("consumed %q inside the grace", got)
-	}
-	if _, _, ackp := consumerState(t, second, "a"); ackp != 0 {
-		t.Fatalf("%d messages pulled inside the grace", ackp)
-	}
-	waitText(t, ev, "after takeover")
-	if d := time.Since(opened); d < 2*LeaseWatchEvery-100*time.Millisecond {
-		t.Fatalf("first delivery %v after the takeover, want at least the grace %v", d, 2*LeaseWatchEvery)
-	}
+	// Two takeovers: a grace that cannot end during the test, and a short one that is waited out.
+	t.Run("nothing inside the grace", func(t *testing.T) {
+		second, ev, _ := takeOver(t, 30*time.Minute)
+		time.Sleep(400 * time.Millisecond)
+		if got := ev.all(); len(got) != 0 {
+			t.Fatalf("consumed %q inside the grace", got)
+		}
+		if _, _, ackp := consumerState(t, second, "a"); ackp != 0 {
+			t.Fatalf("%d messages pulled inside the grace", ackp)
+		}
+	})
+	t.Run("consumed after the grace", func(t *testing.T) {
+		const watchEvery = 500 * time.Millisecond
+		_, ev, before := takeOver(t, watchEvery)
+		waitText(t, ev, "after takeover")
+		if d := time.Since(before); d < 2*watchEvery-100*time.Millisecond {
+			t.Fatalf("first delivery %v after the takeover, want at least the grace %v", d, 2*watchEvery)
+		}
+	})
 }
 
 // (d) No grace when the lease was free or its holder dead.
