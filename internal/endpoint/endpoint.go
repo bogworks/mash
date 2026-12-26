@@ -77,8 +77,10 @@ type Endpoint struct {
 	cfg config.Config
 	// leaseMayBeStored is set once a lease write may have been stored: a lease with this instance can then be its own.
 	leaseMayBeStored bool
-	// session is who takes and holds the lease, as TakeNameAs was told.
-	session SessionIdent
+	// session is who takes and holds the lease, as TakeNameAs was told. A lease goroutine can outlive DropName, so
+	// it is written by setSession and read by sessionIdent.
+	session   SessionIdent
+	sessionMu sync.Mutex
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
 	// owner_group_instance. Every key and subject of the endpoint derives from these.
 	ident   sap.Address
@@ -91,6 +93,7 @@ type Endpoint struct {
 	self    store.Record
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
+	badSay  []string          // warnBad's lines that unlockAndWarn has yet to write (guarded by mu)
 
 	// noRecords is ClientOptions.NoRecords.
 	noRecords bool
@@ -334,7 +337,7 @@ func (e *Endpoint) lease() []byte {
 func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
-	id := e.session
+	id := e.sessionIdent()
 	version, commit := e.build()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
@@ -710,11 +713,12 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 		}
 		return fmt.Errorf("mash: %s already holds its name", e.Display())
 	}
-	e.session = who
+	e.setSession(who)
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV, e.session = nil, SessionIdent{}
+		e.leaseKV = nil
+		e.setSession(SessionIdent{})
 		return err
 	}
 	e.pre.forgetLease() // what was read ahead is from before the name was taken
@@ -755,7 +759,7 @@ func (e *Endpoint) dropLease() {
 		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
 	}
 	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
-	e.session = SessionIdent{}
+	e.setSession(SessionIdent{})
 	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
 }
