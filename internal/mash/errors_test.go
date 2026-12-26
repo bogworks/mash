@@ -117,4 +117,19 @@ func TestUncertainError(t *testing.T) {
 	if !errors.Is(e, nats.ErrTimeout) || apiErr(e) != error(e) {
 		t.Errorf("the cause or the type is lost: %v", apiErr(e))
 	}
+
+	const clause = "a refusal by the server was seen while several sends to this address were on their way"
+	for _, ambiguous := range []bool{false, true} {
+		got := apiErr(&endpoint.SendTimeoutError{To: peer, Key: "k2", Err: nats.ErrTimeout, Ambiguous: ambiguous})
+		if key := uncertain(t, got, nats.ErrTimeout); key != "k2" {
+			t.Errorf("Key %q", key)
+		}
+		wantKind(t, got, nil)
+		if strings.Contains(got.Error(), clause) != ambiguous {
+			t.Errorf("Ambiguous %v: %q", ambiguous, got)
+		}
+		if s := got.Error(); strings.Contains(s, "mashctl") || strings.Contains(s, "--") {
+			t.Errorf("%q names a part of the mash command", s)
+		}
+	}
 }

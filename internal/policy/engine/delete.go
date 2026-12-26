@@ -39,7 +39,7 @@ type DeleteEndpointResult struct {
 // endpoint's user key, first, and the earlier ones a server accepts again, all revoked in that push, and at is the time
 // of the removal. The push also puts back every revocation mash made that the account lost. Errors are those of
 // DeleteEndpoint.
-type DeleteWriteFunc func(ctx context.Context, users []string, at time.Time) (DeleteEndpointResult, error)
+type DeleteWriteFunc func(ctx context.Context, users []string, at time.Time, check func(context.Context) error) (DeleteEndpointResult, error)
 
 // deleteDeps are the parts deleteEndpoint needs, so that it runs without servers in a test.
 type deleteDeps struct {
@@ -217,7 +217,7 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 	if d.Issued != nil {
 		record = damagedToo{d.Issued}
 	}
-	write := func(ctx context.Context, users []string, at time.Time) (DeleteEndpointResult, error) {
+	write := func(ctx context.Context, users []string, at time.Time, check func(context.Context) error) (DeleteEndpointResult, error) {
 		user := users[0]
 		// The account is read, written and proved under the key-store lock, as a create does it. Lock order: the ledger
 		// lock, then the name's lock, then this one. The removal calls this write in place of revokeUsers, so nothing
@@ -245,7 +245,17 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 			}
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
 				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Kept: kept, Owed: owed, Owner: d.Owner, Account: d.Account,
-				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
+				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
+				// check is the caller's last step before the push, between two asks of the lease, as in revokeWrite.
+				BeforeCompare: func(ctx context.Context) error {
+					if err := d.Ledger.CheckLease(ctx); err != nil {
+						return err
+					}
+					if err := check(ctx); err != nil {
+						return err
+					}
+					return d.Ledger.CheckLease(ctx)
+				},
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
 				CheckBase: func(base string) error {

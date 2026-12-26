@@ -45,6 +45,18 @@ type fakeDeleteEngine struct {
 	onWrite    func()                                // called after a write that succeeds
 	writes     [][]string                            // the keys of each write of a delete
 	putBack    int                                   // the revocations each write puts back
+	reading    func()                                // the engine's reads, after which a write asks the caller's check
+}
+
+// ask runs the caller's check where the engine runs it, and words its failure as the engine does.
+func (f *fakeDeleteEngine) ask(ctx context.Context, check func(context.Context) error) error {
+	if f.reading != nil {
+		f.reading()
+	}
+	if err := check(ctx); err != nil {
+		return fmt.Errorf("%w (nothing was pushed)", err)
+	}
+	return nil
 }
 
 func (f *fakeDeleteEngine) LockPolicy(ctx context.Context) (func(), error) {
@@ -63,7 +75,10 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 	if f.pre != nil {
 		return engine.DeleteEndpointResult{}, f.pre
 	}
-	write := func(_ context.Context, users []string, at time.Time) (engine.DeleteEndpointResult, error) {
+	write := func(ctx context.Context, users []string, at time.Time, check func(context.Context) error) (engine.DeleteEndpointResult, error) {
+		if err := f.ask(ctx, check); err != nil {
+			return engine.DeleteEndpointResult{}, err
+		}
 		f.users, f.ats = append(f.users, users...), append(f.ats, at)
 		f.writes = append(f.writes, users)
 		if f.writeErr != nil {
@@ -78,7 +93,10 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 	return engine.DeleteEndpointResult{}, run(ctx, write)
 }
 
-func (f *fakeDeleteEngine) CancelKeys(_ context.Context, addr string, gen uint64, users []string, _ time.Time) (engine.ReissueWritten, error) {
+func (f *fakeDeleteEngine) CancelKeys(ctx context.Context, addr string, gen uint64, users []string, _ time.Time, check func(context.Context) error) (engine.ReissueWritten, error) {
+	if err := f.ask(ctx, check); err != nil {
+		return engine.ReissueWritten{}, err
+	}
 	f.cancels, f.cancelGens = append(f.cancels, users), append(f.cancelGens, gen)
 	if f.cancelErr != nil {
 		return engine.ReissueWritten{}, f.cancelErr
@@ -380,7 +398,9 @@ func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
 // A write that found the removal done pushed nothing: no write is claimed.
 func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
 	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "", "mashctl endpoint delete o.g.gone",
-		func(push retirePush) error { return push(context.Background(), []string{"UUSER"}, time.Now()) })
+		func(push retirePush) error {
+			return push(context.Background(), []string{"UUSER"}, time.Now(), func(context.Context) error { return nil })
+		})
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)
 	}

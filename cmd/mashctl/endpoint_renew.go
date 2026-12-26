@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
@@ -192,6 +193,10 @@ func runEndpointRenew(args []string, g cliframe.Global, env func(string) string,
 	in.detail = g.Detail
 	res, err := epRenew(&in, env, lookup, stderr)
 	if err != nil {
+		var bare *epBare
+		if errors.As(err, &bare) {
+			return epReport(stdout, stderr, err, in.json)
+		}
 		var u *renewUnfinished
 		if errors.As(err, &u) && in.json {
 			// the facts are the answer, with the reason; the exit code says the run is not finished
@@ -253,6 +258,12 @@ type renewRun struct {
 	again   bool
 	stderr  io.Writer
 	global  cliframe.Global // the flags the commands a hint names must keep
+
+	gen       int    // the generation of the policy in force, 0 with none
+	noKey     bool   // a dry run under a policy without the operator key: the account is not read
+	scopedPub string // under a policy, the endpoint's scoped key, set by look
+	// scoped loads that key for the signature; set while the engine holds the policy lock.
+	scoped func(context.Context) (nkeys.KeyPair, error)
 }
 
 // hint is the endpoint command of verb for this endpoint, with more of its own words and then the global flags.
@@ -278,6 +289,32 @@ type renewSeen struct {
 // refuse is a refusal: nothing was changed.
 func (r *renewRun) refuse(format string, a ...any) *cliframe.Error {
 	return cliframe.Failf(format+"; nothing was changed", a...)
+}
+
+// policyRefusal words a failed read of the policy in force, or a failed hold of it, before anything is signed.
+func (r *renewRun) policyRefusal(err error) *cliframe.Error {
+	var pend *policyPendingError
+	switch {
+	case errors.As(err, &pend):
+		return cliframe.Failf("%s: %s", r.addr, pend.Error()).WithHint("mashctl policy apply --finish").WithWrap()
+	case errors.Is(err, errPolicyAppeared):
+		return cliframe.Failf("%s: %s", r.addr, err.Error()).WithHint(r.hint("renew")).WithWrap()
+	case errors.Is(err, errPolicyBucketUnset):
+		return cliframe.Failf("%s", err.Error()).WithWrap()
+	}
+	return r.refuse("%s: cannot read the policy in force: %s", r.addr, admin.RewordUnavailable(config.Clean(err.Error()))).WithWrap()
+}
+
+// notCancelled words a policy reason that stops the cancellation: the new credential is in use by then.
+func (r *renewRun) notCancelled(err error) *cliframe.Error {
+	why := strings.TrimSuffix(config.Clean(admin.RewordUnavailable(err.Error())), "; nothing was changed")
+	hint, then := r.hint("renew"), "run the same command again"
+	var pend *policyPendingError
+	if errors.As(err, &pend) {
+		hint, then = "mashctl policy apply --finish", "finish the policy first, then "+then
+	}
+	return cliframe.Failf("%s uses the new credential, but the old one is not cancelled: %s; %s", r.addr, why, then).
+		WithHint(hint).WithWrap()
 }
 
 // look reads what the run needs and refuses what renew cannot do. It changes nothing.
@@ -325,6 +362,11 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	case rec.RevokedAt != "":
 		return s, r.refuse("the key of %s was revoked", addr).WithHint(r.hint("reissue"))
 	}
+	if r.gen > 0 {
+		if r.scopedPub, err = policyRenewScopedKey(r.keys, addr); err != nil {
+			return s, err
+		}
+	}
 	times, _, err := r.adm.IssuedHistoryByKey(ctx, pub)
 	var bad *admin.MalformedIssuedAtError
 	var incomplete *admin.IncompleteHistoryError
@@ -336,12 +378,14 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	case err != nil:
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub, revReadFull)
-	if err != nil {
-		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
-			return s, fail
+	var rev apply.KeyRevocationTimes
+	if !r.noKey {
+		if rev, err = keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub, revReadFull); err != nil {
+			if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+				return s, fail
+			}
+			return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 		}
-		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	// A revocation at or after the newest recorded issue time (to the second) cancels every credential recorded for the
 	// key: the key was revoked, whether or not the record says so (a reissue can stop between the two). A finished renewal
@@ -350,11 +394,24 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, r.refuse("the key of %s has a revocation dated %s, at or after its newest recorded credential, so the key was revoked", addr, rev.Latest.UTC().Format(time.RFC3339)).
 			WithHint(r.hint("reissue"))
 	}
+	// Under a policy the cancellation is written on top of the record in force, which puts back the revocation it has
+	// for the key when that one is the later: one that reaches the newest credential would cancel the new one too.
+	var held time.Time
+	if r.gen > 0 {
+		if held, err = policyRecordRevokes(ctx, r.cfg, r.env, r.adm, pub); err != nil {
+			return s, r.policyRefusal(err)
+		}
+		if !held.IsZero() && held.Unix() >= times.Max.Unix() {
+			return s, r.refuse("the record of the policy in force has a revocation of the key of %s dated %s, at or after its newest recorded credential, so the key was revoked", addr, held.UTC().Format(time.RFC3339)).
+				WithHint(r.hint("reissue")).WithWrap()
+		}
+	}
 	s.floor = times.Max.Unix()
 	// A credential sent by an earlier run and not yet used: the newest entry is a renewal nothing newer follows, it names
 	// the key that signed it (without that no connection can prove it, so the run signs anew), no cancellation covers it
 	// yet, and the inbox still holds its mail.
-	if iat, err := time.Parse(time.RFC3339, rec.IssuedAt); err == nil && !r.again && slicesHas(rec.Tags, renewTag) && rec.Issuer != "" && iat.Equal(times.Max) {
+	if iat, err := time.Parse(time.RFC3339, rec.IssuedAt); err == nil && !r.again && slicesHas(rec.Tags, renewTag) && rec.Issuer != "" && iat.Equal(times.Max) &&
+		(r.gen == 0 || rec.Issuer == r.scopedPub) { // under a policy only the scoped key's credential counts
 		age := r.cfg.Limits.InboxMaxAge
 		if age <= 0 {
 			age = store.InboxMaxAge
@@ -362,6 +419,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		// Covered only when every server's copy revokes the key at a time reaching the credential. After a partial
 		// push the lagging servers still accept it, so the rerun finishes that push rather than signing anew.
 		covered := rev.All && rev.Earliest.Unix() >= iat.Unix()-1
+		if r.gen > 0 { // a push that the record in force missed is finished, not signed over
+			covered = covered && !held.IsZero() && held.Unix() >= iat.Unix()-1
+		}
 		if !covered && time.Since(iat) < age {
 			s.pendingIat, s.pendingIssuer = iat.Unix(), rec.Issuer
 		}
@@ -399,9 +459,14 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, renew leaves the last one free, and none of them carries the newest issue time (an older mashctl wrote them); a reissue gives the endpoint a new key", addr, times.Limit).WithHint(r.hint("reissue"))
 	}
 	if s.pendingIat == 0 && times.NextUnprovable {
-		return s, r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", addr).WithHint(r.hint("reissue"))
+		return s, r.noRoom()
 	}
 	return s, nil
+}
+
+// noRoom is the refusal of a renewal whose entry has no room in the key's issue record.
+func (r *renewRun) noRoom() error {
+	return r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", r.addr).WithHint(r.hint("reissue"))
 }
 
 func slicesHas(l []string, v string) bool {
@@ -443,12 +508,36 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 		again: in.flags["--again"], stderr: stderr, global: in.global}
 
 	ctx, cancel := r.ctx()
+	defer cancel()
+	// The generation of the policy in force says which key signs the endpoint: without it nothing is signed.
+	if r.gen, err = policyGenerationInForce(ctx, cfg, env, adm); err != nil {
+		return renewResult{}, r.policyRefusal(err)
+	}
+	if r.gen > 0 {
+		// The operator key writes the account. A dry run needs no key, and says what it did not check.
+		if err := policyRenewStop(cfg, env, keys); err != nil {
+			if _, _, kerr := keys.Operator(); !in.flags["--dry-run"] || !errors.Is(kerr, ctlkeys.ErrNoOperatorKey) {
+				return renewResult{}, err
+			}
+			r.noKey = true
+		}
+	}
 	seen, err := r.look(ctx)
 	cancel()
 	if err != nil {
 		return renewResult{}, err
 	}
 	if in.flags["--dry-run"] {
+		if r.gen > 0 { // a real run is refused these by the engine, under its lock
+			ctx, cancel := r.ctx()
+			defer cancel()
+			if err := policyRenewDryRun(ctx, cfg, env, adm, addr, r.gen, r.hint("renew")); err != nil {
+				return renewResult{}, err
+			}
+		}
+		if r.noKey {
+			fmt.Fprintln(stderr, cliframe.Fold("warning: the servers and the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
+		}
 		return renewResult{planned: true, pending: seen.pendingIat != 0, pub: seen.pub}, nil
 	}
 	// Proof is read from the connections of the account, so the system account credentials are needed: say so before
@@ -487,7 +576,7 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	res := renewResult{pub: seen.pub}
 	var uc *jwt.UserClaims
 	if seen.pendingIat == 0 {
-		uc, err = r.signAndSend(seen.pub)
+		uc, err = r.signNew(seen.pub)
 		unlock()
 		if err != nil {
 			return res, err
@@ -519,6 +608,34 @@ func parentDir(path string) string {
 	return "."
 }
 
+// signNew is signAndSend under the policy lock, so that the policy read at the start is the one in force when the
+// credential is signed. Lock order: the policy lock, then the name's lock, then the key directory lock.
+func (r *renewRun) signNew(pub string) (*jwt.UserClaims, error) {
+	ctx, cancel := r.ctx()
+	defer cancel()
+	if r.gen == 0 {
+		release, err := policyHoldNone(ctx, r.cfg, r.env, r.adm)
+		if err != nil {
+			return nil, r.policyRefusal(err)
+		}
+		defer release()
+		return r.signAndSend(pub)
+	}
+	var uc *jwt.UserClaims
+	_, runErr, err := policyReissueRun(ctx, r.cfg, r.env, r.addr, r.gen, r.hint("renew"),
+		func(scoped func(context.Context) (nkeys.KeyPair, error), _ reissuePush) error {
+			r.scoped = scoped
+			defer func() { r.scoped = nil }()
+			var err error
+			uc, err = r.signAndSend(pub)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	return uc, runErr
+}
+
 // signAndSend signs the new credential under the name's lock, records it, and mails it to the endpoint. The record is
 // written before the mail is sent, and stays when the send fails: a rerun that does not find the mail signs again. pub
 // is the key read before the lock.
@@ -545,12 +662,15 @@ func (r *renewRun) signAndSend(pub string) (*jwt.UserClaims, error) {
 		}
 		rec := store.Issued{PublicKey: seen.pub, Address: addr.Flat(), Owner: addr.Owner, Kind: store.IssuedEndpoint,
 			Tags: []string{renewTag}, Purpose: store.PurposeIssue, IssuedAt: time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339),
-			Issuer: uc.Issuer}
+			Issuer: uc.Issuer, Generation: r.gen}
 		if err := l.Check(ctx); err != nil {
 			return epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; the credential was not sent")
 		}
 		if err := r.adm.RecordIssuedChecked(ctx, rec); err != nil {
+			var full *admin.NoRoomError
 			switch {
+			case errors.As(err, &full): // another run took the last room since look asked
+				return r.noRoom()
 			case errors.Is(err, store.ErrKeyRevoked):
 				return r.refuse("the key of %s was revoked", addr)
 			case errors.Is(err, store.ErrKeyBoundElsewhere):
@@ -585,8 +705,9 @@ func (r *renewRun) signAndSend(pub string) (*jwt.UserClaims, error) {
 	return uc, nil
 }
 
-// sign signs the credential for the endpoint's key, with the key that signs it today and the permissions of its
-// address. Its iat is strictly later than every issue time of the key in the record (look has refused a key with a
+// sign signs the credential for the endpoint's key, with the key that signs it today: with no policy the account's,
+// with the permissions of its address; under a policy the endpoint's scoped key, whose template in the account names
+// the permissions. Its iat is strictly later than every issue time of the key in the record (look has refused a key with a
 // revocation that late): the run waits for the clock to pass that time, then reads the iat back from the token. ctx is
 // the name lock's, so the wait ends before the lock does.
 func (r *renewRun) sign(ctx context.Context, seen renewSeen) (*jwt.UserClaims, string, error) {
@@ -595,13 +716,27 @@ func (r *renewRun) sign(ctx context.Context, seen renewSeen) (*jwt.UserClaims, s
 		return nil, "", r.refuse("the newest credential of the key of %s is dated %s, in the future: fix the clock of the machine that made it", r.addr,
 			time.Unix(seen.floor, 0).UTC().Format(time.RFC3339))
 	}
+	signUser := func() (string, string, error) { return mint.SignUser(r.keys, r.addr, seen.pub) }
+	if r.gen > 0 { // never the account's key: it would give back what the policy took away
+		if r.scoped == nil {
+			return nil, "", cliframe.Failf("no scoped key to sign with; nothing was changed")
+		}
+		kp, err := r.scoped(ctx)
+		if err != nil {
+			return nil, "", cliframe.Failf("cannot read the scoped key of %s: %s; nothing was changed", r.addr, config.Clean(err.Error())).WithWrap()
+		}
+		signUser = func() (string, string, error) {
+			tok, err := mint.SignScopedUser(kp, r.acct, r.addr.String(), seen.pub)
+			return tok, r.acct, err
+		}
+	}
 	for try := 0; try < 3; try++ {
 		if wait := time.Until(time.Unix(seen.floor+1, 0)); wait > 0 {
 			if err := renewSleep(ctx, wait); err != nil {
 				return nil, "", err
 			}
 		}
-		tok, acct, err := mint.SignUser(r.keys, r.addr, seen.pub)
+		tok, acct, err := signUser()
 		if err != nil {
 			return nil, "", cliframe.Failf("cannot sign the credential: %v; nothing was changed", err)
 		}
@@ -715,20 +850,60 @@ func (r *renewRun) notProved(res renewResult, connErr error) *cliframe.Error {
 		WithHint(again).WithWrap()
 }
 
-// revokeOld cancels the old credential once the new one is proved. The reads and the push run under the endpoint's name
-// lock, the one reissue and delete revoke under, so neither can revoke between what is read and what is pushed. The
-// read-back runs after the lock is released, with its own time: the push can use most of the lock's.
+// revokeOld cancels the old credential once the new one is proved. The policy lock is held around the cancellation
+// and was not held during the wait: with no policy so that none comes into force meanwhile, under one by the engine,
+// which makes the account write. The read-back runs after the locks are released, with its own time: the push can use
+// most of the lock's.
 func (r *renewRun) revokeOld(res renewResult) (renewResult, error) {
-	addr := r.addr
-	// Not r.ctx(): the wait for the lock must not use up the time of the revocation. The lock bounds it further.
+	var acked int
+	if r.gen == 0 {
+		hctx, hcancel := r.ctx()
+		defer hcancel()
+		release, err := policyHoldNone(hctx, r.cfg, r.env, r.adm)
+		if err != nil {
+			return res, r.notCancelled(err)
+		}
+		// Not r.ctx(): the wait for the lock must not use up the time of the revocation. The lock bounds it further.
+		ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
+		defer cancel()
+		acked, err = r.cancelOld(ctx, res, nil)
+		release()
+		if err != nil {
+			return res, err
+		}
+		return r.confirmRevoked(res, acked)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
 	defer cancel()
+	out, ran, err := policyRenewCancel(ctx, r.cfg, r.addr, r.gen, func(ctx context.Context, push reissuePush) error {
+		_, err := r.cancelOld(ctx, res, push)
+		return err
+	})
+	switch {
+	case !ran:
+		return res, r.notCancelled(err)
+	case err != nil:
+		return res, err
+	}
+	if out != nil {
+		acked = out.proved
+		if out.putBack > 0 {
+			fmt.Fprintln(r.stderr, putBackLine(out.putBack))
+		}
+	}
+	return r.confirmRevoked(res, acked)
+}
+
+// cancelOld runs revokeOldLocked under the endpoint's name lock, the one reissue and delete revoke under, so neither
+// can revoke between what is read and what is pushed.
+func (r *renewRun) cancelOld(ctx context.Context, res renewResult, push reissuePush) (int, error) {
+	addr := r.addr
 	locked := false
 	acked := 0
 	err := r.adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
 		locked = true
 		var err error
-		acked, err = r.revokeOldLocked(ctx, l, res)
+		acked, err = r.revokeOldLocked(ctx, l, res, push)
 		return err
 	})
 	if err != nil && !locked {
@@ -736,18 +911,16 @@ func (r *renewRun) revokeOld(res renewResult) (renewResult, error) {
 		if errors.Is(err, admin.ErrNameLockHeld) {
 			why = "another command holds the lock of " + addr.String()
 		}
-		return res, cliframe.Failf("%s; the new credential is in use and the old one is not cancelled; run the same command again", why).
+		return 0, cliframe.Failf("%s; the new credential is in use and the old one is not cancelled; run the same command again", why).
 			WithHint(r.hint("renew")).WithWrap()
 	}
-	if err != nil {
-		return res, err
-	}
-	return r.confirmRevoked(res, acked)
+	return acked, err
 }
 
 // revokeOldLocked is revokeOld under the lock l: the key is revoked at one second before the new iat, so a JWT issued
-// at or before that is refused and the new one is not. ctx is the lock's. It returns how many servers took the update.
-func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res renewResult) (int, error) {
+// at or before that is refused and the new one is not. ctx is the lock's. With no policy (push nil) it returns how many
+// servers took the update; under one push is the engine's account write.
+func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res renewResult, push reissuePush) (int, error) {
 	addr := r.addr
 	again := r.hint("renew")
 	reissue := r.hint("reissue")
@@ -777,14 +950,28 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 			WithHint(reissue).WithWrap()
 	}
 	// A quick read is enough here, and the lock has no time to spare for a full one: RevokeUsers reads the full window
-	// before it pushes and refuses on a later revocation in any copy.
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, revReadQuick)
+	// before it pushes and refuses on a later revocation in any copy. The engine's write does not, so it gets the full one.
+	read := revReadQuick
+	if push != nil {
+		read = revReadFull
+	}
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, read)
 	if err != nil {
 		return 0, unread(err)
 	}
 	if rev.Any && rev.Latest.Unix() >= res.iat {
 		return 0, cliframe.Failf("a server holds a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, rev.Latest.UTC().Format(time.RFC3339)).
 			WithHint(reissue).WithWrap()
+	}
+	if push != nil { // the write puts back the record's revocation of the key when it is the later one
+		held, err := policyRecordRevokes(ctx, r.cfg, r.env, r.adm, res.pub)
+		if err != nil {
+			return 0, unread(err)
+		}
+		if !held.IsZero() && held.Unix() >= res.iat {
+			return 0, cliframe.Failf("the record of the policy in force has a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, held.UTC().Format(time.RFC3339)).
+				WithHint(reissue).WithWrap()
+		}
 	}
 	times, _, err := r.adm.IssuedHistoryByKey(ctx, res.pub)
 	if err == nil && times.Max.After(time.Unix(res.iat, 0)) {
@@ -799,6 +986,17 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 	}
 	if err := l.Check(ctx); err != nil {
 		return 0, unread(err)
+	}
+	if push != nil {
+		// l.Check is the last step before the push: a lost lock pushes nothing.
+		err := push(ctx, []string{res.pub}, at, l.Check)
+		switch {
+		case errors.Is(err, admin.ErrLockLost):
+			return 0, unread(err)
+		case err != nil:
+			return 0, policyRenewError(addr, err, operatorKeyFile(r.cfg, r.env), again)
+		}
+		return 0, nil
 	}
 	var out bytes.Buffer
 	n, err := revokeUsersAt(ctx, r.cfg, r.env, r.servers, map[string]time.Time{res.pub: at}, &out, l.Check)

@@ -846,7 +846,7 @@ func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
 	_, nw := newKey(t)
 	changed := false
 	d := h.d
-	d.RevokeRecording = func(ctx context.Context, _ string, record func(context.Context) error) error {
+	d.RevokeRecording = func(ctx context.Context, _ admin.NameLock, _ string, record func(context.Context) error) error {
 		if err := record(ctx); err != nil {
 			return err
 		}
@@ -870,7 +870,9 @@ func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
 	}
 
 	refusing := d
-	refusing.RevokeRecording = func(context.Context, string, func(context.Context) error) error { return errors.New("refused") }
+	refusing.RevokeRecording = func(context.Context, admin.NameLock, string, func(context.Context) error) error {
+		return errors.New("refused")
+	}
 	if _, err := enroll.Reissue(ctx, refusing, a, nw); err == nil {
 		t.Fatal("a refused revocation succeeded")
 	}
@@ -908,5 +910,31 @@ func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
 	}
 	if _, found, err := h.adm.IssuedByKey(ctx, nw); err != nil || !found || !changed {
 		t.Fatalf("after the reissue: found=%v changed=%v err=%v", found, changed, err)
+	}
+}
+
+// A revocation that pushed and then could not read back is not worded as one that did not happen.
+func TestReissueRevocationUnconfirmed(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	a := addr("unconfirmed")
+	_, old := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	pushed, readBack := false, errors.New("read back failed")
+	d := h.d
+	d.Revoke = func(context.Context, admin.NameLock, string) error {
+		pushed = true
+		return readBack
+	}
+	_, err := enroll.Reissue(ctx, d, a, nw)
+	want := "enroll: this run could not confirm that the old key " + old[:8] + "... is cancelled; the directory still names it: read back failed"
+	if !pushed || !errors.Is(err, readBack) || err.Error() != want {
+		t.Errorf("pushed %v, err %v", pushed, err)
+	}
+	if u, _, uerr := h.adm.UserOf(ctx, a); uerr != nil || u != old {
+		t.Errorf("the directory names %s, %v", u, uerr)
 	}
 }

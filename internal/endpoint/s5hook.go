@@ -3,7 +3,6 @@ package endpoint
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -225,8 +224,14 @@ func (e *Endpoint) discoverSubjectS5(ctx context.Context, h *s5Hooks, want, name
 		return "", err
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		m, err := sub.NextMsg(time.Until(deadline))
+	parent := context.Background() // `mash prompt` looks for the whole window, whatever its context says
+	if e.endDiscovery {
+		parent = ctx
+	}
+	wait, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	for {
+		m, err := sub.NextMsgWithContext(wait)
 		if err != nil {
 			break
 		}
@@ -246,5 +251,5 @@ func (e *Endpoint) discoverSubjectS5(ctx context.Context, h *s5Hooks, want, name
 		return want, nil
 	}
 	_ = sub.Unsubscribe()
-	return "", fmt.Errorf("mash: %s is not online (no SAP registration answered)", sap.Display(name))
+	return "", &NotOnlineError{Name: name, Cause: parent.Err()}
 }
