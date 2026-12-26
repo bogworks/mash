@@ -463,6 +463,7 @@ func TestPR(t *testing.T) {
 		{name: "none on permissions.go", body: "Decision: none", files: "internal/admin/permissions.go\n", want: "decision-confirmed"},
 		{name: "none on internal/config", body: "Decision: none", files: "internal/config/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/endpoint", body: "Decision: none", files: "internal/endpoint/a.go\n", want: "decision-confirmed"},
+		{name: "none on internal/delivery", body: "Decision: none", files: "internal/delivery/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/mcp", body: "Decision: none", files: "internal/mcp/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/mcp with the label", body: "Decision: none", files: "internal/mcp/a.go\n", labels: "decision-confirmed"},
 		{name: "none on internal/host", body: "Decision: none", files: "internal/host/a.go\n", want: "decision-confirmed"},

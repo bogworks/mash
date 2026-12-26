@@ -51,6 +51,7 @@ The code moves in steps, and the core does not meet this rule until the last one
 ### Confirmation
 
 * `internal/delivery` does not import `internal/endpoint`.
+* `internal/delivery` is a protected path of `scripts/adrlint`, as `internal/endpoint` is.
 * `internal/delivery/claude_instructions_test.go` and `claude_instructions_trust_test.go` hold the tests of the text given
   to Claude Code, among them `TestHookFrameCarriesTheTrustNotes`, which was in `internal/endpoint/hook_test.go`.
 * No test checks yet that the core knows nothing of Claude Code.
