@@ -348,6 +348,20 @@ func TestAskAProgramThatTakesNoPrompts(t *testing.T) {
 	}
 }
 
+// Hold reads the directory before it takes prompts: a sender provisioned since Open is known from the first prompt on.
+func TestHoldKnowsASenderAddedSinceOpen(t *testing.T) {
+	old := endpoint.DirectoryPoll
+	endpoint.DirectoryPoll = time.Hour // set before any Open, so restored after every Close
+	t.Cleanup(func() { endpoint.DirectoryPoll = old })
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	b, _ := d.add(t, peer)
+	other := openOK(t, b)
+	holdOK(t, e)
+	_, _ = askFails(t, other, within(t, 10*time.Second), alice, "hello", nil, "takes no prompts")
+}
+
 func TestHoldAcrossALostConnection(t *testing.T) {
 	d, a, b, other := holdPair(t)
 	e := openOK(t, a)
