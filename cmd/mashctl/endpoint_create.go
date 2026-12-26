@@ -786,10 +786,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		err := epUnderNameLock(ctx, adm, cfg, env, servers, addr, pendingKey, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
 			cutoff, ferr = stagedCutoff(ctx, rev, rerr)
 		})
+		if ferr != nil {
+			return false, ferr
+		}
 		if err != nil {
 			return false, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed").WithHint(t.again)
 		}
-		return ferr == nil && enroll.IssuedLater(iat, cutoff), ferr
+		return enroll.IssuedLater(iat, cutoff), nil
 	}
 	// A renewal since the output file was written cancelled its credential: that run is not finished, and the file, which
 	// holds the staged key, is replaced.

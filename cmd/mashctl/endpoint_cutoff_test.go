@@ -949,3 +949,32 @@ func TestEndpointCreateKeptOutputUnknown(t *testing.T) {
 		})
 	}
 }
+
+// A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
+// create refuses. The output and the .pending file stay.
+func TestEndpointCreateKeptOutputLockLost(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("lost")
+			args, out := stoppedRun(t, h, "create", a, join)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) {
+					h.holdNameLock(a)
+					return false, nil
+				})
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "was lost") || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out), was) {
+				t.Error("a file changed")
+			}
+		})
+	}
+}
