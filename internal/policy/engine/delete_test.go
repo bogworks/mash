@@ -167,6 +167,7 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 
 func TestDeleteEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	w.rem.tok = w.accountToken(t, 1) // a record unlike the agreed one, so a stale one left in the ledger shows
 	calls, wrote := 0, 0
 	var inRun DeleteEndpointResult
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
