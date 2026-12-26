@@ -16,11 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+
+	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/natsauth"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
@@ -128,7 +130,10 @@ type Endpoint struct {
 	// givenUp holds the leaseDone of the lease stopLease gave up. Only Confirm reads it (givenUpLease): leaseGone would
 	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
 	givenUp atomic.Pointer[chan struct{}]
-	runCtx  atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// confirms holds, under confirmMu, the context of each Confirm in progress, by the channel closed when it returns.
+	confirmMu sync.Mutex
+	confirms  map[chan struct{}]context.Context
+	runCtx    atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -476,24 +481,8 @@ func subjectsOf(id sap.Address) (sap.Subjects, error) {
 	return subj, nil
 }
 
-// StateLocation is where an endpoint's state (spool, relay counters) lives under the state directory: its owner and its
-// flat key, so two endpoints that share an instance token never share a directory. An invalid address is an error.
-func StateLocation(cfg config.Config) (owner, name string, err error) {
-	id, err := cfg.Identity()
-	if err != nil {
-		return "", "", err
-	}
-	return id.Owner, id.Flat(), nil
-}
-
-// SpoolDir is the spool directory of the endpoint cfg configures (see StateLocation).
-func SpoolDir(cfg config.Config) (string, error) {
-	o, n, err := StateLocation(cfg)
-	if err != nil {
-		return "", err
-	}
-	return spool.Dir(cfg.StateDir, o, n), nil
-}
+// SpoolDir is delivery.SpoolDir.
+func SpoolDir(cfg config.Config) (string, error) { return delivery.SpoolDir(cfg) }
 
 // EndpointTLS is the extra connection options an endpoint connection under cfg needs, or the refusal: a plain URL is
 // refused here, before anything is connected, unless MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 is set (natsauth.RequireTLS, REQ-014). It prints
@@ -1152,6 +1141,7 @@ func (e *Endpoint) Close() {
 func (e *Endpoint) stopLease() {
 	done := e.leaseDone
 	e.givenUp.Store(&done) // before the release: a verdict kept from before it no longer counts for Confirm
+	e.awaitConfirms()      // the ones already past their check acknowledge while the lease is still held
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for

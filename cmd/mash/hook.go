@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
-	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/host"
+	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/proc"
+	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -33,7 +36,7 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 	}
 	// The hook connects to nothing, but a configuration serve and the CLI refuse must not look healthy here: the refusal
 	// is said on stderr (hook.log) and the hook still exits 0 (the spool has no mail from a serve that never started).
-	if _, err := endpoint.EndpointTLS(cfg); err != nil {
+	if _, _, err := natsauth.RequireTLSAsMash(cfg.URL, cfg.SkipEncryption); err != nil {
 		fmt.Fprintf(stderr, "mash hook: %v\n", err)
 		return 0
 	}
@@ -46,7 +49,7 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 	if !ok {
 		return 0
 	}
-	dir, err := endpoint.SpoolDir(cfg)
+	dir, err := delivery.SpoolDir(cfg)
 	if err != nil {
 		return 0
 	}
@@ -82,7 +85,7 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 		fmt.Fprintf(stderr, "mash hook: not this session's spool (%s); mail left for its owner\n", why)
 		told := false
 		// #816: a stopped serve's owner record outlives it until the next serve binds; a gone pid holds nothing.
-		if pid := host.OwnerPID(sp.Owner()); host.IsOtherLaunch(why) && !(pid > 0 && endpoint.PIDGone(pid)) {
+		if pid := host.OwnerPID(sp.Owner()); host.IsOtherLaunch(why) && !(pid > 0 && proc.PIDGone(pid)) {
 			// Once per (session id, launch token): tell the model in-session, since status is pull-only (ADR 0043).
 			who := id.LaunchToken
 			if who == "" { // no token: the waiting serve's pid tells the copies apart
@@ -164,10 +167,10 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 		if e.Listed {
 			// Listed in a digest, not read: waiting and unacked until the model reads it (ADR 0046).
 			if err := sp.Listed(e.Ref()); err != nil {
-				fmt.Fprintf(stderr, "mash hook: marking #%s listed: %v\n", endpoint.FormatMsgRef(e.Ref()), err)
+				fmt.Fprintf(stderr, "mash hook: marking #%s listed: %v\n", render.Num(e.Stream, e.Seq), err)
 			}
 		} else if err := sp.Drained(e.Ref()); err != nil {
-			fmt.Fprintf(stderr, "mash hook: marking #%s drained: %v\n", endpoint.FormatMsgRef(e.Ref()), err)
+			fmt.Fprintf(stderr, "mash hook: marking #%s drained: %v\n", render.Num(e.Stream, e.Seq), err)
 		}
 		if i == 0 {
 			failpoint(env, stderr, "after-first-drained")
