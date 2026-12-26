@@ -8,15 +8,17 @@
 //
 // A test is a Test, Fuzz, Benchmark or Example function (go test's naming rules; TestMain is not one) in a _test.go
 // file, listed by package directory. Build tags are ignored: every file counts. Files and directories that go test does
-// not see (testdata, vendor, names starting with "." or "_") are left out.
+// not see (testdata, vendor, names starting with "." or "_") are left out, and so are nested modules. An Example counts
+// only if it has an output comment, without which it is not run.
 //
-// It does NOT see subtests (t.Run): a subtest that is removed or renamed goes unnoticed.
+// It does NOT see subtests (t.Run): a subtest that is removed or renamed goes unnoticed. Nor does it see a skip through a
+// local alias of the testing value (tb := t).
 //
 // It fails when:
 //   - a test is gone from its package and no new copy of the name appears in another package (copies are counted);
 //     a test that moved to another package is printed;
-//   - a test that existed before now calls Skip, Skipf or SkipNow, itself or through a function of the same package
-//     (one level only), and did not before;
+//   - a test that existed before now calls Skip, Skipf or SkipNow, itself or through a function or method of the same
+//     package (one level only; methods are matched by name), and did not before;
 //   - the build constraint of a test's file changed (the //go:build line, or a filename suffix such as _darwin).
 //
 // It does not notice a change to the condition under which an already skipping test skips.
@@ -39,6 +41,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -324,11 +327,19 @@ func list(root, rev string) ([]test, error) {
 	}
 	dirs := map[string][]source{}
 	hasTests := map[string]bool{}
-	for _, entry := range strings.Split(string(out), "\x00") {
+	entries := strings.Split(string(out), "\x00")
+	// The directories with their own go.mod: ./... of the root module does not reach into them.
+	modules := map[string]bool{}
+	for _, entry := range entries {
+		if meta, p, ok := strings.Cut(entry, "\t"); ok && strings.HasPrefix(meta, "100") && path.Base(p) == "go.mod" && p != "go.mod" {
+			modules[path.Dir(p)] = true
+		}
+	}
+	for _, entry := range entries {
 		meta, p, ok := strings.Cut(entry, "\t")
 		f := strings.Fields(meta)
 		// Regular files only: not links, not submodules.
-		if !ok || len(f) != 3 || !strings.HasPrefix(f[0], "100") || !strings.HasSuffix(p, ".go") || ignored(p) {
+		if !ok || len(f) != 3 || !strings.HasPrefix(f[0], "100") || !strings.HasSuffix(p, ".go") || ignored(p) || nested(p, modules) {
 			continue
 		}
 		dir := path.Dir(p)
@@ -356,6 +367,16 @@ func list(root, rev string) ([]test, error) {
 		files = append(files, parsed{s.path, f})
 	}
 	return tests(files), nil
+}
+
+// nested reports whether the path belongs to one of the nested modules.
+func nested(p string, modules map[string]bool) bool {
+	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+		if modules[dir] {
+			return true
+		}
+	}
+	return false
 }
 
 // ignored reports whether go test leaves the path out.
@@ -410,13 +431,13 @@ type parsed struct {
 
 // tests lists the test functions of the files and says which of them skip.
 func tests(files []parsed) []test {
-	// The functions that call Skip themselves, by directory and package name. A name declared in several files (one per
+	// The functions and methods that call Skip themselves, by directory and package name. A name declared in several files (one per
 	// platform) skips if any of them does.
 	skippers := map[[2]string]bool{}
 	for _, p := range files {
 		testingName := importName(p.file, "testing")
-		for _, fn := range functions(p.file) {
-			if skipsDirectly(fn, testingName) {
+		for _, d := range p.file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && skipsDirectly(fn, testingName) {
 				skippers[[2]string{path.Dir(p.path) + " " + p.file.Name.Name, fn.Name.Name}] = true
 			}
 		}
@@ -429,14 +450,19 @@ func tests(files []parsed) []test {
 		dir := path.Dir(p.path)
 		testingName := importName(p.file, "testing")
 		cons := buildConstraint(p.path, p.file)
+		imports := importNames(p.file)
+		runnable := map[string]bool{} // the examples go test runs
+		for _, ex := range doc.Examples(p.file) {
+			runnable["Example"+ex.Name] = ex.Output != "" || ex.EmptyOutput
+		}
 		for _, fn := range functions(p.file) {
-			if !isTest(fn, testingName) {
+			if !isTest(fn, testingName) || strings.HasPrefix(fn.Name.Name, "Example") && !runnable[fn.Name.Name] {
 				continue
 			}
 			skips := skipsDirectly(fn, testingName)
 			ast.Inspect(fn, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
-					if name := calledName(call); name != "" && skippers[[2]string{dir + " " + p.file.Name.Name, name}] {
+					if name := calledName(call, imports); name != "" && skippers[[2]string{dir + " " + p.file.Name.Name, name}] {
 						skips = true
 					}
 				}
@@ -459,7 +485,7 @@ func functions(f *ast.File) []*ast.FuncDecl {
 	return out
 }
 
-func calledName(call *ast.CallExpr) string {
+func calledName(call *ast.CallExpr, imports map[string]bool) string {
 	fun := call.Fun
 	switch f := fun.(type) { // a generic function with its type arguments
 	case *ast.IndexExpr:
@@ -470,7 +496,28 @@ func calledName(call *ast.CallExpr) string {
 	if id, ok := fun.(*ast.Ident); ok {
 		return id.Name
 	}
+	if sel, ok := fun.(*ast.SelectorExpr); ok {
+		if x, ok := sel.X.(*ast.Ident); !ok || !imports[x.Name] {
+			return sel.Sel.Name
+		}
+	}
 	return ""
+}
+
+var majorVersion = regexp.MustCompile(`/v[0-9]+$`)
+
+// importNames are the names of the file's imports, guessed from the path when not given.
+func importNames(f *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, imp := range f.Imports {
+		if imp.Name != nil {
+			names[imp.Name.Name] = true
+		} else if p, err := strconv.Unquote(imp.Path.Value); err == nil {
+			name, _, _ := strings.Cut(path.Base(majorVersion.ReplaceAllString(p, "")), ".")
+			names[strings.TrimPrefix(name, "go-")] = true
+		}
+	}
+	return names
 }
 
 func importName(f *ast.File, importPath string) string {
@@ -592,7 +639,8 @@ func buildConstraint(file string, f *ast.File) string {
 		parts = plusBuild
 	}
 	// name_GOOS_GOARCH_test.go: what comes before the first underscore is never a constraint.
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(file), ".go"), "_test")
+	name, _, _ := strings.Cut(path.Base(file), ".") // as go/build does
+	name = strings.TrimSuffix(name, "_test")
 	words := strings.Split(name, "_")[1:]
 	n := len(words)
 	switch {

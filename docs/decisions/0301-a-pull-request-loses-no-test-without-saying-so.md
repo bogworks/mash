@@ -25,16 +25,18 @@ and every check stays green. Reading large diffs does not catch it reliably.
 ## Decision Outcome
 
 Chosen option: A. `scripts/testlist` fails a pull request when a test is gone from its package and no new copy of its
-name appears in another, when a test that existed now skips, itself or through a function of its package, or when the
-build constraint of its file changed. A line `Tests-Removed: pkg.Name reason` in the pull request body accepts one test;
+name appears in another, when a test that existed now skips, itself or through a function or method of its package, or when the
+build constraint of its file changed. A line `Tests-Removed: pkg.Name reason` in the pull request body accepts one test name in a
+package, all its copies;
 the check prints every accepted line. It runs on pull requests in the `adr-lint` workflow, built from the base commit, and
 not on the merge queue's combined pull request, which has no body of its own.
 
 ### Consequences
 
 * Good, because a lost or silenced test stops the pull request.
-* Bad, because a removal that is meant needs a line in the body.
-* Bad, because subtests, a changed skip condition and a skip through another package are not seen.
+* Bad, because a removal that is meant needs a line in the body, one line per test name.
+* Bad, because subtests, a changed skip condition, a skip through another package and a skip through a local alias of
+  the testing value (`tb := t`) are not seen.
 
 ### Confirmation
 

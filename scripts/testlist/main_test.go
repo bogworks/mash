@@ -147,6 +147,30 @@ func TestCompare(t *testing.T) {
 			want: []string{"now [filename _darwin]"}},
 		{name: "a suffix that is no constraint", before: files{"a/x_test.go": src(fn("TestA"))},
 			change: files{"a/x_test.go": "", "a/linux_test.go": src(fn("TestA"))}, code: 0},
+		{name: "a nested module is not the root module's",
+			before: files{"go.mod": "module m\n", "a/x_test.go": two},
+			change: files{"a/go.mod": "module n\n"}, code: 1,
+			want: []string{"2 tests at the merge base, 0 at the head", "removed: a.TestA"}},
+		{name: "a directory below a nested module",
+			before: files{"go.mod": "module m\n", "n/go.mod": "module n\n", "n/a/x_test.go": two},
+			change: files{}, code: 0, want: []string{"0 tests at the merge base, 0 at the head"}},
+		{name: "new skip through a helper method",
+			before: files{"a/x_test.go": src(fn("TestA"))},
+			change: files{"a/x_test.go": src(fn("TestA", "w := world{t}", "w.require()")),
+				"a/w_test.go": src("type world struct{ t *testing.T }", "func (w world) require() { w.t.Skip() }")}, code: 1,
+			want: []string{"now skips: a.TestA"}},
+		{name: "a call into an imported package is no method call",
+			before: files{"a/x_test.go": src(fn("TestA"))},
+			change: files{"a/x_test.go": "package p\n\nimport (\n\t\"testing\"\n\t\"example.com/nats.go\"\n\tother \"example.com/o\"\n)\n\n" +
+				fn("TestA", "nats.Connect()", "other.Connect()"),
+				"a/w_test.go": src("type world struct{ t *testing.T }", "func (w world) Connect() { w.t.Skip() }")}, code: 0},
+		{name: "an example loses its output comment",
+			before: files{"a/x_test.go": src("func ExampleA() {\n// Output: a\n}", "func ExampleB() {\n// Unordered output: b\n}", "func ExampleC() {\n// Output:\n}")},
+			change: files{"a/x_test.go": src("func ExampleA() {}", "func ExampleB() {\n// Unordered output: b\n}", "func ExampleC() {\n// Output:\n}")}, code: 1,
+			want: []string{"3 tests at the merge base, 2 at the head", "removed: a.ExampleA"}},
+		{name: "a filename suffix before the first dot", before: files{"a/x_test.go": src(fn("TestA"))},
+			change: files{"a/x_test.go": "", "a/x_windows.extra_test.go": src(fn("TestA"))}, code: 1,
+			want: []string{"now [filename _windows]"}},
 		{name: "tagged and platform files count",
 			before: files{"a/p_test.go": "//go:build policy\n\n" + src(fn("TestP")), "a/x_darwin_test.go": src(fn("TestD"))},
 			change: files{"a/p_test.go": "//go:build policy\n\n" + src(), "a/x_darwin_test.go": ""}, code: 1,
@@ -200,7 +224,7 @@ func TestNames(t *testing.T) {
 		"func TestMain(m *tt.M) { os.Exit(m.Run()) }\n" +
 		"func Test(t *tt.T) {}\nfunc Test_a(t *tt.T) {}\nfunc Test1(t *tt.T) {}\n" +
 		"func Testify(t *tt.T) {}\nfunc Benchmark(b *tt.B) {}\nfunc FuzzX(f *tt.F) {}\n" +
-		"func Example() {}\nfunc ExampleT_method() {}\nfunc Examples() {}\n" +
+		"func Example() {\n// Output: x\n}\nfunc ExampleT_method() {\n// Output:\n}\nfunc ExampleSilent() {}\nfunc Examples() {}\n" +
 		"type s struct{}\n\nfunc (s) TestMethod(t *tt.T) {}\n",
 		"a/y.go": "package p\n\nfunc TestNotInATestFile(x int) {}\n"}, files{})
 	found, err := list(dir, "main")
