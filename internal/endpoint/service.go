@@ -145,7 +145,7 @@ type service struct {
 	startedAt time.Time     // a prompt signed before this cannot have been seen by this service's nonce set (#1829)
 	quit      chan struct{} // closed by stop: ends the heartbeat
 	stopOnce  sync.Once
-	// PromptKeepalive and PromptTimeout as they were when StartService ran: the goroutine of a prompt reads these, so a
+	// PromptKeepalive and PromptTimeout as they were when StartServiceAs ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
 }
