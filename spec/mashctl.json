@@ -994,6 +994,20 @@
           "exit": 1
          },
          {
+          "case": "The address exists and an earlier run's .pending file is beside the output",
+          "text": "error: acme.demo.bob already exists\n  the .pending file was kept:\n  acme.demo.bob.join.pending\nhint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "PATH.pending is normally removed once the output holds its key; and a run that is refused and leaves nothing to finish removes the .pending file it made, and a reissue that another one overtook removes that of its own key. Otherwise a file of an earlier run, or one kept after an unclear failure, may be the only copy of a seed: it is kept and named, and the hint is the command that finishes or clears it. The staged key is not the endpoint's here, so reissue takes it as the new key and removes the file. When another file is at the output path, the hint first moves that file to PATH.old with mv -n, then runs the same command again (or reissue). When the address was deleted, the hint moves the .pending file to PATH.pending.old, which nothing reads. No hint removes a file. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
+         },
+         {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run is writing acme.demo.bob.join; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is a file in the locks folder of the config folder, one for each output path, into which nothing is written; with no config folder it is <out>.lock. A dry run takes none."
+         },
+         {
           "case": "A file was at the output path: it is backed up",
           "text": "backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z",
           "stream": "stderr",
@@ -2056,6 +2070,20 @@
           "text": "error: no endpoint acme.demo.dave\nhint: mashctl endpoint list",
           "stream": "stderr",
           "exit": 1
+         },
+         {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run is writing acme.demo.bob.join; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is a file in the locks folder of the config folder, one for each output path, into which nothing is written; with no config folder it is <out>.lock. A dry run takes none."
+         },
+         {
+          "case": "--public-key, and the .pending file is not this rotation's marker",
+          "text": "error: another run's staged file: it was kept and nothing was changed\n  acme.demo.bob.join.pending\nhint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "When the line fits in 80 columns it is: error: <path> is another run's staged key or marker; it was kept and nothing was changed. The hint above is for a staged key: reissue without --public-key finishes it. For a marker of another public key, which holds no secret, the hint moves it to PATH.pending.old with mv -n and runs the same command again."
          },
          {
           "case": "A file was at the output path: it is backed up",

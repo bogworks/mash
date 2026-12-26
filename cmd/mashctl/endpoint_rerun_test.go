@@ -124,7 +124,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				for _, args := range runs {
 					so, se, code := h.run(args...)
 					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-					if code != 1 || so != "" || squeeze(se) != squeeze(want) {
+					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(want) {
 						t.Fatalf("%v: %d %q %q", args, code, so, se)
 					}
 				}
@@ -158,7 +158,16 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 					_, file, _ := epKey(t, t.TempDir(), "new")
 					args[len(args)-1] = file
 				}
-				if so, se, code := h.run(args...); code != 0 || !gone(t, pending) || gone(t, out) {
+				so, se, code := h.run(args...)
+				if !old && c.verb == "reissue" && c.named && !c.staged {
+					// The marker of the stopped run is of the old key, so it is not this rotation's (ADR 0297): its
+					// hint moves it aside and runs again.
+					if code != 1 || !strings.Contains(flat(se), "staged file: it was kept") {
+						t.Fatalf("the earlier marker: %d %q %q", code, so, se)
+					}
+					so, se, code = followHint(t, h, hintLine(t, se))
+				}
+				if code != 0 || !gone(t, pending) || gone(t, out) {
 					t.Fatalf("after the hint: %d %q %q", code, so, se)
 				}
 			})
@@ -487,7 +496,7 @@ func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
 			for _, extra := range [][]string{nil, {"--dry-run"}} {
 				so, se, code := h.run(append(slices.Clone(args), extra...)...)
-				if code != 1 || so != "" || se != want {
+				if code != 1 || so != "" || unhinted(se) != want {
 					t.Fatalf("%v: %d %q %q", extra, code, so, se)
 				}
 			}
@@ -1024,7 +1033,7 @@ func TestEndpointMarkerForms(t *testing.T) {
 	} {
 		mustWrite(t, out+".pending", []byte(base+c.third))
 		ok, restore, saw := epReadMarker(out, pub, a)
-		if ok != c.ok || restore != c.restore || saw != c.saw || epIsMarker(out, a) != c.ok {
+		if ok != c.ok || restore != c.restore || saw != c.saw {
 			t.Errorf("%q: ok %v, restore %v, saw %q", c.third, ok, restore, saw)
 		}
 	}

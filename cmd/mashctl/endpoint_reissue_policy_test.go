@@ -444,7 +444,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers;\n  it may still work on the others\n  tls://a:1  revoked") {
 		t.Errorf("headline: %q", se)
 	}
-	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
+	if !strings.Contains(unkept(se), "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
 		t.Errorf("rows or hint not as written:\n%s", se)
 	}
 	if !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) || strings.Contains(se, "--yes") {
@@ -496,7 +496,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key\nhint: mashctl endpoint reissue ",
 	} {
-		if !strings.Contains(se, want) {
+		if !strings.Contains(unkept(se), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
@@ -692,7 +692,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 		t.Errorf("want the headline %q in:\n%s", want, se)
 	}
 	for _, l := range lines {
-		if strings.HasPrefix(l, "  mashctl ") { // the command to type stands whole on a line of its own
+		if strings.HasPrefix(l, "  mashctl ") || strings.HasSuffix(l, ".pending") { // a command and a path stand whole
 			continue
 		}
 		if n := utf8.RuneCountInString(l); n > 80 {

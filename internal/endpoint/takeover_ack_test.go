@@ -36,10 +36,10 @@ func bigRefresh(t *testing.T) {
 func TestEarlierServeLearnsOfTakeoverAtOnce(t *testing.T) {
 	bigRefresh(t)
 	setVar(t, &LeaseWatchEvery, time.Second) // the shipped 5 s would not fit the 3 s bound below
-	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a")
-	first, err := Open(context.Background(), f.cfg("a"))
+	f.who = ours(t)
+	first, err := OpenSession(context.Background(), f.cfg("a"), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestEarlierServeLearnsOfTakeoverAtOnce(t *testing.T) {
 	defer cancel()
 	runErr := make(chan error, 1)
 	go func() { runErr <- first.Run(ctx, (&events{}).deliver) }()
-	second, err := Open(context.Background(), f.cfg("a"))
+	second, err := OpenSession(context.Background(), f.cfg("a"), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +73,9 @@ func TestEarlierServeLearnsOfTakeoverAtOnce(t *testing.T) {
 func TestEarlierServeAcksNothingAfterTakeover(t *testing.T) {
 	bigRefresh(t)
 	setVar(t, &LeaseWatchEvery, 500*time.Millisecond) // the grace is 2 x this; the shipped 10 s would only slow the test
-	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")
+	f.who = ours(t)
 	first, oldEv, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil { // a hook has run: mail is held, unacked
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestEarlierServeAcksNothingAfterTakeover(t *testing.T) {
 	}
 	until(t, "held", func() bool { return len(waiting(t, sp)) == n })
 
-	second, err := Open(context.Background(), f.cfg("a")) // takes the lease, does not consume yet
+	second, err := OpenSession(context.Background(), f.cfg("a"), f.who) // takes the lease, does not consume yet
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -249,7 +249,7 @@ var refusalCases = []refCase{
 	{"reissue_enroll_server", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), enrollFails), "the server stopped answering", 1},
 	{"reissue_endpoint_missing", []string{"endpoint", "reissue", "o.g.a"}, nil, "no endpoint o.g.a", 1},
 	{"reissue_deleted", []string{"endpoint", "reissue", "o.g.a"}, burned("a"), "o.g.a was deleted and its address cannot be used again", 1},
-	{"reissue_busy", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), lockHeld("a")), "another reissue of o.g.a holds the lock", 1},
+	{"reissue_busy", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), lockHeld("a")), "another run is writing", 1},
 	{"reissue_superseded", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), func(t *testing.T, r *refEnv) {
 		// another run replaces the directory key between this run's write and its check
 		epBeforeVerify = func() {

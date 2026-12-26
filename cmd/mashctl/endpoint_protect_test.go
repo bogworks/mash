@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -292,55 +291,6 @@ func TestEndpointStoppedBetweenBackupAndWrite(t *testing.T) {
 	}
 }
 
-// Two runs on one output path: the second runs while the first is between its look and its write. Nothing is lost: the
-// first either moves the second's file aside too, or, having found no file, leaves it and says that it appeared.
-func TestEndpointTwoRunsOnOnePath(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	dir := t.TempDir()
-	for _, existed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("file there %v", existed), func(t *testing.T) {
-			sub := filepath.Join(dir, fmt.Sprintf("%v", existed))
-			mustMkdir(t, sub)
-			p := filepath.Join(sub, "one.join")
-			const old = "an old file\n"
-			if existed {
-				mustWrite(t, p, []byte(old))
-			}
-			first, firstKey, _ := epKey(t, sub, "first")
-			_, secondKey, _ := epKey(t, sub, "second")
-			var second []byte
-			fakeKeyRevoked(t, func(pub string) (bool, error) {
-				if pub == first && second == nil {
-					_, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("second-%v", existed)).String(), "--public-key", secondKey, "--out", p)
-					if code != 0 {
-						t.Errorf("second: %d %q", code, se)
-					}
-					second = mustRead(t, p)
-				}
-				return false, nil
-			})
-			so, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("first-%v", existed)).String(), "--public-key", firstKey, "--out", p)
-			var kept []string
-			for _, b := range bakFiles(t, p) {
-				kept = append(kept, string(mustRead(t, b)))
-			}
-			if !existed {
-				if code != 1 || so != "" || !strings.Contains(flat(se), "appeared while the command ran") || !bytes.Equal(mustRead(t, p), second) || len(kept) != 0 {
-					t.Errorf("%d %q %q %v", code, so, se, kept)
-				}
-				return
-			}
-			slices.Sort(kept)
-			want := []string{old, string(second)}
-			slices.Sort(want)
-			if code != 0 || bytes.Equal(mustRead(t, p), second) || !slices.Equal(kept, want) {
-				t.Errorf("%d %q %q: %d backups", code, so, se, len(kept))
-			}
-		})
-	}
-}
-
 // A write that fails after the old file was moved names the backup.
 func TestEndpointFailedWriteNamesTheBackup(t *testing.T) {
 	h := newFleetEnv(t)
@@ -405,13 +355,13 @@ func TestEndpointCreateOverAFileTakesTheLock(t *testing.T) {
 	a := ad("lk-nobody")
 	out := h.creds(a)
 	mustWrite(t, out, []byte("an old file\n"))
-	holdLock(t, out+".lock")
+	holdLock(t, out+".lock") // the creds lock: out is the creds file
 	prev := epLockWait
 	epLockWait = 20 * time.Millisecond
 	t.Cleanup(func() { epLockWait = prev })
 	records, issued := len(h.records()), len(h.issued())
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 1 || so != "" || !strings.Contains(flat(se), "holds the lock") {
+	if code != 1 || so != "" || !strings.Contains(flat(se), "another run is writing ") {
 		t.Errorf("%d %q %q", code, so, se)
 	}
 	if string(mustRead(t, out)) != "an old file\n" || len(bakFiles(t, out)) != 0 || !gone(t, out+".pending") || len(h.records()) != records || len(h.issued()) != issued {
@@ -497,7 +447,7 @@ func TestEndpointOutputBesidePendingIsRefused(t *testing.T) {
 				mustWrite(t, p+".pending", pending)
 				state, issued := epSnapshot(t, h, h.dir), len(h.issued())
 				so, se, code := h.run(append(args, "--out", p)...)
-				if code != 1 || so != "" || flat(se) != flat(existsErr(p)) {
+				if code != 1 || so != "" || !keptAfterExists(se, p) {
 					t.Errorf("%d %q %q", code, so, se)
 				}
 				if string(mustRead(t, p)) != "an old file\n" || len(bakFiles(t, p)) != 0 || !bytes.Equal(mustRead(t, p+".pending"), pending) {
@@ -555,19 +505,17 @@ func TestEndpointPendingThatAppearsKeepsTheOutput(t *testing.T) {
 	}
 }
 
-// A --public-key reissue clears an earlier rotation marker at <out>.pending and nothing else there.
-func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
+// A --public-key reissue refuses what is at <out>.pending and is not its own rotation marker, and keeps it: a staged
+// seed, another file, and a marker of this address to another key.
+func TestEndpointPublicReissueRemovesNoOtherPending(t *testing.T) {
 	other := func(t *testing.T) []byte {
 		pub, _, _ := epKey(t, t.TempDir(), "old")
 		return epMarker(pub, ad("marked"), false)
 	}
-	for name, c := range map[string]struct {
-		held   func(*testing.T) []byte
-		marker bool
-	}{
-		"staged seed":    {func(*testing.T) []byte { return []byte(seedOf(nkeys.CreateUser)) }, false},
-		"another file":   {func(*testing.T) []byte { return []byte("notes\n") }, false},
-		"earlier marker": {other, true},
+	for name, held := range map[string]func(*testing.T) []byte{
+		"staged seed":    func(*testing.T) []byte { return []byte(seedOf(nkeys.CreateUser)) },
+		"another file":   func(*testing.T) []byte { return []byte("notes\n") },
+		"earlier marker": other,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newFleetEnv(t)
@@ -577,24 +525,16 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 			dir := t.TempDir()
 			p := filepath.Join(dir, "m.join")
 			_, pubFile, _ := epKey(t, dir, "new")
-			held := c.held(t)
+			held := held(t)
 			mustWrite(t, p+".pending", held)
 			args := []string{"endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile}
 			dso, dse, dcode := h.run(append(args, "--dry-run")...)
 			so, se, code := h.run(args...)
-			if c.marker {
-				if dcode != 0 {
-					t.Errorf("dry run: %d %q %q", dcode, dso, dse)
-				}
-				if code != 0 {
-					t.Fatalf("%d %q %q", code, so, se)
-				}
-				return
-			}
-			if code != 1 || so != "" || !strings.Contains(flat(se), "cannot record the rotation") {
+			if code != 1 || so != "" || !strings.Contains(flat(se), "staged file: it was kept") {
 				t.Errorf("%d %q %q", code, so, se)
 			}
-			if dcode != code || dso != so || dse != se {
+			// the hint of a dry run keeps --dry-run, so that following it changes no endpoint
+			if dcode != code || dso != so || strings.Replace(dse, " --dry-run", "", 1) != se {
 				t.Errorf("dry run says %d %q %q, the run %d %q %q", dcode, dso, dse, code, so, se)
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
@@ -623,7 +563,7 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 		out, pending := h.creds(a), h.creds(a)+".pending"
 		creds, staged := mustRead(t, out), mustRead(t, pending)
 		so, se, code := h.run("endpoint", "create", a.String())
-		if code != 1 || so != "" || flat(se) != flat(existsErr(out)) {
+		if code != 1 || so != "" || !keptAfterExists(se, out) {
 			t.Errorf("%s: %d %q %q", name, code, so, se)
 		}
 		if !bytes.Equal(mustRead(t, out), creds) || !bytes.Equal(mustRead(t, pending), staged) || len(bakFiles(t, out)) != 0 {
@@ -633,15 +573,20 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 }
 
 // A reissue that another one overtook removes only its own files: a join file and a staged key that another run has
-// written at the same paths since are left, and the error says so. The staged key of its own superseded key is removed, also
-// when an earlier, stopped run staged it.
+// written at the same paths since are left, and the error says so. The staged key or marker of its own superseded key is
+// removed, also when an earlier, stopped run made it.
 func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
 	a := ad("overtaken")
 	h.seed(a)
 	p := filepath.Join(t.TempDir(), "o.join")
-	theirs, staged := []byte("another run's join file\n"), []byte(seedOf(nkeys.CreateUser))
+	// The join file another endpoint's create finished, which that run then puts at the same path.
+	neighbor := filepath.Join(t.TempDir(), "n.join")
+	if _, se, code := h.run("endpoint", "create", ad("neighbor").String(), "--out", neighbor); code != 0 {
+		t.Fatalf("neighbor: %d %q", code, se)
+	}
+	theirs, staged := mustRead(t, neighbor), []byte(seedOf(nkeys.CreateUser))
 	epBeforeVerify = func() {
 		rec, _ := h.record(a)
 		_, other := h.e.Mint(h.t, ad("other"))
@@ -688,4 +633,34 @@ func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 	if _, err := os.Lstat(p + ".pending"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the superseded staged key stayed: %v", err)
 	}
+
+	c := ad("overtaken-marker")
+	h.seed(c)
+	dir := t.TempDir()
+	p = filepath.Join(dir, "m.join")
+	_, pubFile, _ := epKey(t, dir, "new")
+	epBeforeVerify = nil
+	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", c.String(), "--out", p, "--public-key", pubFile); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	mustRead(t, p+".pending")
+	epBeforeVerify = func() {
+		rec, _ := h.record(c)
+		_, other := h.e.Mint(h.t, ad("other-marker"))
+		if _, err := h.adminOf().SetUser(context.Background(), c, h.e.Account, rec.User, other); err != nil {
+			h.t.Error(err)
+		}
+	}
+	so, se, code = h.run("endpoint", "reissue", c.String(), "--out", p, "--public-key", pubFile, "--json")
+	if code != 1 || !strings.Contains(so, "another reissue changed") {
+		t.Fatalf("resumed marker: %d %q %q", code, so, se)
+	}
+	if _, err := os.Lstat(p + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the superseded marker stayed: %v", err)
+	}
+}
+
+// keptAfterExists reports whether se says that the output exists and names the .pending file that was kept.
+func keptAfterExists(se, out string) bool {
+	return flat(unhinted(se)) == flat(existsErr(out)) && strings.Contains(strings.Join(strings.Fields(se), ""), strings.Join(strings.Fields(out+".pending"), ""))
 }

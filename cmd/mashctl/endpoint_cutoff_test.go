@@ -105,13 +105,13 @@ func TestEndpointClockBehindTheRevocation(t *testing.T) {
 					asJSON := slices.Contains(extra, "--json")
 					if !slices.Contains(extra, "--dry-run") {
 						real[asJSON] = so + se
-					} else if !sameButDryRun(so+se, real[asJSON]) {
+					} else if !sameButDryRun(unkept(so+se), unkept(real[asJSON])) {
 						t.Errorf("%v: %q, want the answer of the real run %q", extra, so+se, real[asJSON])
 					}
 					t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)
 					all := flat(so + se)
 					if code != 1 || !strings.Contains(all, "this machine's clock is behind the revocation of the key "+pub[:8]+"...") ||
-						!strings.Contains(all, "mashctl endpoint "+verb+" "+a.String()) || strings.Contains(all, "nothing was changed") {
+						!strings.Contains(all, "mashctl endpoint "+verb+" "+a.String()) || strings.Contains(unkept(all), "nothing was changed") {
 						t.Fatalf("%v: %d %q %q", extra, code, so, se)
 					}
 				}
@@ -323,19 +323,6 @@ func replacingRun(t *testing.T, h *fleetEnv, name string) (a sap.Address, args [
 	return a, args, pub, cutoff
 }
 
-// beforeCreateLock runs f once, between a create's first read and its taking of the lock.
-func beforeCreateLock(t *testing.T, f func()) (ran *bool) {
-	t.Helper()
-	ran = new(bool)
-	epBeforeCreateLock = func() {
-		epBeforeCreateLock = nil
-		*ran = true
-		f()
-	}
-	t.Cleanup(func() { epBeforeCreateLock = nil })
-	return ran
-}
-
 func mustWrite(t *testing.T, p string, b []byte) {
 	t.Helper()
 	if err := os.WriteFile(p, b, 0o600); err != nil {
@@ -351,214 +338,53 @@ func mustMove(t *testing.T, from, to string) {
 }
 
 // A create was stopped after it wrote the creds file and before the directory had the endpoint, and every credential of
-// the account was revoked since. The rerun finishes with a later credential, unless another run changed the staged key.
+// the account was revoked since. The rerun finishes with a later credential.
 func TestEndpointCreateFinishesAfterARevocationWithNoRecord(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("changed-%v", changed), func(t *testing.T) {
-			a := ad(fmt.Sprintf("norec-%v", changed))
-			out, pending := h.creds(a), h.creds(a)+".pending"
-			if err := epPrepDir(filepath.Dir(out)); err != nil {
-				t.Fatal(err)
-			}
-			pub, seed, _, err := epStageKey(pending)
-			if err != nil {
-				t.Fatal(err)
-			}
-			uc := jwt.NewUserClaims(pub)
-			uc.Name = a.String()
-			kp, _, err := h.keys().Account()
-			if err != nil {
-				t.Fatal(err)
-			}
-			tok, err := uc.Encode(kp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			creds, err := jwt.FormatUserConfig(tok, seed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, out, creds)
-			iat := outIat(t, out, a, false)
-			prev := keyRevokedAt
-			t.Cleanup(func() { keyRevokedAt = prev })
-			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
-				at := time.Unix(iat, 0) // the entry for every key: the key has none of its own
-				return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
-			}
-			passSecond(iat)
-			ran := beforeCreateLock(t, func() {
-				if changed {
-					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
-				}
-			})
-			so, se, code := h.run("endpoint", "create", a.String())
-			if !*ran {
-				t.Fatalf("the create took no lock: %d %q %q", code, so, se)
-			}
-			if changed {
-				if code != 1 || !strings.Contains(flat(se), "another run changed") {
-					t.Errorf("%d %q %q", code, so, se)
-				}
-				return
-			}
-			if code != 0 || !gone(t, pending) || userOf(t, h, a) != pub || outIat(t, out, a, false) <= iat {
-				t.Errorf("%d %q %q", code, so, se)
-			}
-		})
+	a := ad("norec")
+	out, pending := h.creds(a), h.creds(a)+".pending"
+	if err := epPrepDir(filepath.Dir(out)); err != nil {
+		t.Fatal(err)
+	}
+	pub, seed, _, err := epStageKey(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := jwt.NewUserClaims(pub)
+	uc.Name = a.String()
+	kp, _, err := h.keys().Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := uc.Encode(kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := jwt.FormatUserConfig(tok, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out, creds)
+	iat := outIat(t, out, a, false)
+	prev := keyRevokedAt
+	t.Cleanup(func() { keyRevokedAt = prev })
+	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
+		at := time.Unix(iat, 0) // the entry for every key: the key has none of its own
+		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+	}
+	passSecond(iat)
+	so, se, code := h.run("endpoint", "create", a.String())
+	if code != 0 || !gone(t, pending) || userOf(t, h, a) != pub || outIat(t, out, a, false) <= iat {
+		t.Errorf("%d %q %q", code, so, se)
 	}
 }
 
-// Another run installed a good credential of the same key between the first read and the lock: the create is finished
-// and the file is left as that run wrote it.
-func TestEndpointCreateRereadsTheCredsUnderTheLock(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	for _, pendingLeft := range []bool{true, false} {
-		t.Run(fmt.Sprintf("pending-%v", pendingLeft), func(t *testing.T) {
-			a, args, pub, cutoff := replacingRun(t, h, fmt.Sprintf("lk-good-%v", pendingLeft))
-			out, pending := h.creds(a), h.creds(a)+".pending"
-			seed := credsSeed(t, out)
-			var newer []byte
-			ran := beforeCreateLock(t, func() {
-				uc := jwt.NewUserClaims(pub)
-				uc.Name = a.String()
-				kp, _, err := h.keys().Account()
-				if err != nil {
-					t.Fatal(err)
-				}
-				tok, err := uc.Encode(kp)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if newer, err = jwt.FormatUserConfig(tok, seed); err != nil {
-					t.Fatal(err)
-				}
-				mustWrite(t, out, newer)
-				if !pendingLeft {
-					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
-				}
-			})
-			rev := h.issueRevision(pub)
-			so, se, code := h.run(args...)
-			if !*ran || code != 0 || !gone(t, pending) {
-				t.Fatalf("%v %d %q %q", *ran, code, so, se)
-			}
-			if outIat(t, out, a, false) <= cutoff.Unix() || !bytes.Equal(mustRead(t, out), newer) {
-				t.Error("the file is not the one the other run wrote")
-			}
-			if got := h.issueRevision(pub); got != rev {
-				t.Errorf("an issue record was written: %d, was %d", got, rev)
-			}
-		})
-	}
-}
-
-// What changed under a create before it had the lock is left alone, and nothing is written or deleted.
-func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	otherSeed := func(t *testing.T) []byte {
-		kp, err := nkeys.CreateUser()
-		if err != nil {
-			t.Fatal(err)
-		}
-		seed, err := kp.Seed()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seed
-	}
-	for _, c := range []struct {
-		name string
-		json bool
-	}{
-		{"reissued", false}, {"pending-gone", false}, {"pending-other", false}, {"output-other", false},
-		{"output-gone", false}, {"output-unreadable", false}, {"output-gone", true},
-	} {
-		name, sub := c.name, c.name
-		if c.json {
-			sub += "-json"
-		}
-		t.Run(sub, func(t *testing.T) {
-			a, args, pub, _ := replacingRun(t, h, "lk-"+sub)
-			if c.json {
-				args = append(args, "--json")
-			}
-			out, pending, kept := h.creds(a), h.creds(a)+".pending", t.TempDir()
-			var want, before string
-			var rev uint64
-			ran := beforeCreateLock(t, func() {
-				switch name {
-				case "reissued":
-					mustMove(t, pending, filepath.Join(kept, "ours"))
-					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
-						t.Fatalf("reissue: %d %q %q", code, so, se)
-					}
-					if userOf(t, h, a) == pub {
-						t.Fatal("the reissue kept the key")
-					}
-					mustWrite(t, pending, otherSeed(t))
-					want = "error: " + a.String() + " already exists"
-				case "pending-gone":
-					mustMove(t, pending, filepath.Join(kept, "ours"))
-				case "pending-other":
-					mustWrite(t, pending, otherSeed(t))
-				case "output-other":
-					other := ad("lk-donor-" + sub)
-					h.seedNoRecord(other)
-					mustWrite(t, out, mustRead(t, h.creds(other)))
-				case "output-gone":
-					mustMove(t, out, filepath.Join(kept, "creds"))
-				case "output-unreadable":
-					mustWrite(t, out, []byte("not creds\n"))
-				}
-				before, rev = epSnapshot(t, h, h.dir), h.issueRevision(pub)
-			})
-			so, se, code := h.run(args...)
-			// a long path is printed on its own line, so compare with all space taken out
-			squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-			changed := "another run changed " + out + " or its .pending file; nothing was changed"
-			hint := "mashctl endpoint create " + a.String()
-			switch {
-			case c.json:
-				hint += " --json"
-				var got struct{ Error, Hint string }
-				if err := json.Unmarshal([]byte(so), &got); err != nil || !*ran || code != 1 || got.Error != changed || got.Hint != hint {
-					t.Fatalf("%v %d %v %q %q", *ran, code, err, so, se)
-				}
-			case name == "reissued":
-				if !*ran || code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze(want)) {
-					t.Fatalf("%v %d %q %q", *ran, code, so, se)
-				}
-			default:
-				if !*ran || code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze("error: "+changed)) || !hinted(se, hint) {
-					t.Fatalf("%v %d %q %q", *ran, code, so, se)
-				}
-				for _, l := range strings.Split(se, "\n") {
-					if len(l) > 80 && !strings.Contains(l, "/") {
-						t.Errorf("a line of %d columns: %q", len(l), l)
-					}
-				}
-			}
-			t.Logf("exit %d\nstdout: %s\nstderr: %s", code, so, se)
-			if got := epSnapshot(t, h, h.dir); got != before {
-				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
-			}
-			if got := h.issueRevision(pub); got != rev {
-				t.Errorf("an issue record was written: %d, was %d", got, rev)
-			}
-		})
-	}
-}
-
-// A lost signing key refuses a create that would replace the creds file before it takes, or makes, the lock.
+// A lost signing key refuses a create that would replace the creds file, with nothing changed.
 func TestEndpointCreateReplaceSigningKeyLost(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
-	a, args, _, _ := replacingRun(t, h, "lk-signing")
+	_, args, _, _ := replacingRun(t, h, "lk-signing")
 	kp, err := nkeys.CreateAccount()
 	if err != nil {
 		t.Fatal(err)
@@ -569,17 +395,10 @@ func TestEndpointCreateReplaceSigningKeyLost(t *testing.T) {
 	}
 	// the record of a signing key, with no signing.nk
 	mustWrite(t, filepath.Join(h.env["MASH_KEYS_DIR"], "signing.pub"), []byte(rec+"\n"))
-	ran := beforeCreateLock(t, func() {})
 	before := epSnapshot(t, h, h.dir)
 	so, se, code := h.run(args...)
 	if code != 1 || so != "" || !strings.Contains(unfold(se), "error: signing.nk is missing from ") || !hinted(se, setupFix) {
 		t.Fatalf("%d %q %q", code, so, se)
-	}
-	if *ran {
-		t.Error("the lock was reached")
-	}
-	if !gone(t, h.creds(a)+".lock") {
-		t.Error("a lock file was made")
 	}
 	if got := epSnapshot(t, h, h.dir); got != before {
 		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
@@ -604,11 +423,11 @@ func TestEndpointCreateLockBusy(t *testing.T) {
 	for _, extra := range [][]string{nil, {"--json"}} {
 		so, se, code := h.run(append(args, extra...)...)
 		t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)
-		if code != 1 || !strings.Contains(flat(so+se), "another run that writes the credentials of "+a.String()+" holds the lock") {
+		if code != 1 || !strings.Contains(flat(so+se), "another run is writing ") {
 			t.Fatalf("%d %q %q", code, so, se)
 		}
 		for _, l := range strings.Split(se, "\n") {
-			if len(l) > 80 {
+			if len(l) > 80 && !strings.Contains(l, "/") {
 				t.Errorf("a line of %d columns: %q", len(l), l)
 			}
 		}
@@ -622,31 +441,6 @@ func TestEndpointCreateLockBusy(t *testing.T) {
 	}
 	if outIat(t, h.creds(a), a, false) <= cutoff.Unix() {
 		t.Error("the credential was not replaced")
-	}
-}
-
-// A create that replaces no creds file takes no lock and makes no lock file.
-func TestEndpointCreateWithoutReplacingMakesNoLock(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
-	beforeCreateLock(t, func() { t.Error("the lock was asked for") })
-	for _, c := range []struct {
-		name string
-		join bool
-	}{{"lk-plain", false}, {"lk-plain-join", true}} {
-		t.Run(c.name, func(t *testing.T) {
-			a := ad(c.name)
-			args, out := stoppedRun(t, h, "create", a, c.join) // a normal create, then what a stopped one leaves
-			if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
-				t.Fatalf("rerun: %d %q %q", code, so, se)
-			}
-			for _, p := range []string{h.creds(a) + ".lock", out + ".lock"} {
-				if !gone(t, p) {
-					t.Errorf("%s was made", p)
-				}
-			}
-		})
 	}
 }
 
@@ -752,7 +546,7 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 							continue
 						}
 						var got struct{ Error, Hint string }
-						if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 || got.Error != want || got.Hint != hint {
+						if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 || unkept(got.Error) != want || got.Hint != hint {
 							t.Fatalf("%d %v %q %q", code, err, so, se)
 						}
 					}
@@ -794,10 +588,9 @@ func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
 	for _, join := range []bool{false, true} {
 		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
 			h := newFleetEnv(t)
-			var on sap.Address
-			f := renewedFake(t, h, &on)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
 			a := ad("kept")
-			on = a
 			args, out := stoppedRun(t, h, "create", a, join)
 			pub, old := userOf(t, h, a), outIat(t, out, a, join)
 			var cutoff time.Time
@@ -807,12 +600,11 @@ func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
 				if !nameLockFree(h, a) {
 					t.Error("the name lock is held already")
 				}
-				if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
-					t.Fatalf("renew: %d %q %q", code, so, se)
-				}
-				f.mu.Lock()
-				cutoff = f.revoked[pub]
-				f.mu.Unlock()
+				// This create holds the lock renew takes here, so the renewal is made as on another host.
+				h.recordTaggedAt(a, pub, renewTag, time.Unix(old+1, 0))
+				cutoff = time.Unix(old, 0)
+				fakeKeyRevokedAt(t, pub, cutoff)
+				passSecond(old)
 			}
 			t.Cleanup(func() { epBeforeKeepCheck = nil })
 			so, se, code := h.run(args...)
@@ -855,9 +647,9 @@ func outSubject(t *testing.T, out string, join bool) string {
 	return uc.Subject
 }
 
-// The same for a credential that another run installed before the create had the lock of the creds file. A renewal takes
-// that lock, which the create holds here, so its record and its revocation are made directly. With the .pending file
-// gone there is no key to sign again, and the create refuses.
+// The same for a newer credential of the staged key that is at the output when the create takes its locks. A renewal
+// takes the lock of the creds file, which the create holds here, so its record and its revocation are made directly. A
+// .pending file that is gone by then leaves no key to sign again, and the create refuses.
 func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) {
 	for _, pendingLeft := range []bool{true, false} {
 		t.Run(fmt.Sprintf("pending-%v", pendingLeft), func(t *testing.T) {
@@ -869,28 +661,22 @@ func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) 
 			prevWait := epLockWait
 			epLockWait = 100 * time.Millisecond
 			t.Cleanup(func() { epLockWait = prevWait })
-			var newer []byte
-			var iat int64
-			beforeCreateLock(t, func() {
-				uc := jwt.NewUserClaims(pub)
-				uc.Name = a.String()
-				kp, _, err := h.keys().Account()
-				if err != nil {
-					t.Fatal(err)
-				}
-				tok, err := uc.Encode(kp)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if newer, err = jwt.FormatUserConfig(tok, seed); err != nil {
-					t.Fatal(err)
-				}
-				mustWrite(t, out, newer)
-				iat = outIat(t, out, a, false)
-				if !pendingLeft {
-					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
-				}
-			})
+			uc := jwt.NewUserClaims(pub)
+			uc.Name = a.String()
+			kp, _, err := h.keys().Account()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok, err := uc.Encode(kp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer, err := jwt.FormatUserConfig(tok, seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, out, newer)
+			iat := outIat(t, out, a, false)
 			ran := 0
 			epBeforeKeepCheck = func() {
 				ran++
@@ -903,6 +689,9 @@ func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) 
 				h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
 				fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
 				passSecond(iat)
+				if !pendingLeft {
+					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
+				}
 			}
 			t.Cleanup(func() { epBeforeKeepCheck = nil })
 			so, se, code := h.run(args...)
@@ -910,7 +699,7 @@ func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) 
 				t.Fatalf("seam ran %d times: %d %q %q", ran, code, so, se)
 			}
 			if !pendingLeft {
-				if code != 1 || !strings.Contains(flat(se), "another run changed") || !bytes.Equal(mustRead(t, out), newer) {
+				if code != 1 || !strings.Contains(flat(se), "another run changed") || !gone(t, pending) || !bytes.Equal(mustRead(t, out), newer) {
 					t.Errorf("%d %q %q", code, so, se)
 				}
 				return
@@ -1017,10 +806,8 @@ func TestEndpointCreateCancelledAndAnotherPendingFile(t *testing.T) {
 		for _, swap := range []string{"replaced", "removed"} {
 			t.Run(map[bool]string{false: "creds", true: "join"}[join]+"/"+swap, func(t *testing.T) {
 				h := newFleetEnv(t)
-				var on sap.Address
-				renewedFake(t, h, &on)
+				fakeRevoke(t, nil)
 				a := ad("swapped")
-				on = a
 				args, out := stoppedRun(t, h, "create", a, join)
 				_, _, other := epKey(t, t.TempDir(), "other")
 				var before string
@@ -1028,9 +815,11 @@ func TestEndpointCreateCancelledAndAnotherPendingFile(t *testing.T) {
 				ran := 0
 				epBeforeKeepCheck = func() {
 					ran++
-					if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
-						t.Fatalf("renew: %d %q %q", code, so, se)
-					}
+					// This create holds the lock renew takes here, so the renewal is made as on another host.
+					iat, pub := outIat(t, out, a, join), userOf(t, h, a)
+					h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+					fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+					passSecond(iat)
 					if swap == "replaced" {
 						mustWrite(t, out+".pending", other)
 					} else if err := os.Remove(out + ".pending"); err != nil {

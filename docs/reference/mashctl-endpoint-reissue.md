@@ -100,6 +100,24 @@ error: no endpoint acme.demo.dave
 hint: mashctl endpoint list
 ```
 
+### --out, and another run is writing the same path
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run is writing acme.demo.bob.join; run this again later
+```
+
+### --public-key, and the .pending file is not this rotation's marker
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run's staged file: it was kept and nothing was changed
+  acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
+```
+
 ### A file was at the output path: it is backed up
 
 Stream: stderr. Exit code: 0.

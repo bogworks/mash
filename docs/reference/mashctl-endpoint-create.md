@@ -122,6 +122,25 @@ Stream: stderr. Exit code: 1.
 error: acme.demo.bob was deleted and its address cannot be used again
 ```
 
+### The address exists and an earlier run's .pending file is beside the output
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: acme.demo.bob already exists
+  the .pending file was kept:
+  acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
+```
+
+### --out, and another run is writing the same path
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run is writing acme.demo.bob.join; run this again later
+```
+
 ### A file was at the output path: it is backed up
 
 Stream: stderr. Exit code: 0.
