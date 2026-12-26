@@ -579,8 +579,13 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 			_, pubFile, _ := epKey(t, dir, "new")
 			held := c.held(t)
 			mustWrite(t, p+".pending", held)
-			so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile)
+			args := []string{"endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile}
+			dso, dse, dcode := h.run(append(args, "--dry-run")...)
+			so, se, code := h.run(args...)
 			if c.marker {
+				if dcode != 0 {
+					t.Errorf("dry run: %d %q %q", dcode, dso, dse)
+				}
 				if code != 0 {
 					t.Fatalf("%d %q %q", code, so, se)
 				}
@@ -588,6 +593,9 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 			}
 			if code != 1 || so != "" || !strings.Contains(flat(se), "cannot record the rotation") {
 				t.Errorf("%d %q %q", code, so, se)
+			}
+			if dcode != code || dso != so || dse != se {
+				t.Errorf("dry run says %d %q %q, the run %d %q %q", dcode, dso, dse, code, so, se)
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
 				t.Errorf("the file was removed or changed: %v", err)

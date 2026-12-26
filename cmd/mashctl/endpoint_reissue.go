@@ -640,6 +640,11 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		} else {
 			k.rotating = old != pub
 			*r.restored = !k.rotating
+			// The live run replaces a marker of this address with its own; anything else at the path stays, and it
+			// refuses. Said here so that a dry run says it too.
+			if _, err := os.Lstat(pending); err == nil && !epIsMarker(outPath, addr) {
+				return k, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: it holds something that is not this address's rotation marker; nothing was changed", pending)}
+			}
 		}
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.

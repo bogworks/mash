@@ -11,5 +11,7 @@ runs is not replaced. Where a file was there when the command looked, the one
 there when it writes is backed up and replaced. `reissue` without `--out` still refuses a creds file that is not the
 endpoint's current one. Where `PATH.pending` exists, an existing file at the
 output path is refused as before (`PATH already exists`): only the run that the
-pending file belongs to finishes with it
+pending file belongs to finishes with it. `reissue --public-key` refuses a
+`PATH.pending` that is not a rotation marker of the address, with `--dry-run`
+too
 ([ADR 0213](https://github.com/bogworks/mash/blob/main/docs/decisions/0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md)).
