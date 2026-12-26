@@ -130,7 +130,6 @@ func TestOpenTimeouts(t *testing.T) {
 	}
 }
 
-// The options from the environment carry the name rule, and opening writes no file.
 // files is every file and directory under roots, with its mode and content.
 func files(t *testing.T, roots ...string) (out []string) {
 	t.Helper()
@@ -158,6 +157,7 @@ func files(t *testing.T, roots ...string) (out []string) {
 	return out
 }
 
+// The options from the environment carry the name rule, and opening writes no file.
 func TestOpenFromEnv(t *testing.T) {
 	d := start(t, testenv.Options{})
 	o, _ := d.add(t, alice)

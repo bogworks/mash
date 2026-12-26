@@ -21,6 +21,10 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	if e.closed.Load() {
 		return errClosed
 	}
+	// Looked at first: the select below would pick by chance.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("mash: the context had ended before Hold started: %w", err)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)

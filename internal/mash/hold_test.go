@@ -424,9 +424,29 @@ func TestHoldFailures(t *testing.T) {
 	d.env.Shutdown()
 	eventually(t, "disconnected", func() bool { return !f.ep.Conn().IsConnected() })
 	// Nothing can be sent, so it does not wait for the deadline.
-	err := holdFails(t, f, within(t, 500*time.Millisecond), ErrUnreachable)
+	began := time.Now()
+	err := holdFails(t, f, within(t, 30*time.Second), ErrUnreachable)
+	quickly(t, began)
 	if errors.Is(err, context.Canceled) {
 		t.Errorf("%v", err)
+	}
+}
+
+// A context that has ended is an error every time, also while the name is held, and the name stays held.
+func TestHoldWithAnEndedContext(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	holdOK(t, e)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		if err := e.Hold(gone); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Hold with an ended context: %v", err)
+		}
+	}
+	if err := e.holding(); err != nil {
+		t.Errorf("not held any more: %v", err)
 	}
 }
 
