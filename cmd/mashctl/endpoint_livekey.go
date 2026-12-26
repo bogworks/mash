@@ -41,7 +41,8 @@ const (
 //
 // cutoff is the latest revocation of a key that may be signed: a credential of the key is good only when it is issued
 // later (enroll.IssuedLater). It is the account-wide time of a key with no entry of its own, the latest revocation of a
-// key that is live although it has one, and the zero time in every other case.
+// key that is live although it has one, and the zero time in every other case. It is given with epNoRoom and
+// epNoRoomRaised too: a credential that is there already and is issued later than it stays good.
 func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (revoked bool, cutoff time.Time, unsure epUnsure, err error) {
 	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
 	return epRevokedBy(ctx, adm, addr, pub, rev, err)
@@ -100,9 +101,9 @@ func epRevokedBy(ctx context.Context, adm *admin.Admin, addr sap.Address, pub st
 		case !times.NextUnprovable:
 			return false, rev.Latest, epSure, nil
 		case times.Limit < store.IssuedHistory:
-			return answer(false, epNoRoom)
+			return false, rev.Latest, epNoRoom, nil
 		}
-		return answer(false, epNoRoomRaised)
+		return false, rev.Latest, epNoRoomRaised, nil
 	case (times.Truncated || times.PushedOut) && times.Renewed.IsZero():
 		return answer(false, epNoRenewal)
 	}
