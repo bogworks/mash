@@ -860,7 +860,8 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			if json.Unmarshal(cur.Value(), &lv) != nil {
 				break
 			}
-			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && !e.warnedToken {
+			// The endpoint's own leftover lease carries its token too, and shares it with no other session.
+			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && lv.Instance != e.instance && !e.warnedToken {
 				e.warnedToken = true
 				e.plainLog.Print("MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
 			}
