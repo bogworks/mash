@@ -1,0 +1,203 @@
+// Package mash gives a Go program a mash mailbox of its own: it sends and receives mail, asks and answers live
+// prompts, and sees who is there.
+//
+//	opts, err := mash.OptionsFromEnv()
+//	me, err := mash.Open(ctx, opts)
+//	defer me.Close()
+//	err = me.Hold(ctx) // from here on the mail of this address comes to this program
+//	for {
+//		m, err := me.Receive(ctx)
+//		// save the work, then:
+//		err = me.Confirm(ctx, m)
+//	}
+//
+// The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
+// Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
+//
+// The names come first: there is no code behind them yet, and every call panics. The package becomes public, at the
+// root of the module, when the mash commands run on it (ADR 0300).
+//
+// Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
+package mash
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+)
+
+// Options say which endpoint a program is and how it reaches the server. Address, Servers and Credentials are required.
+type Options struct {
+	Address string   // owner.group.name
+	Servers []string // such as tls://nats.example.com:4222
+
+	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file is used
+	// from the next one on. A renewal that the administrator sends by mail is written to it while the program holds its
+	// name, as mash serve does.
+	Credentials string
+
+	CA        string // path of the server's CA certificate; empty: the system's
+	Cert, Key string // paths of a client certificate and its key, for a server that asks for one
+
+	DangerouslySkipEncryption bool // allow a server address without TLS
+
+	Log *slog.Logger // where the endpoint reports what it does by itself; nil: nowhere
+}
+
+// OptionsFromEnv is the settings the mash command would use: config.json, then the MASH_* variables.
+func OptionsFromEnv() (Options, error) { panic(notBuilt) }
+
+// Endpoint is one connected endpoint.
+type Endpoint struct{ _ struct{} }
+
+// Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
+// program holds its name. It reconnects by itself until Close.
+func Open(ctx context.Context, o Options) (*Endpoint, error) { panic(notBuilt) }
+
+// Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
+// at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
+// "mash program" with the address.
+func (e *Endpoint) Hold(ctx context.Context) error { panic(notBuilt) }
+
+// Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
+func (e *Endpoint) Close() error { panic(notBuilt) }
+
+// Mail is one received message.
+type Mail struct {
+	Number uint64 // its number in this mailbox
+	// Key is never empty and is signed by the sender. It is the same when the sender sends this mail again, so with From
+	// it tells a second copy. Two mails have the same one only when their sender gave both the same SendOptions.Key.
+	Key    string
+	From   string    // the sender's address
+	Trust  Trust     // how well From is proven
+	Time   time.Time // when the server stored it
+	Kind   Kind
+	Urgent bool
+	Text   string
+
+	InReplyTo uint64  // the number that Send returned for the mail this answers; 0: none
+	Forwarded *Origin // set when the sender says that it passes on another's mail; nil proves nothing
+
+	Signed Signed // what the sender signed, to keep as evidence
+}
+
+// Trust is how well a sender is proven. The check cannot be switched off: mail that is not verified is refused, as by
+// mash itself: Receive and Fetch do not return it, and its sender and the reason go to Options.Log.
+type Trust string
+
+// TrustVerified: signed with the key that the administrator recorded for the sender's address.
+const TrustVerified Trust = "verified"
+
+// Kind is what the sender wants of the reader. It is not signed, and decides only whether an idle agent wakes.
+type Kind string
+
+const (
+	Task     Kind = "task" // also what an empty Kind means
+	Question Kind = "question"
+	Blocker  Kind = "blocker"
+	Result   Kind = "result"
+	FYI      Kind = "fyi"
+)
+
+// Origin is the mail that a forwarded mail passes on, as its forwarder signed it.
+type Origin struct {
+	From   string
+	Number uint64 // in the forwarder's mailbox
+}
+
+// Signed is a mail as it was signed. Its bytes can be checked again later, without the mailbox or the server. They prove
+// the sender, the text and the Key. Urgent, InReplyTo and Forwarded are signed apart: mash has checked them, but they are
+// not in here.
+type Signed struct {
+	Subject string
+	Header  string // the value of the Agent-Sender header, signature included
+	Body    []byte
+	Key     string // the public key it was checked against
+}
+
+// Receive waits for the next mail that this program has not been given yet. It needs Hold. It rides out a lost
+// connection. When ctx has ended it can be called again; any other error is final, unless its text here says otherwise.
+//
+// A mail stays with the program until Confirm or Close, however long the work takes. Up to 1000 can be unconfirmed at
+// once; then Receive waits, and Fetch returns none, until one is confirmed.
+func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { panic(notBuilt) }
+
+// Fetch returns up to max mails that are waiting now, oldest first, and none when there are none. It needs Hold. Mail
+// that a program held when it was killed can take 30 seconds to be waiting again.
+func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { panic(notBuilt) }
+
+// Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
+// is saved. A mail that is never confirmed comes again after the next Hold, unless the mailbox has dropped it by then
+// because the mailbox was full or the mail too old. A confirmed one can come again only to a program that took the name
+// while this one's connection was lost, or after a crash in which the server lost its latest writes. The sender can also
+// send it again, as a new mail with the same Key.
+func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { panic(notBuilt) }
+
+// SendOptions are the parts of a mail beside its text. The zero value is a task.
+type SendOptions struct {
+	Kind      Kind
+	Urgent    bool
+	InReplyTo uint64 // the Number of a mail in this mailbox, also of one confirmed long ago
+	Forwards  uint64 // the same, of a mail that this one passes on; the mailbox must still have it
+	// Key is the caller's own name for this mail: a second send with it within 2 minutes stores nothing new. When it is
+	// empty, mash makes one.
+	Key string
+}
+
+// Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there.
+func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
+	panic(notBuilt)
+}
+
+// Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
+// error the text is what had arrived.
+func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) { panic(notBuilt) }
+
+// Prompt is a live prompt from another endpoint, which waits for the answer. Its sender is always proven.
+type Prompt struct {
+	From  string
+	Trust Trust
+	Text  string
+}
+
+// NextPrompt waits for the next live prompt. It needs Hold. Until a program first calls it, prompts
+// are refused, and the asker reads that this program takes none.
+func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { panic(notBuilt) }
+
+// Answer sends the answer. The asker is told that work goes on until then, for at most 10 minutes.
+func (p *Prompt) Answer(ctx context.Context, text string) error { panic(notBuilt) }
+
+// Peer is an endpoint that exists, whether or not a program holds its name.
+type Peer struct {
+	Address     string
+	Description string
+	Online      bool // it answered; false does not say that it is down
+}
+
+// Who lists every endpoint this one can see, and asks who is online. It takes up to 2 seconds.
+func (e *Endpoint) Who(ctx context.Context) ([]Peer, error) { panic(notBuilt) }
+
+// The errors a program can tell apart, with errors.Is. Their text says what to do.
+var (
+	ErrNoEndpoint  = errors.New("no endpoint has this address")
+	ErrNotAllowed  = errors.New("the server does not allow this")
+	ErrUnreachable = errors.New("the server cannot be reached")
+	ErrNotOnline   = errors.New("the endpoint is not online")          // Ask
+	ErrTooLarge    = errors.New("the text is too long")                // Send, Ask
+	ErrNameHeld    = errors.New("another program holds this name")     // Hold; also Receive, once another took it over
+	ErrNotHeld     = errors.New("this program does not hold its name") // a method that needs Hold
+	ErrCredentials = errors.New("the credentials are not accepted")    // Open; also later, when the endpoint was removed
+)
+
+// UncertainError: the server did not answer, so the mail may or may not be stored. Send it again with this Key: within
+// 2 minutes it is stored once; later there may be a second copy, with the same Mail.Key.
+type UncertainError struct {
+	Key string
+	Err error
+}
+
+func (e *UncertainError) Error() string { panic(notBuilt) }
+func (e *UncertainError) Unwrap() error { return e.Err }
+
+const notBuilt = "mash: not built yet"

@@ -28,9 +28,9 @@ runs:
       if: ${{ inputs.part != 'policy' }}
       shell: bash
       run: go vet ./...
-    # -timeout 20m: under -race, since cmd/mashctl and internal/endpoint run split into parts, the longest part on the Linux
-    # runners took about 12 minutes and the longest unsplit package (cmd/mash) about 14, so 20m per part. A real hang
-    # still fails.
+    # -timeout 30m, for each part: under -race the longest part of cmd/mashctl takes about 12 minutes on a quiet Linux
+    # runner, but with all runners busy part 2 of 4 passed 1200 s twice on 26 December 2026 (#3107, #3108), so 20m is too
+    # short. A real hang still fails.
     # -count=1: the self-hosted runner keeps Go's test cache, which replays a stale pass for tests that read files Go
     # does not track (fixture repos, scripts/ci-changes, binaries they build), as scripts/releasecheck did (#1387).
     # scripts/ci-test-parts is go test -count=1 -race, with the tests of cmd/mashctl and of internal/endpoint, each of which one
@@ -42,7 +42,7 @@ runs:
       env:
         # The words internal to the maintainers (data through env): the standalone source scan in cmd/mash fails on any of them.
         MASH_FORBIDDEN_WORDS: ${{ inputs.forbidden-words }}
-      run: go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 20m ./...
+      run: go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 30m ./...
     # The policy command is built only with the policy tag (ADR 0231; releases never link the engine), so the tagged
     # build is vetted and tested here too, or its path would never run.
     - name: go vet and go test with the policy tag
@@ -50,4 +50,4 @@ runs:
       shell: bash
       run: |
         go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
-        go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 20m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+        go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/

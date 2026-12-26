@@ -18,6 +18,9 @@ import (
 // A full table of failed lookups makes room by evicting its oldest entry: a flood of fake (name, key) pairs never
 // stops the lookup of a real new sender, whose verified mail is then delivered.
 func TestFailedLookupFloodDoesNotBlockARealNewSender(t *testing.T) {
+	// A failed lookup is remembered for one DirectoryPoll: none may expire while the flood runs. Set before the serve
+	// starts, so that it is restored after the serve has stopped.
+	setVar(t, &DirectoryPoll, time.Hour)
 	f := newFixture(t, "a", "b")
 	cfg := f.cfgState("a", t.TempDir(), false)
 	ep, ev, _ := serveCfg(t, cfg)

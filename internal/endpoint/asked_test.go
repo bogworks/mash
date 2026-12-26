@@ -206,6 +206,24 @@ func TestAskedNotesArePrivateAndCleanedByAge(t *testing.T) {
 	}
 }
 
+// A recipient made again numbers its mail from 1, so a new ask can meet an old note: the note is then as old as the ask.
+func TestAskingAgainRenewsTheNote(t *testing.T) {
+	f := &fixture{e: &testenv.Env{Owner: taddr("a").Owner}, state: t.TempDir()}
+	e := &Endpoint{cfg: f.cfg("a")}
+	e.noteAsked(tkey("b"), 7, kind.Task)
+	name, _ := askedName(tkey("b"), 7)
+	note := filepath.Join(e.askedFolder(), name)
+	long := time.Now().Add(-store.InboxMaxAge - time.Hour)
+	if err := os.Chtimes(note, long, long); err != nil {
+		t.Fatal(err)
+	}
+	e.noteAsked(tkey("b"), 7, kind.Task)
+	e.pruneAsked(time.Now())
+	if _, err := os.Stat(note); err != nil {
+		t.Fatalf("the renewed note was cleaned away: %v", err)
+	}
+}
+
 // Only a verified sender's answer counts: a replayed or unproven one names the note as well.
 func TestOnlyAVerifiedResultAnswers(t *testing.T) {
 	f := &fixture{e: &testenv.Env{Owner: taddr("a").Owner}, state: t.TempDir()}

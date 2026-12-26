@@ -80,6 +80,10 @@ func (e *Endpoint) noteAsked(to string, seq uint64, k kind.Kind) {
 			err = f.Close()
 		}
 	}
+	if err == nil { // a recipient made again numbers from 1, so the note may be an old one: it counts from this send
+		now := time.Now()
+		err = os.Chtimes(filepath.Join(dir, name), now, now)
+	}
 	if err != nil {
 		e.log.Printf("message #%d to %s was sent, but not noted as asked (%v): a result that answers it will not wake this session", seq, sap.Display(to), err)
 	}
