@@ -306,3 +306,37 @@ func TestStartServiceShowsClaudeCode(t *testing.T) {
 		t.Fatalf("heartbeat: %q %v", hb.Agent, err)
 	}
 }
+
+// TakeName gives no session identity, so it never takes a live holder's name over; TakeNameAs does for the holder's own
+// session only. A failed call leaves no identity behind for the next.
+func TestTakeNameAsTheSameSession(t *testing.T) {
+	stubHolderGone(t, func(string, string) bool { return false })
+	f := newFixture(t, "a")
+	id := ours(t)
+	first, err := OpenSession(context.Background(), f.cfg("a"), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(first.Close)
+	e, err := OpenClient(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	var held *LeaseHeldError
+	other := id
+	other.Session = "sess-2"
+	if err := e.TakeNameAs(context.Background(), other); !errors.As(err, &held) || held.SameSession {
+		t.Fatalf("TakeNameAs another session: %v", err)
+	}
+	if err := e.TakeName(context.Background()); !errors.As(err, &held) || held.SameSession {
+		t.Fatalf("TakeName of this session's name: %v", err)
+	}
+	if e.session != (SessionIdent{}) {
+		t.Fatalf("a failed call left the identity %+v", e.session)
+	}
+	if err := e.TakeNameAs(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	wantHolds(t, f, e)
+}

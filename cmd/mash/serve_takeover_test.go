@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,11 +26,26 @@ func asSession(t *testing.T) {
 	if os.Getppid() <= 1 {
 		t.Skip("no usable parent pid")
 	}
-	old := endpoint.OurSession
-	endpoint.OurSession = func() endpoint.SessionIdent {
+	old := sessionIdent
+	sessionIdent = func() endpoint.SessionIdent {
 		return endpoint.SessionIdent{PPID: fmt.Sprint(os.Getppid()), PStart: "777", Session: "sess-1"}
 	}
-	t.Cleanup(func() { endpoint.OurSession = old })
+	t.Cleanup(func() { sessionIdent = old })
+}
+
+// The built serve takes its identity from Claude Code: its parent and CLAUDE_CODE_SESSION_ID are in its lease.
+func TestServeLeaseNamesTheClaudeSession(t *testing.T) {
+	skipOnWindows(t)
+	w := newWorld(t, "a")
+	c := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-lease"}), true)
+	var lv struct{ Session, PPID, PStart string }
+	eventually(t, testWait, "serve holds the lease", func() bool {
+		e, err := leaseKV(t, w).Get(context.Background(), tAddr("a").Flat())
+		return err == nil && json.Unmarshal(e.Value(), &lv) == nil
+	})
+	if lv.Session != "S-lease" || lv.PPID != fmt.Sprint(c.pid) || (runtime.GOOS == "linux" && lv.PStart == "") {
+		t.Fatalf("lease identity %+v, want session S-lease and parent %d", lv, c.pid)
+	}
 }
 
 // Question 1: serve exits when its stdin reaches EOF, with code 0, and gives the lease back.
