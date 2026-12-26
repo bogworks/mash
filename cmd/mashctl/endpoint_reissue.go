@@ -235,10 +235,10 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if !run.noKey {
 			rev, rerr := run.readToSign(addr, pub)
 			after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr, t.reissue)
-			if f != nil {
+			if f != nil && !f.noRoom {
 				return failed(f)
 			}
-			cutoff = after
+			cutoff, run.full = after, f
 		}
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
 		if err != nil {
@@ -491,6 +491,7 @@ type epRun struct {
 	outExisted       bool         // a file was at the output path when the command looked, before the lock
 	again            string       // the command that finishes a run that did part of its work
 	noKey            bool         // a dry run under a policy without the operator key: the account is not read
+	full             *epFail      // the supplied key has no room in its issue record: refused only if the run signs
 	proof            *revokeProof // set by the revoke hook: the servers the revocation was proved on
 	restored         *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 
@@ -586,6 +587,7 @@ type epLooked struct {
 // output, and for a dry run. It changes nothing. The arguments are reissue's.
 func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume bool, cutoff time.Time, dry bool) (epLooked, *epFail) {
 	k := epLooked{cutoff: cutoff}
+	full := r.full // the refusal of a key with no room in its issue record, kept until it is known whether the run signs
 	pending := outPath + ".pending"
 	warn := r.stderr
 	if dry {
@@ -621,10 +623,10 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
 			rev, rerr := r.readToSign(addr, stagedPub)
 			after, f := r.stagedRevokedFail(r.ctx, addr, stagedPub, pending, rev, rerr)
-			if f != nil {
+			if f != nil && !f.noRoom {
 				return k, f
 			}
-			k.cutoff = after
+			k.cutoff, full = after, f
 		}
 		staged := stagedPub != "" && stagedPub == old
 		if r.join {
@@ -716,6 +718,9 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		sign = stagedKey
 	}
 	if sign != "" && !k.written {
+		if full != nil {
+			return k, full
+		}
 		if f := r.noRoom(addr, sign, pending, makeKey); f != nil {
 			return k, f
 		}
@@ -772,7 +777,7 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 	}
 	if unsure != epSure {
 		detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
-		return time.Time{}, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
+		return cutoff, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom(), noRoom: unsure.noRoom()}
 	}
 	if revoked {
 		return time.Time{}, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
@@ -802,7 +807,7 @@ func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k
 			cutoff, f = epKeyRevokedFail(ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
 		}
 	})
-	if f != nil {
+	if f != nil && !f.noRoom {
 		return f
 	}
 	if err != nil {
@@ -811,6 +816,9 @@ func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k
 	k.cutoff = cutoff
 	if enroll.IssuedLater(k.iat, cutoff) {
 		return nil
+	}
+	if f != nil {
+		return f
 	}
 	k.written, k.replace = false, true // the file is signed again, so the record needs room, as in look
 	return r.noRoom(addr, pub, pending, makeKey)
