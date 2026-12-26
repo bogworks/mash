@@ -40,6 +40,8 @@ var (
 		regexp.MustCompile(`\bgit\s+-C\s+` + prDir + `\s+(fetch|diff|log|rev-parse|show)\b`),
 		// the trusted checker (built from trusted/) given the checkout as its --root argument: data to the checker.
 		regexp.MustCompile(`^\s*"?\$RUNNER_TEMP/adrlint"?\s+(docs|pr)\s+--root\s+` + prDir + `(\s|$)`),
+		// the test-list checker (built from trusted/) likewise: it reads the checkout's git objects and runs nothing.
+		regexp.MustCompile(`^\s*"?\$RUNNER_TEMP/testlist"?\s+--root\s+` + prDir + `(\s|$)`),
 	}
 )
 
@@ -237,6 +239,7 @@ func TestADRLint_execGuardRefusesRunningFromPR(t *testing.T) {
 		`git -C pr log -1 --format=%H`, `git -C pr rev-parse HEAD`, `git -C pr show HEAD:README.md`,
 		`"$RUNNER_TEMP/adrlint" pr --root "$GITHUB_WORKSPACE/pr" --files "$RUNNER_TEMP/files"`,
 		`labels=$(gh pr view "$PR" --json labels)`,
+		`"$RUNNER_TEMP/testlist" --root "$GITHUB_WORKSPACE/pr" --base x --head "$HEAD_SHA"`,
 		`# ./pr/run.sh is never run`,
 	} {
 		if v := execFromPRViolations("x.yml", run(ok)); len(v) > 0 {
@@ -250,7 +253,7 @@ func TestADRLint_execGuardRefusesRunningFromPR(t *testing.T) {
 		`make -C pr`, `make -C "$GITHUB_WORKSPACE/pr" test`, `bash -c 'cd pr && ./x'`, `(cd pr; ./x)`,
 		`git -C pr checkout main`, `git -C pr apply x.patch`, `git -C pr submodule update`, `git -C pr config alias.x '!pr/x'`,
 		`git -C pr hook run pre-commit`, `git -C pr fetch origin && pr/bin/tool`, `git -C pr -c alias.s='!./x' s`,
-		`"$RUNNER_TEMP/adrlint" docs --root pr && pr/bin/tool`, `./adrlint --root pr`, `"$RUNNER_TEMP/other" --root "$GITHUB_WORKSPACE/pr"`,
+		`"$RUNNER_TEMP/adrlint" docs --root pr && pr/bin/tool`, `"$RUNNER_TEMP/testlist" --root pr && pr/bin/tool`, `./adrlint --root pr`, `"$RUNNER_TEMP/other" --root "$GITHUB_WORKSPACE/pr"`,
 		"git -C pr \\\n  fetch x && make -C pr",
 	} {
 		if v := execFromPRViolations("x.yml", run(bad)); len(v) == 0 {
