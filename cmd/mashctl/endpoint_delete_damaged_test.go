@@ -645,6 +645,61 @@ func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 	d.gone(d.key)
 }
 
+// The clock of an older mashctl may have stood ahead when it issued a credential. Its entry is not signed, and the one
+// that the script signs later has an earlier time: the key is then cancelled for every issue time. An ordinary entry of
+// an older mashctl is a moment later than the credential, and the key is cancelled up to now as before.
+func TestAKeyThatAnOlderMashctlDatedAhead(t *testing.T) {
+	for name, c := range map[string]struct {
+		after  time.Duration // the entry of the older mashctl, after now
+		forAll bool
+	}{
+		"ahead":    {24 * time.Hour, true},
+		"ordinary": {-time.Hour + 2*time.Second, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			keep := func(n int64) { // with 1 the entry of the older mashctl replaces the signed one
+				t.Helper()
+				s, err := d.js.Stream(d.ctx, store.IssuedStreamName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sc := s.CachedInfo().Config
+				sc.MaxMsgsPerSubject = n
+				if _, err := d.js.UpdateStream(d.ctx, sc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			keep(1)
+			rec := store.Issued{PublicKey: d.key, Address: d.addr.Flat(), Owner: d.addr.Owner, Kind: store.IssuedEndpoint, Tags: []string{},
+				Purpose: store.PurposeIssue, IssuedAt: time.Now().Add(c.after).UTC().Format(time.RFC3339)}
+			b, err := json.Marshal(rec)
+			if err == nil {
+				_, err = d.js.Publish(d.ctx, "$KV."+store.IssuedBucket+"."+d.key, b)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			keep(store.IssuedHistory)
+			rec.IssuedAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			if err := d.adm.RecordIssued(d.ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+			if r := d.run("endpoint", "delete", "acme.demo.bad", "--yes"); r.code != 0 || r.errs != "" {
+				t.Fatalf("exit %d\n%s%s", r.code, r.out, r.errs)
+			}
+			cfg, env := d.config()
+			at, err := accountRevocations(d.ctx, cfg, env, serverCount(cfg))
+			if err != nil || at[d.key].Equal(ctl.RevokedForAll) != c.forAll || !c.forAll && time.Since(at[d.key]).Abs() > time.Minute {
+				t.Errorf("cancelled up to %s: %v", at[d.key], err)
+			}
+			if d.connects() {
+				t.Error("the credential still connects")
+			}
+		})
+	}
+}
+
 // An endpoint can fill the history of its own key, and then nothing says whether a credential of it is dated ahead. A key
 // that is given up is cancelled for every issue time, also when a run that stopped has cancelled it up to its own time.
 func TestAKeyWithAFullHistoryIsCancelledForEveryIssueTime(t *testing.T) {

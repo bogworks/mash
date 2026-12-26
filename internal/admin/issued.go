@@ -425,9 +425,32 @@ type IssuedTimes struct {
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
 	// may not cover every credential ever recorded for the key. Only signed revisions count.
 	Truncated bool
-	// PushedOut is true when revisions that the administrator did not sign may have pushed out signed ones. It is also
-	// set when no signed one is left (found is false then).
+	// PushedOut is true when revisions that the administrator did not sign may have pushed out signed ones, or
+	// when such a revision names a time ahead of now and of every signed one (aheadOfSigned). It is also set when no
+	// signed one is left (found is false then).
 	PushedOut bool
+}
+
+// aheadOfSigned reports whether an entry of all that nobody signed names an issue time after t, which is the latest signed
+// one or now. An older mashctl signed no entry, and its clock may have stood ahead when it issued a credential. Its
+// ordinary entries are not after now, and a revocation covers them. The time itself is not used: anyone may have
+// written it.
+func aheadOfSigned(all []storedmsg.StoredEntry, t time.Time) bool {
+	return slices.ContainsFunc(all, func(e storedmsg.StoredEntry) bool {
+		var rec store.Issued
+		if e.Err == nil || json.Unmarshal(e.Unproven, &rec) != nil {
+			return false
+		}
+		at, err := time.Parse(time.RFC3339, rec.IssuedAt)
+		return err == nil && at.After(t)
+	})
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -535,7 +558,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	}
 	pushedOut := len(hist) < limit && bucket.mayHaveDropped(keptEntries{seqs(all), moved})
 	if len(hist) == 0 {
-		return IssuedTimes{PushedOut: pushedOut}, false, nil
+		return IssuedTimes{PushedOut: pushedOut || aheadOfSigned(all, a.now())}, false, nil
 	}
 	if !historyProvable(marker, seqs(hist)) {
 		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
@@ -565,7 +588,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	}
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
-	t.PushedOut = pushedOut
+	t.PushedOut = pushedOut || aheadOfSigned(all, later(t.Max, a.now()))
 	return t, true, nil
 }
 

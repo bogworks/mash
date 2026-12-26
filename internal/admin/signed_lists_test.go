@@ -71,8 +71,8 @@ func TestIssuedIgnoresUnsignedEntries(t *testing.T) {
 	if h, found, err := a.IssuedHistoryByKey(ctx, alone); err != nil || found || h.PushedOut {
 		t.Errorf("the history of a key with a false record only: %+v %v %v", h, found, err)
 	}
-	h, found, err := a.IssuedHistoryByKey(ctx, key)
-	if err != nil || !found || h.Revisions != 1 || h.Truncated || h.PushedOut || h.Max.Year() != 2026 {
+	h, found, err := a.IssuedHistoryByKey(ctx, key) // the false entry names a time ahead of now
+	if err != nil || !found || h.Revisions != 1 || h.Truncated || !h.PushedOut || h.Max.Year() != 2026 {
 		t.Errorf("history: %+v %v %v", h, found, err)
 	}
 
