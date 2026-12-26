@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -106,7 +107,7 @@ func TestChannelNoteAtShell(t *testing.T) {
 	})
 	// serve rewrites the record only when what it records changes. Its first traffic sample is such a change and can come
 	// after the first record, so the wait above is for a record that has it; the next sample is a minute later.
-	rec["channel_writes"], rec["last_channel_write"] = 1, time.Now().Add(-2*endpoint.WakeGrace).UTC()
+	rec["channel_writes"], rec["last_channel_write"] = 1, time.Now().Add(-2*delivery.WakeGrace).UTC()
 	b, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)

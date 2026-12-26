@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -39,7 +40,7 @@ func TestBacklogHonoursTheHooklessStop(t *testing.T) {
 	r.e.delivery.hl.bind(r.sp, time.Now().Add(-time.Hour))
 	r.e.delivery.hl.fromStart()
 	r.e.delivery.hl.wakes = HooklessWakes
-	if st := r.e.delivery.hl.state(time.Time{}); st != HooklessSuspected {
+	if st := r.e.delivery.hl.state(time.Time{}); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	for range 5 {
@@ -208,7 +209,7 @@ func TestBacklogHonoursTheProvenHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
 	r.now = r.now.Add(wakeCooldown + time.Second)
-	r.e.wakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, HooklessProven)
+	r.e.wakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, delivery.HooklessProven)
 	r.want(0)
 }
 

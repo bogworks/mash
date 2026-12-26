@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
@@ -320,7 +321,7 @@ func TestBacklogWakeDecidesOnTheInboxCountAndRecountsAfterAMinute(t *testing.T) 
 	var meta map[string]string
 	check := func(d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.wakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, HooklessNone)
+		ep.wakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, delivery.HooklessNone)
 	}
 	check(wakeCooldown) // starts the read in the background: this tick is skipped
 	if line != "" || !ep.delivery.wakeNoAt.IsZero() {
@@ -396,7 +397,7 @@ func connectedRig(t *testing.T, count, held int) (*backlogRig, func(deliver Deli
 	r.e = ep
 	return r, func(deliver Deliverer, d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.wakeBacklog(deliver, r.h, HooklessNone)
+		ep.wakeBacklog(deliver, r.h, delivery.HooklessNone)
 	}
 }
 

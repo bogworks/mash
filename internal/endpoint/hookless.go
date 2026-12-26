@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -32,15 +33,6 @@ var (
 
 // HooklessReadHint ends the wake line of a session proven hookless.
 const HooklessReadHint = "mash's hooks are not running in this session; read each message with the read tool (#seq)."
-
-// Hookless is how sure serve is that no mash hook runs in this session.
-type Hookless int
-
-const (
-	HooklessNone      Hookless = iota // a hook has run, or too little is known
-	HooklessSuspected                 // HooklessWakes wakes and no hook run
-	HooklessProven                    // two tool calls HookGrace apart and no hook run
-)
 
 // hookless is the detector's state, shared by Run's goroutine (settleHeld), the tool calls (ToolCalled, MarkRead) and
 // the status tool. All of it is guarded by mu.
@@ -78,15 +70,15 @@ func (h *hookless) fromStart() {
 
 // state is the current verdict. extra, when not zero, is a tool call that is ending now and not yet recorded.
 // A hook run since the bind ends the spell: its counts start again.
-func (h *hookless) state(extra time.Time) Hookless {
+func (h *hookless) state(extra time.Time) delivery.Hookless {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.bound || !h.armed {
-		return HooklessNone
+		return delivery.HooklessNone
 	}
 	if h.sp.HookedSince(h.since) || h.sp.AliveSince(h.since) {
 		h.first, h.last, h.wakes, h.announced = time.Time{}, time.Time{}, 0, false
-		return HooklessNone
+		return delivery.HooklessNone
 	}
 	first, last := h.first, h.last
 	if !extra.IsZero() && !extra.Before(h.since) {
@@ -99,11 +91,11 @@ func (h *hookless) state(extra time.Time) Hookless {
 	}
 	switch {
 	case !first.IsZero() && last.Sub(first) >= HookGrace:
-		return HooklessProven
+		return delivery.HooklessProven
 	case h.wakes >= HooklessWakes:
-		return HooklessSuspected
+		return delivery.HooklessSuspected
 	}
-	return HooklessNone
+	return delivery.HooklessNone
 }
 
 func (h *hookless) noticed() bool {
@@ -142,7 +134,7 @@ func (e *Endpoint) ToolCalled(at time.Time) {
 
 // Hookless reports whether no hook runs in this session, counting the call being made now as one that ends now, and
 // how many wakes have been sent with no hook run. Used by the status tool.
-func (e *Endpoint) Hookless() (Hookless, int) {
+func (e *Endpoint) Hookless() (delivery.Hookless, int) {
 	st := e.delivery.hl.state(time.Now())
 	e.delivery.hl.mu.Lock()
 	defer e.delivery.hl.mu.Unlock()
@@ -165,7 +157,7 @@ func (e *Endpoint) MarkRead(seq MsgRef) bool {
 	listed := sp.IsListed(seq)
 	// No extra time: the call that is reading has been recorded (ToolCalled), and the time its result took to write
 	// is not a second call.
-	if !listed && e.delivery.hl.state(time.Time{}) != HooklessProven {
+	if !listed && e.delivery.hl.state(time.Time{}) != delivery.HooklessProven {
 		return false
 	}
 	// Under the spool lock, as a hook's drain is: the message is either waiting or already drained.

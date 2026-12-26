@@ -60,7 +60,7 @@ type Endpoint struct {
 	// traffic is the last hour of the connection's own counters (traffic.go); trafficSnap is the figures at the last sample,
 	// which the hook record carries to a shell on this machine.
 	traffic     trafficRing
-	trafficSnap atomic.Pointer[Traffic]
+	trafficSnap atomic.Pointer[delivery.Traffic]
 
 	// delivery is how held mail reaches the session: the spool, the wakes and the hook state (ADR 0302).
 	delivery deliveryState

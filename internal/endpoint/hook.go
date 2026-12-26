@@ -229,7 +229,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 		}
 		seen.mark(p)
 	}
-	if len(fallback) > 0 && (e.delivery.noChannel || (e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)) || e.delivery.hl.state(time.Time{}) != HooklessNone) {
+	if len(fallback) > 0 && (e.delivery.noChannel || (e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)) || e.delivery.hl.state(time.Time{}) != delivery.HooklessNone) {
 		// The channel would ack what no hook has shown; before a hook, Claude drops channel events too. And when the
 		// last HooklessWakes wakes started no turn, a wake is not landing, so a channel write is not proof of delivery
 		// (issue #40): hold it, unacked, until a hook or the read tool shows it.
@@ -329,7 +329,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 // in this serve, mail that wakes (Endpoint.wakes) rings at once like urgent mail, each message once, with no idle wait: a fresh session has run no hook to drain it, and
 // waiting out the idle wake would delay its first mail. That ring does not start the backoff, so the idle wake still
 // follows if it starts no turn (Claude Code may drop a channel event before its first prompt). Other result and fyi mail still waits. Once a hook has run, the rules above apply unchanged.
-func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
+func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl delivery.Hookless) bool {
 	if len(h.msgs) == 0 {
 		return false
 	}
@@ -360,7 +360,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	}
 	// The one notice of the proven state goes out for held mail of any kind: with no hook to drain it, result and fyi mail
 	// would stay unread unless the model checks.
-	notice := hl == HooklessProven && !e.delivery.hl.noticed()
+	notice := hl == delivery.HooklessProven && !e.delivery.hl.noticed()
 	if oldest.IsZero() && !notice {
 		return false // only fyi mail and results nobody here asked for: it waits for the next hook run
 	}
@@ -401,7 +401,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	// No hook is running in this session (hookless.go): re-waking cannot get the mail shown, so nothing repeats. A new
 	// waking message still rings once (above), and the entry into the proven state sends one wake that says how to
 	// read the mail.
-	if hl != HooklessNone {
+	if hl != delivery.HooklessNone {
 		due = false
 	}
 	// One last-wake time for every kind of wake: an idle wake is spaced from the last wake of any kind (a backlog wake
@@ -428,7 +428,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		ids[i] = FormatMsgRef(seq)
 	}
 	line, _, _ := strings.Cut(render.Batch(e.cfg.Name, e.cfg.Owner, mails, e.cfg.BatchMsgs, e.cfg.BatchBytes), "\n")
-	if hl == HooklessProven {
+	if hl == delivery.HooklessProven {
 		line += " " + HooklessReadHint
 	}
 	meta := map[string]string{"to": e.cfg.Name, "count": strconv.Itoa(len(mails)), "seqs": strings.Join(ids, ","), "wake": "true"}
@@ -436,7 +436,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		e.log.Printf("wake failed, retried next check: %v", err)
 		return false
 	}
-	e.delivery.hl.woke(hl == HooklessProven)
+	e.delivery.hl.woke(hl == delivery.HooklessProven)
 	e.delivery.lastWake = backlogClock()
 	if due || urgent {
 		h.wakeAt = backlogClock()
@@ -480,12 +480,12 @@ func (h *held) arrived(seq spool.Ref, p pending) time.Time {
 // 10 minutes. A drain does not reset the cooldown. The cooldown runs from the last wake of any kind (idle, urgent or
 // backlog: one time, e.delivery.lastWake), so a backlog wake never follows another wake within it, and it is not sent while a
 // hook has run within it (the session is busy) or when no hook is known to run in the session (suspected or proven hookless).
-func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
+func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl delivery.Hookless) {
 	if e.cfg.WakeCount <= 0 && e.cfg.WakeAge <= 0 {
 		return
 	}
 	// No hook is running in this session (hookless.go): a repeated wake cannot get the mail shown, as for the idle wake.
-	if hl != HooklessNone {
+	if hl != delivery.HooklessNone {
 		return
 	}
 	now := backlogClock()

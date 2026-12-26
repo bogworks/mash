@@ -58,6 +58,9 @@ func entriesOf(seqs []uint64) []seqEntry {
 	return out
 }
 
+// StoredScanDone reports whether the list in the state directory dir says that the stored-mail scan is done.
+func StoredScanDone(dir string) bool { return readSeqList(filepath.Join(dir, malformedSeqsFile)).Done }
+
 // readSeqList reads a list file. A missing or damaged file reads as empty; a damaged line is skipped.
 func readSeqList(path string) seqList {
 	var l seqList
@@ -278,7 +281,7 @@ func (e *Endpoint) StoredScanSkipped() string {
 }
 
 // skipScan notes that the scan was skipped because dir cannot be written, for the session's status and doctor. A shell
-// derives the same from the directory (ScanSkipOnDisk): the record would be written to dir itself.
+// derives the same from the directory (delivery.ScanSkipOnDisk): the record would be written to dir itself.
 func (e *Endpoint) skipScan(dir string, err error) {
 	e.log.Printf("mash: stored mail not checked: the state directory is not writable: %v", err)
 	e.scanSkipDir.Store(&dir)

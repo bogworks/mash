@@ -7,10 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/delivery"
@@ -232,33 +230,8 @@ func TestMalformedTakesPrecedenceOverUnverified(t *testing.T) {
 
 // scanOnDisk is whether a shell reads from the serve's record that the stored mail is being checked.
 func scanOnDisk(sp spool.Spool) bool {
-	d, _ := SessionOnDisk(sp)
+	d, _ := delivery.SessionOnDisk(sp)
 	return d.Scanning
-}
-
-// A shell reads "checking stored mail" from the serve's record, only while that serve exists.
-func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
-	sp := spool.Spool{Dir: t.TempDir()}
-	if scanOnDisk(sp) {
-		t.Fatal("no record, yet scanning")
-	}
-	host, _ := os.Hostname()
-	rec := HookRecord{Since: time.Now(), Host: host, PID: strconv.Itoa(os.Getpid()), Scanning: true}
-	rec.Start, _ = procStart(os.Getpid())
-	recordTo(t, sp, rec)
-	if !scanOnDisk(sp) {
-		t.Fatal("the record says scanning")
-	}
-	rec.Scanning = false
-	recordTo(t, sp, rec)
-	if scanOnDisk(sp) {
-		t.Fatal("the record says the scan is over")
-	}
-	rec.Scanning, rec.PID = true, "999999999"
-	recordTo(t, sp, rec)
-	if scanOnDisk(sp) {
-		t.Fatal("a serve that is gone is not scanning")
-	}
 }
 
 // A shell derives the skipped scan from the directory, with no record: the scan is not done and the directory is not
@@ -270,23 +243,23 @@ func TestScanSkipOnDiskIsDerivedFromTheDirectory(t *testing.T) {
 	list := filepath.Join(sp.Dir, malformedSeqsFile)
 	writable := true
 	delivery.DirAccessible = func(string) bool { return writable }
-	if got := ScanSkipOnDisk(sp); got != "" {
+	if got := delivery.ScanSkipOnDisk(sp, StoredScanDone); got != "" {
 		t.Fatalf("writable, yet skipped: %q", got)
 	}
 	writable = false
-	if got := ScanSkipOnDisk(sp); got != sp.Dir {
+	if got := delivery.ScanSkipOnDisk(sp, StoredScanDone); got != sp.Dir {
 		t.Fatalf("not done and unwritable: %q", got)
 	}
 	if err := writeSeqList(list, seqList{ID: "s", Scanned: 3, Done: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := ScanSkipOnDisk(sp); got != "" {
+	if got := delivery.ScanSkipOnDisk(sp, StoredScanDone); got != "" {
 		t.Fatalf("scan done, yet skipped: %q", got)
 	}
 	// A directory not made yet is as writable as its nearest existing ancestor.
 	var asked string
 	delivery.DirAccessible = func(d string) bool { asked = d; return false }
-	if got := ScanSkipOnDisk(spool.Spool{Dir: filepath.Join(sp.Dir, "new", "deeper")}); got == "" || asked != sp.Dir {
+	if got := delivery.ScanSkipOnDisk(spool.Spool{Dir: filepath.Join(sp.Dir, "new", "deeper")}, StoredScanDone); got == "" || asked != sp.Dir {
 		t.Fatalf("missing dir: %q asked %q", got, asked)
 	}
 }
