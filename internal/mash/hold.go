@@ -84,6 +84,10 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 			err = errClosed
 		case ctx.Err() != nil:
 			err = ctx.Err()
+		case e.ep.NameLost():
+			// Lost while the directory loaded or the service started: KeepName returns why at once. Its context
+			// must not end, or it may return nil.
+			err = e.ep.KeepName(context.WithoutCancel(actx))
 		default:
 			e.kept = kept
 		}
