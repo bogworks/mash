@@ -156,7 +156,7 @@ func TestRetireLeavesAReplacedRecord(t *testing.T) {
 	other := ""
 	afterRetireRead = func() {
 		// someone gives the record another user key between the read and the guarded delete
-		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner)
+		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 		_, other = h.e.Mint(t, ad("b2"))
 		if _, err := adm.SetUser(context.Background(), ad("b"), h.e.Account, first, other); err != nil {
 			t.Error(err)
@@ -245,7 +245,7 @@ func TestRetireRefusalStillSaysNothingWasChanged(t *testing.T) {
 	h := newFleetEnv(t)
 	first := h.provisionDeclared("b")
 	afterRetireRead = func() {
-		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner)
+		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 		_, other := h.e.Mint(t, ad("b2"))
 		adm.SetUser(context.Background(), ad("b"), h.e.Account, first, other)
 	}

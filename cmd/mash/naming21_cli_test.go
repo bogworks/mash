@@ -60,7 +60,7 @@ func assertShows(t *testing.T, what, out string, want sap.Address) {
 // and mail wakes the serving session.
 func TestNaming21_TokensShownByteIdentical(t *testing.T) {
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

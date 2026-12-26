@@ -75,7 +75,7 @@ func TestLoadSendersReadsSenderOfV10Header(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := s.GetMsg(context.Background(), 1)
+	raw, err := c.getFrom(s)(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

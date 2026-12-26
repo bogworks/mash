@@ -509,7 +509,7 @@ func TestEndpointInboxLive(t *testing.T) {
 // admin call the command uses.
 func TestInspectInboxCallKeepsTrustAndCursors(t *testing.T) {
 	f, stream := inspectFixture(t)
-	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner)
+	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner, f.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +629,7 @@ func TestEndpointInboxCannotComplete(t *testing.T) {
 // is counted over the whole stream, not over the window.
 func TestInspectCountsRefusedPastTheWindow(t *testing.T) {
 	f, _ := inspectFixture(t)
-	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner)
+	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner, f.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +675,7 @@ func TestInspectInboxMalformedMessageHasNoKind(t *testing.T) {
 	h.Set(jetstream.MsgIDHeader, "msg-1")
 	h.Set("Mash-Kind", "task")
 	sendSigned(t, f.js, subject, []byte("bad"), h)
-	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner)
+	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner, f.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

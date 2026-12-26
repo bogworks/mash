@@ -221,6 +221,9 @@ func VerifyIssuedBucket(ctx context.Context, js jetstream.JetStream) error {
 var (
 	ErrKeyRevoked        = errors.New("mash: issue record: the public key has been revoked")
 	ErrKeyBoundElsewhere = errors.New("mash: issue record: the public key is bound to another address")
+	// ErrKeyHistoryFull: nothing signed is left of the key, and as many unsigned entries as the record keeps of one key. They
+	// may have pushed out a signed one that says the key was revoked or is another address's.
+	ErrKeyHistoryFull = errors.New("mash: issue record: unsigned entries fill the history of the public key")
 	// ErrKeyPurposeChanged is what a checked write refuses with when it would move an active key between the sender
 	// class (issue, rotation) and the probe class.
 	ErrKeyPurposeChanged = errors.New("mash: issue record: the revision changes the purpose class of the key")

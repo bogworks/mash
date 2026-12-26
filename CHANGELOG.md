@@ -4,6 +4,29 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-26
+
+### Summary
+
+**mash 0.6.6 fixes a security fault that let one endpoint pass as another, and three faults that could stop or lose mail.** It is a security release: everybody should update. From this release on mash uses the record of an endpoint only if the administrator's account key signed it. A malformed message could stop the delivery of the mail behind it; an entry under a name that no endpoint can have could keep sessions from starting; and on a very busy machine mail that nobody had seen could be marked as read. The administrator has one step to do first: sign the records you have, with one command. A session on 0.6.6 has no mail until that is done. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+
+### Upgrading
+
+**The administrator does one step first, before any session is updated.** From 0.6.6 on, mash uses the record of an endpoint only if the administrator's account key signed it, so that nobody can pass as another endpoint by replacing its record. The records you have are not signed yet, and a session on 0.6.6 has no mail until they are. Sessions on 0.6.5 keep working meanwhile. On the machine where you run `mashctl`: finish any interrupted `endpoint create`, `reissue` or `delete`, install 0.6.6, and run `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6` once. Then update every session; do not leave one on 0.6.5. Do not use a 0.6.5 `mashctl` afterwards: it removes the signature of each record it writes. The [compatibility page](https://github.com/bogworks/mash/blob/v0.6.6/docs/compatibility.md#upgrading-from-065-to-066) has all the steps, also for a machine without Go.
+
+### Fixed
+
+- **Mail that nobody had seen could be marked as read when a session's mailbox stood still for longer than 30 seconds.** mash now keeps such a message until it is shown. ([#2853](https://github.com/bogworks/mash/issues/2853))
+
+### Security
+
+- **Someone who held the credentials of one endpoint could replace another endpoint's record in the directory with their own key, and their mail then showed as verified from that endpoint.** mash now uses a record only if the administrator's account key signed it. ([#3066](https://github.com/bogworks/mash/pull/3066))
+- **Someone who held the credentials of one endpoint could stop another endpoint's mailbox with a malformed message, and it stayed stopped after a restart.** mash now refuses such a message and goes on. ([#3066](https://github.com/bogworks/mash/pull/3066))
+- **Someone who held the credentials of one endpoint could keep sessions from starting with an entry under an impossible name, and stop `mashctl` commands.** mash now passes over such entries, and `mashctl doctor` counts them. ([#3066](https://github.com/bogworks/mash/pull/3066))
+
+Known issues: 30 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.5...v0.6.6), [verify your download](https://github.com/bogworks/mash/blob/v0.6.6/docs/install.md#verify-what-you-download)
+
 ## [0.6.5] - 2026-12-22
 
 ### Summary

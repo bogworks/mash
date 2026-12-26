@@ -98,8 +98,7 @@ func TestPromptInboxesUnguessable(t *testing.T) {
 	f := newFixture(t, "a")
 	nc := f.client(t, "a").Conn()
 	x, y := secretInbox(nc), secretInbox(nc)
-	pre := nc.NewInbox()
-	pre = pre[:strings.LastIndex(pre, ".")+1]
+	pre := taddr("a").InboxPrefix() + "."
 	if !strings.HasPrefix(x, pre) || !strings.HasPrefix(y, pre) {
 		t.Fatalf("inbox outside the endpoint prefix %q: %q %q", pre, x, y)
 	}

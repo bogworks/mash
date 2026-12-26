@@ -129,7 +129,7 @@ func newConfWorldOn(t *testing.T, e *applyEnv, init bool, prep func(a *initer)) 
 	if w.js, err = jetstream.New(nc); err != nil {
 		t.Fatal(err)
 	}
-	if w.adm, err = admin.New(nc, "acme"); err != nil {
+	if w.adm, err = admin.New(nc, "acme", keysAccountKey(t, e.ks)); err != nil {
 		t.Fatal(err)
 	}
 	return w

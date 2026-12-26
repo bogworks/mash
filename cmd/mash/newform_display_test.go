@@ -13,7 +13,7 @@ import (
 // inbox, read), a recipient may be typed canonical or flat, and the scripted forms stay flat (ADR 0081).
 func TestCLIShowsAndAcceptsTheCanonicalForm(t *testing.T) {
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

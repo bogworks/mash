@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // The two-phase retired marker: pending before anything is revoked or purged, final once the record is gone.
@@ -49,7 +50,7 @@ func wantMarker(t *testing.T, js jetstream.JetStream, key, state, user string) s
 
 func putMarker(t *testing.T, js jetstream.JetStream, id sap.Address, user, state string) {
 	t.Helper()
-	rk, _ := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, _ := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	val, _ := json.Marshal(store.Retired{Owner: id.Owner, Group: id.Group, Instance: id.Instance, User: user,
 		RetiredAt: "2026-11-10T00:00:00Z", State: state})
 	if _, err := rk.Put(context.Background(), id.Flat(), val); err != nil {
@@ -322,27 +323,55 @@ func TestFailedMarkerDeleteSurfaces(t *testing.T) {
 	}
 }
 
-// A full retired bucket makes both deprovisions fail before the user is revoked and the record purged, and
-// provisioning fail closed.
-func TestFullRetiredBucketFailsBeforeAnyRevocation(t *testing.T) {
-	for _, path := range bothPaths {
+// A removal that finds the bucket full cancels the key, stops with the record and the inbox in place, and is finished by
+// the same call once there is room. Provisioning into a full bucket is refused with nothing changed.
+func TestFullRetiredBucketStopsARemovalAfterTheRevocation(t *testing.T) {
+	for _, path := range append([]string{"drained"}, bothPaths...) {
 		t.Run(path, func(t *testing.T) {
 			e, a, js := setup(t)
+			ctx := context.Background()
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			kv := recreateRetired(t, js, func(c *jetstream.KeyValueConfig) { c.MaxBytes = 2048 })
 			fillBucket(t, kv)
-			var calls int
+			calls := 0
 			rev := a.WithRevoker(func(context.Context, string) error { calls++; return nil })
-			err := runPath(context.Background(), rev, path, id, user)
-			if err == nil {
-				t.Fatal("a full bucket must fail the deprovision")
+			remove := func() error { return runPath(ctx, rev, path, id, user) }
+			if path == "drained" {
+				st, err := a.Suspend(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				remove = func() error { return rev.DeprovisionDrained(ctx, id, st.ID, st.LastSeq) }
 			}
-			if calls != 0 || admin.IsPartial(err) {
-				t.Fatalf("revoked (%d calls) before the marker could be written: %v", calls, err)
+			err := remove()
+			if calls != 1 || !admin.IsPartial(err) || !errors.Is(err, admin.ErrRetiredFull) {
+				t.Fatalf("%d revocations, %v", calls, err)
+			}
+			if c, _ := admin.PartialCause(err); c != "the retired names are full" {
+				t.Errorf("cause %q", c)
 			}
 			recordIntact(t, js, id, user)
+			if _, err := js.Stream(ctx, id.InboxStream()); err != nil {
+				t.Errorf("the inbox: %v", err)
+			}
 			if _, ok := readMarker(t, js, id.Flat()); ok {
 				t.Fatal("a marker in a full bucket?")
+			}
+			s, err := js.Stream(ctx, "KV_"+store.RetiredBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := s.CachedInfo().Config
+			cfg.MaxBytes = 1 << 20
+			if _, err := js.UpdateStream(ctx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := remove(); err != nil || calls != 2 {
+				t.Fatalf("%d revocations, %v", calls, err)
+			}
+			wantMarker(t, js, id.Flat(), store.RetiredFinal, user)
+			if _, _, err := a.UserOf(ctx, id); !errors.Is(err, admin.ErrNoRecord) {
+				t.Errorf("the record: %v", err)
 			}
 		})
 	}

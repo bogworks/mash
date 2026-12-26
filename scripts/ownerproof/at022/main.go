@@ -441,7 +441,7 @@ func newWorld(dir, bin, version string, rec *Record) (*world, error) {
 	ctx := context.Background()
 	adms := map[string]*admin.Admin{}
 	for _, o := range []string{ownerA, ownerB} {
-		a, err := admin.New(anc, o)
+		a, err := admin.New(anc, o, e.AccountKey())
 		if err != nil {
 			w.close()
 			return nil, err

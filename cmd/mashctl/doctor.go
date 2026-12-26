@@ -27,6 +27,7 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // doctorUsage is the text of `mashctl doctor --help`.
@@ -284,7 +285,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	rep.add("server", stateOK, maskURL(servers[0]), "")
 
 	// 3. sign-in: the admin credentials connect
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		msg := oneLine(err.Error())
 		if strings.Contains(msg, "uthorization violation") {
@@ -298,7 +299,8 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 
 	// 4. storage, then 5. endpoints (which read what storage found)
 	if snap, ok := doctorStorage(rep, ctx, adm, cfg); ok {
-		doctorEndpoints(rep, snap)
+		cancelled, err := cancelledRecords(ctx, adm, cfg, env, snap.Records)
+		doctorEndpoints(rep, snap, noneUsable(ctx, adm, snap), cancelled, err)
 	}
 
 	// 6. keys
@@ -510,9 +512,25 @@ func addFindings(rep *doctorReport, name, okDetail string, fails, warns []findin
 	rep.add(name, state, detail.String(), fix)
 }
 
+// noneUsable is why no record of snap is usable, "" when one is, or when the issue record has a signed entry of an
+// endpoint: then the records were signed, and those that are bad now are damaged.
+func noneUsable(ctx context.Context, adm *admin.Admin, snap admin.AuditSnapshot) string {
+	why := snap.NoneUsable(adm.Conn().ConnectedServerVersion())
+	if why == "" {
+		return ""
+	}
+	recs, _, err := adm.Issued(ctx)
+	if err == nil && slices.ContainsFunc(recs, func(r store.Issued) bool { return r.Kind == store.IssuedEndpoint }) {
+		return ""
+	}
+	return why
+}
+
 // doctorEndpoints is the endpoints check: every directory record has an inbox and every inbox a record, no inbox lost
-// mail unread, no inbox is nearly full, and the retired-name bucket has room and no unfinished retirement.
-func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
+// mail unread, no inbox is nearly full, the retired-name bucket has room and no unfinished retirement, no record names a
+// cancelled key, and the issue record has room. unusable is the one line that says why no record is usable, "" to name the
+// bad ones; cancelled is what cancelledRecords found and unchecked why it could not look at all of them.
+func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, unusable string, cancelled []string, unchecked error) {
 	a := buildAudit(snap)
 	var fails, warns []finding
 
@@ -542,7 +560,9 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		}
 	}
 	show := func(first string) string { return "mashctl endpoint show " + first }
-	if n := len(bad); n > 0 {
+	if unusable != "" {
+		fails = append(fails, finding{unusable, "", false})
+	} else if n := len(bad); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s unreadable: %s", count(n, "endpoint record")+" "+plural(n, "is", "are"), names(bad)), "mashctl endpoint list", false})
 	}
 	if n := len(orphan); n > 0 {
@@ -556,6 +576,15 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 	}
 	if n := len(pending); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s not finished: %s", count(n, "retirement")+" "+plural(n, "is", "are"), names(pending)), "mashctl endpoint delete " + pending[0], false})
+	}
+	// A removal that found the list of retired names full, or a reissue that was stopped, leaves its record with a
+	// cancelled key. One with a pending marker is named above.
+	cancelled = slices.DeleteFunc(slices.Clone(cancelled), func(a string) bool { return slices.Contains(pending, a) })
+	if n := len(cancelled); n > 0 {
+		fails = append(fails, finding{fmt.Sprintf("the %s of %s cancelled: %s\nrun the stopped delete or reissue again", plural(n, "key", "keys"), count(n, "endpoint")+" "+plural(n, "is", "are"), names(cancelled)), "", true})
+	}
+	if unchecked != nil {
+		fails = append(fails, finding{"cancelled keys were not checked: " + admin.RewordUnavailable(oneLine(unchecked.Error())), "", true})
 	}
 	if n := len(otherRetired); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("retired-name bucket: %s", otherRetiredErr), "", false})
@@ -572,6 +601,9 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 	if rt := a.Retired; rt != nil && rt.Alarm {
 		warns = append(warns, finding{fmt.Sprintf("the retired-name bucket is %.0f%% full", rt.PercentUsed), "", false})
 	}
+	if retiredAlarm(snap.IssuedBytes, snap.IssuedMaxBytes) {
+		warns = append(warns, finding{fmt.Sprintf("the issue record is %.0f%% full", float64(snap.IssuedBytes)*100/float64(snap.IssuedMaxBytes)), "", false})
+	}
 	if n := len(a.Orphans.Leases); n > 0 {
 		var keys []string
 		for _, l := range a.Orphans.Leases {
@@ -579,7 +611,50 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		}
 		warns = append(warns, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "lease")+" "+plural(n, "has", "have"), names(keys)), show(keys[0]), false})
 	}
-	addFindings(rep, "endpoints", fmt.Sprintf("%s, %s", count(len(a.Records), "record"), count(len(snap.Streams), "inbox")), fails, warns)
+	okDetail := fmt.Sprintf("%s, %s", count(len(a.Records), "record"), count(len(snap.Streams), "inbox"))
+	addFindings(rep, "endpoints", okDetail, fails, warns)
+	if n := a.NoNames; n > 0 { // no finding: nobody can do anything about them
+		c := &rep.Checks[len(rep.Checks)-1]
+		c.Detail += fmt.Sprintf("; %d %s with a name that no endpoint can have %s no harm", n, plural(n, "entry", "entries"), plural(n, "does", "do"))
+	}
+}
+
+// cancelledRecords is the addresses of the records whose key the account's JWT cancels, on any server, and that were not
+// given a later credential for it. An error means that it could not look at all of them. Without system credentials it
+// looks at none and says nothing: the keys check does.
+func cancelledRecords(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, recs []store.Record) ([]string, error) {
+	if cfg.SysCreds == "" || len(recs) == 0 {
+		return nil, nil
+	}
+	ks, err := openKeys(cfg, env)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := readAccountCopies(ctx, cfg, env, ks)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range recs {
+		var at int64
+		for _, c := range copies {
+			at = max(at, c.Revocations[r.User])
+		}
+		if at == 0 {
+			continue
+		}
+		is, found, err := adm.IssuedByKey(ctx, r.User)
+		if err != nil {
+			return out, err
+		}
+		if found && is.RevokedAt == "" {
+			if t, err := time.Parse(time.RFC3339, is.IssuedAt); err == nil && t.Unix() > at {
+				continue
+			}
+		}
+		out = append(out, sap.Address{Owner: r.Owner, Group: r.Group, Instance: r.Instance}.String())
+	}
+	return out, nil
 }
 
 // connScan is what every server's CONNZ said about the account's connections, and how much of the picture it is.
@@ -615,33 +690,7 @@ func scanConnections(ctx context.Context, nc *nats.Conn, account string, servers
 		return connScan{}, err
 	}
 	sc := connScan{Conns: conns}
-	answered := map[string]bool{}
-	var unreconciled, missing []string
-	for _, s := range conns {
-		answered[s.Name] = true
-		if s.Incomplete != "" {
-			unreconciled = append(unreconciled, s.Incomplete)
-		}
-	}
-	for _, n := range set.Names {
-		if !answered[n] {
-			missing = append(missing, n)
-		}
-	}
-	switch {
-	case !set.Complete(servers):
-		sc.Incomplete = set.Why(servers)
-	case len(missing) > 0:
-		sc.Incomplete = fmt.Sprintf("%d server(s) answered the ping but not the connection list: %s", len(missing), config.Clean(strings.Join(missing, ", ")))
-	}
-	if len(unreconciled) > 0 {
-		sc.Unsettled = sc.Incomplete == ""
-		why := strings.Join(unreconciled, "\n") // one line for each server
-		if sc.Incomplete != "" {
-			why = sc.Incomplete + "\n" + why
-		}
-		sc.Incomplete = why
-	}
+	sc.Incomplete, sc.Unsettled = set.WhyConnz(servers, conns)
 	return sc, nil
 }
 
@@ -806,13 +855,21 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		failKeys(err.Error())
 		return
 	}
-	recs, present, err := adm.Issued(ctx)
+	recs, unsigned, present, err := adm.IssuedUnsigned(ctx)
 	if err != nil {
 		failKeys(err.Error())
 		return
 	}
 	if !present { // without the record every connected user would look foreign
 		rep.add("keys", stateFail, "no issue record; mashctl cannot tell its users from others", initFix)
+		return
+	}
+	if len(recs) == 0 && unsigned > 0 { // the same: nothing in it says which users are mashctl's
+		detail := "the issue record is not signed yet"
+		if !slices.ContainsFunc(rep.Checks, func(c doctorCheck) bool { return strings.Contains(c.Detail, storedmsg.SignCommand) }) {
+			detail += "\nafter the upgrade the administrator runs this once: `" + storedmsg.SignCommand + "`" // said once in the report
+		}
+		rep.add("keys", stateFail, detail, "")
 		return
 	}
 	nc, err := connectSys(cfg, "", env)

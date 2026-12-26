@@ -53,6 +53,7 @@ type listRow struct {
 	addr              sap.Address
 	state             string
 	online, suspended bool
+	damaged           bool
 	created           string
 	waiting           uint64
 	labels            map[string]string
@@ -66,6 +67,7 @@ type listEntryJSON struct {
 	Name      string `json:"name"`
 	Online    bool   `json:"online"`
 	Suspended bool   `json:"suspended"`
+	Damaged   bool   `json:"damaged,omitempty"` // the directory record is damaged
 }
 
 // recordAddress is the address of a directory record; a record that does not name a valid one is shown by its parts.
@@ -88,22 +90,38 @@ func runEndpointList(args []string, g cliframe.Global, env func(string) string, 
 		}
 		wide := rt.in.flags["--wide"]
 		var rows []listRow
-		for _, r := range recs {
-			a := recordAddress(r)
+		add := func(a sap.Address, r store.Record, damaged bool) error {
 			if p := rt.in.prefix; len(p) > 0 && (a.Owner != p[0] || (len(p) > 1 && a.Group != p[1])) {
-				continue
+				return nil
 			}
 			st, err := rt.adm.EndpointState(rt.ctx, a, wide)
 			if err != nil {
 				return failErr(err)
 			}
-			rows = append(rows, listRow{addr: a, state: stateWord(st), online: st.Online, suspended: st.Suspended, created: r.Created, waiting: st.Waiting, labels: r.Labels})
+			row := listRow{addr: a, state: stateWord(st), online: st.Online, suspended: st.Suspended, damaged: damaged, created: r.Created, waiting: st.Waiting, labels: r.Labels}
+			if damaged {
+				row.state = "damaged"
+			}
+			rows = append(rows, row)
+			return nil
+		}
+		for _, r := range recs {
+			if err := add(recordAddress(r), r, false); err != nil {
+				return err
+			}
+		}
+		for _, b := range bad {
+			if a, err := sap.AddressFromFlat(b.Key); err == nil { // an entry under another key is no endpoint's
+				if err := add(a, store.Record{}, true); err != nil {
+					return err
+				}
+			}
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].addr.String() < rows[j].addr.String() })
 		if rt.in.json {
 			items := make([]listEntryJSON, 0, len(rows))
 			for _, r := range rows {
-				items = append(items, listEntryJSON{Address: r.addr.String(), Owner: r.addr.Owner, Group: r.addr.Group, Name: r.addr.Instance, Online: r.online, Suspended: r.suspended})
+				items = append(items, listEntryJSON{Address: r.addr.String(), Owner: r.addr.Owner, Group: r.addr.Group, Name: r.addr.Instance, Online: r.online, Suspended: r.suspended, Damaged: r.damaged})
 			}
 			writeJSON(stdout, struct {
 				Endpoints []listEntryJSON `json:"endpoints"`
