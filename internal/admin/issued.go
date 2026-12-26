@@ -361,7 +361,7 @@ func (a *Admin) carriedMax(ctx context.Context, key string, cur *store.Issued, n
 		var bad *MalformedIssuedAtError
 		var incomplete *IncompleteHistoryError
 		switch {
-		case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, errNotPlain):
+		case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, ErrNotPlain):
 			return "", nil
 		case err != nil:
 			return "", err
@@ -375,8 +375,8 @@ func (a *Admin) carriedMax(ctx context.Context, key string, cur *store.Issued, n
 	return at.Format(time.RFC3339), nil
 }
 
-// errNotPlain: a delete marker in the history of a key of the issue record.
-var errNotPlain = errors.New("is not a plain write")
+// ErrNotPlain: a delete marker in the history of a key of the issue record.
+var ErrNotPlain = errors.New("is not a plain write")
 
 // isWrongLastSeq reports whether err is the stream's refusal of a write made at a stale revision.
 func isWrongLastSeq(err error) bool {
@@ -633,7 +633,7 @@ func (a *Admin) CheckIssuedRoom(ctx context.Context, publicKey string) error {
 	var bad *MalformedIssuedAtError
 	var incomplete *IncompleteHistoryError
 	switch {
-	case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, errNotPlain):
+	case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, ErrNotPlain):
 		return nil
 	case err != nil:
 		return err
@@ -731,7 +731,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	}
 	for i, e := range hist {
 		if e.Deleted {
-			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: revision %d %w", publicKey, e.Revision, errNotPlain)
+			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: revision %d %w", publicKey, e.Revision, ErrNotPlain)
 		}
 		var rec store.Issued
 		if err := json.Unmarshal(e.Value, &rec); err != nil {

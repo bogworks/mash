@@ -785,3 +785,85 @@ func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
 		t.Errorf("backups: %v", got)
 	}
 }
+
+// A restore that was stopped before it wrote the issue record is not finished by a join file from before that holds the
+// key: the rerun signs, records and replaces the file. One stopped after its record and file records nothing more.
+func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		damaged, signed bool // the record is malformed rather than gone; the run got as far as the file
+	}{{name: "no record"}, {name: "malformed", damaged: true}, {name: "after the file", signed: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			calls := fakeRevoke(t, nil)
+			a, out := ad("sr"), filepath.Join(t.TempDir(), "x.join")
+			pub, file, _ := epKey(t, t.TempDir(), "k")
+			if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
+				t.Fatalf("create: %d %q %q", code, so, se)
+			}
+			if c.damaged {
+				h.putIssued(pub, damagedEntry(a, pub))
+			} else {
+				h.deleteIssued(pub)
+			}
+			old := userJWTOf(t, out).IssuedAt
+			time.Sleep(1100 * time.Millisecond) // a credential signed now has a later issue time
+			args := []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+			var stop func()
+			hook := &epBeforeVerify
+			if !c.signed {
+				prev := enrollReissue
+				t.Cleanup(func() { enrollReissue = prev })
+				enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+					if stop != nil {
+						stop()
+					}
+					return prev(ctx, d, a, pub)
+				}
+				hook = &stop
+			}
+			if code := killAt(h, hook, args...); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			if _, restore := epMarkerMatches(out, pub, a); !restore {
+				t.Fatal("no restore marker")
+			}
+			was, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rev uint64
+			if c.signed {
+				rev = h.issueRevision(pub)
+			}
+			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
+				t.Fatalf("dry run: %d %q %q", code, so, se)
+			}
+			so, se, code := h.run(args...)
+			if code != 0 || strings.Contains(so, "no longer work") || !gone(t, out+".pending") {
+				t.Fatalf("rerun: %d %q %q", code, so, se)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.signed {
+				if r := h.issueRevision(pub); r != rev || !bytes.Equal(got, was) {
+					t.Errorf("signed again: record %d, was %d", r, rev)
+				}
+				return
+			}
+			uc := userJWTOf(t, out)
+			rec, ok := h.issued()[pub]
+			if at, err := time.Parse(time.RFC3339, rec.IssuedAt); !ok || err != nil || at.Unix() < uc.IssuedAt {
+				t.Errorf("the issue record is not there: %v %+v", ok, rec)
+			}
+			if uc.Subject != pub || uc.IssuedAt <= old {
+				t.Errorf("the file holds the credential from before: issued at %d, was %d", uc.IssuedAt, old)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("revoked %+v", *calls)
+			}
+		})
+	}
+}

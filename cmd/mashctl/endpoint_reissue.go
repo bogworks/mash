@@ -377,19 +377,28 @@ func epKeyUnchanged(ctx context.Context, adm *admin.Admin, addr sap.Address, pub
 	if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
 		return nil, true, nil
 	}
-	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
-		return nil, false, err // no record: the restore case
-	}
-	_, _, err = adm.IssuedHistoryByKey(ctx, pub)
-	var bad *admin.MalformedIssuedAtError
-	if errors.As(err, &bad) {
-		return nil, false, nil
-	}
-	var incomplete *admin.IncompleteHistoryError
-	if err != nil && !errors.As(err, &incomplete) {
-		return nil, false, err
+	if recorded, err := epIssueRecorded(ctx, adm, pub); err != nil || !recorded {
+		return nil, false, err // the restore case
 	}
 	return &epRefusal{"key_unchanged", "the public key is already this endpoint's key, so nothing would be rotated; make a new key with: mash key create --out NAME.seed"}, false, nil
+}
+
+// epIssueRecorded reports whether pub has an issue record that holds: one is there, and no issued_at in it is missing
+// or malformed. A restore is for a key without one.
+func epIssueRecorded(ctx context.Context, adm *admin.Admin, pub string) (bool, error) {
+	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
+		return false, err
+	}
+	_, _, err := adm.IssuedHistoryByKey(ctx, pub)
+	var bad *admin.MalformedIssuedAtError
+	var incomplete *admin.IncompleteHistoryError
+	switch {
+	case errors.As(err, &bad):
+		return false, nil
+	case err != nil && !errors.As(err, &incomplete):
+		return false, err
+	}
+	return true, nil
 }
 
 // epRevokeNow is the clock for the revocation time of a reissue: the future-issued check and the revocation use one
@@ -652,7 +661,19 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			iat, ours := epMarkedJoin(outPath, pub, addr)
 			switch {
 			case resume && ours:
-				k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
+				// A restore that was stopped before it recorded the key left an older file: it is signed again.
+				recorded := true
+				if _, restore := epMarkerMatches(outPath, pub, addr); restore {
+					var err error
+					recorded, err = epIssueRecorded(r.ctx, r.adm, pub)
+					switch {
+					case errors.Is(err, admin.ErrNotPlain): // the record is there, over one that was deleted
+						recorded = true
+					case err != nil:
+						return k, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+					}
+				}
+				k.iat, k.written = iat, recorded && enroll.IssuedLater(iat, k.cutoff)
 				k.replace = !k.written
 			case !k.existed:
 				return k, appearedFail(outPath)
