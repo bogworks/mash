@@ -56,6 +56,9 @@ type ClientOptions struct {
 	IgnoreAuthErrorAbort bool
 	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
 	Log *log.Logger
+	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
+	// state directory is an error.
+	NoRecords bool
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool

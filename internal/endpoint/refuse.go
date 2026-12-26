@@ -88,7 +88,12 @@ func refusedSender(claimed string) string {
 	if claimed == "" || claimed == "?" {
 		return unknownSender
 	}
-	return strings.NewReplacer("\n", `\x0a`, "\t", `\x09`).Replace(config.EscapeText(claimed))
+	return oneLine(claimed)
+}
+
+// oneLine is s with its control characters (newline and tab too) as visible \xNN escapes.
+func oneLine(s string) string {
+	return strings.NewReplacer("\n", `\x0a`, "\t", `\x09`).Replace(config.EscapeText(s))
 }
 
 // claimedAddress is the address a message claims to come from: the name its sender header gives, else what classify

@@ -157,7 +157,7 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		defer cancel()
 	}
 	ep, err := endpoint.OpenClientWith(octx, cfg,
-		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, Log: o.coreLog()})
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, Log: o.coreLog(), NoRecords: true})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)
