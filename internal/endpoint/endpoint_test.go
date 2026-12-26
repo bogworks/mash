@@ -51,6 +51,9 @@ type fixture struct {
 	// dup, when set, is the duplicate window of the inbox streams shortened with shortenWindow, and the seen set of
 	// endpoints started by run.
 	dup time.Duration
+	// state, when set, is cfg.StateDir: a client and a serve of one name then share a state folder, as `mash send` and
+	// `mash serve` do.
+	state string
 }
 
 func newFixture(t *testing.T, names ...string) *fixture {
@@ -86,7 +89,7 @@ func (f *fixture) cfg(name string) config.Config {
 	}
 	// REQ-014: these tests are not about TLS; the override is explicit.
 	return config.Config{URL: f.e.URL, SkipEncryption: true, Owner: f.e.Owner, Group: testGroup, Name: name, Creds: f.creds[name], AcceptUnverified: true,
-		SettleMS: settleMS, BatchMsgs: 10, BatchBytes: 16384, IdleWake: f.idle}
+		SettleMS: settleMS, BatchMsgs: 10, BatchBytes: 16384, IdleWake: f.idle, StateDir: f.state}
 }
 
 // events collects channel events from a running endpoint.
