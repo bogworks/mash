@@ -17,6 +17,7 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 ### Fixed
 
 - **Mail that nobody had seen could be marked as read when a session's mailbox stood still for longer than 30 seconds.** mash now keeps such a message until it is shown. ([#2853](https://github.com/bogworks/mash/issues/2853))
+- **A new credential is now taken when a folder on the way to the creds file is a symlink, such as `/var` on macOS or a linked home or config folder.** Before, mash waited for a lock it held itself and then reported that another writer had the file.
 
 ### Security
 
