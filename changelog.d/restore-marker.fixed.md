@@ -1,0 +1,1 @@
+**A stopped `mashctl endpoint reissue --public-key` that records a key again now tells its own join file from the one that was there before.** A rerun could report success with the older file, or sign again and back up the good one. ([#3158](https://github.com/bogworks/mash/issues/3158))

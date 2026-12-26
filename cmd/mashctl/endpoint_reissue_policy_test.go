@@ -900,6 +900,57 @@ func TestReissueUnderPolicyWithoutRotationCancelsALostEarlierKey(t *testing.T) {
 	}
 }
 
+// Under a policy too, a refusal for want of room after the write that cancelled an earlier key says so (#3158).
+func TestReissueUnderPolicyNoRoomAfterACancelledKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "lost")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("lost")
+	secondPub, secondFile, _ := epKey(t, dir, "second")
+	join := filepath.Join(dir, "second.join")
+	args := []string{"endpoint", "reissue", a.String(), "--out", join, "--public-key", secondFile}
+	if out, se, code := s.run(args...); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	// The run was stopped after the directory moved to the new key and before the join file was written.
+	if err := os.Rename(join, join+".done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(join+".pending", epMarker(secondPub, a, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for s.issuedHistory0(secondPub) < store.IssuedMinHistory-2 {
+		s.recordAt(a, secondPub, time.Now().Add(-time.Hour))
+	}
+	s.unmarkIssuedStream()
+	fake.writes = nil
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == secondPub {
+			return apply.KeyRevocationTimes{}, nil
+		}
+		return lost(p)
+	})
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev })
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		s.recordAt(a, pub, time.Now().Add(-time.Hour))
+		return prev(ctx, d, a, pub)
+	}
+	out, se, code := s.run(args...)
+	did := "; this run cancelled an earlier key of " + a.String() + " again: a server still accepted it"
+	said := flat(se)
+	if code != 1 || out != "" || !strings.Contains(said, "has no room for another entry") ||
+		!strings.Contains(said, flat(did)) ||
+		strings.Contains(said, "nothing was changed") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{firstPub}) {
+		t.Errorf("writes %v, want one of %s", fake.writes, firstPub)
+	}
+}
+
 // The compare before the push can still refuse after the record is written: the run says nothing was pushed, the
 // record stays, and the same command then finishes (#2877).
 func TestReissueUnderPolicyRefusedAfterTheRecordCanBeRunAgain(t *testing.T) {
