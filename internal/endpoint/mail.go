@@ -494,7 +494,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 			Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
 			Kind:   kind.Of(m.Headers().Get(KindHeader))}}
 		e.relayInboundRef(ref, from, trust, via)
-		e.waking.add(refOf(p.mail), p.mail.Urgent || p.mail.Kind.Wakes())
+		e.waking.add(refOf(p.mail), p.mail.Urgent || e.wakes(p.mail))
 		select {
 		case queue <- p:
 		case <-quit:
@@ -916,6 +916,7 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 		}
 		return SendResult{}, fmt.Errorf("mash: send to %s: %w", sap.Display(to), err)
 	}
+	e.noteAsked(to, ack.Sequence, k)
 	if !ack.Duplicate {
 		e.relaySent(to, o.Via, viaOrigin)
 	}
