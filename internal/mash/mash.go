@@ -15,8 +15,8 @@
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
 // The names come first: so far only OptionsFromEnv, Open, Send, Close and the Error of an UncertainError work, and
-// every other call panics. Some warnings of the code below it and of the NATS client still go to standard error. The package
-// becomes public, at the root of the module, when the mash commands run on it (ADR 0300).
+// every other call panics. Warnings about the configuration still go to standard error. The package becomes public, at
+// the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -48,7 +48,9 @@ type Options struct {
 
 	DangerouslySkipEncryption bool // allow a server address without TLS
 
-	Log *slog.Logger // where the endpoint reports what it does by itself; nil: nowhere
+	// Log is where the endpoint reports what it does by itself, each report one record at level Warn with the
+	// attribute "endpoint"; nil: nothing is reported.
+	Log *slog.Logger
 
 	nameRule *namerule.Rule // the configuration's, from OptionsFromEnv; Open applies it as the mash command does
 	// The configuration's time limits, from OptionsFromEnv, for a call whose context has no deadline; 0: the defaults.

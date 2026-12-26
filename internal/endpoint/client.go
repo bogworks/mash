@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,8 @@ type ClientOptions struct {
 	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
 	// that runs on while its credentials file is renewed. Without it the NATS client closes for good.
 	IgnoreAuthErrorAbort bool
+	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
+	Log *log.Logger
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool

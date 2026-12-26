@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -126,6 +129,14 @@ func serversError(err error) error {
 	return fmt.Errorf("mash: Options.Servers: %q is not an address with TLS: %s", address, fix)
 }
 
+// coreLog is o.Log as the logger the core writes to; with no Log it writes nowhere.
+func (o Options) coreLog() *log.Logger {
+	if o.Log == nil {
+		return log.New(io.Discard, "", 0)
+	}
+	return slog.NewLogLogger(o.Log.With("endpoint", o.Address).Handler(), slog.LevelWarn)
+}
+
 func open(ctx context.Context, o Options) (*Endpoint, error) {
 	cfg, err := o.config()
 	if err != nil {
@@ -145,8 +156,8 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		octx, cancel = context.WithTimeout(ctx, cfg.OpenTimeout)
 		defer cancel()
 	}
-	// Options.Log is not used yet: the core still prints by itself.
-	ep, err := endpoint.OpenClientWith(octx, cfg, endpoint.ClientOptions{IgnoreAuthErrorAbort: true})
+	ep, err := endpoint.OpenClientWith(octx, cfg,
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, Log: o.coreLog()})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)
