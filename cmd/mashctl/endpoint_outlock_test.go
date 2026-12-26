@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -408,6 +409,173 @@ func unkept(s string) string {
 }
 
 var keptNote = regexp.MustCompile(`(;)?\s*the\s+\.pending\s+file(\s+was\s+kept:\s+[^\s"]+|\s+[^\s"]+\s+was\s+kept)`)
+
+// outLockHeld fails the test unless the lock of the output at out is held.
+func outLockHeld(t *testing.T, h *fleetEnv, out, when string) {
+	t.Helper()
+	unlock, err := ctlkeys.LockFile(epOutLockPath(config.Config{Dir: h.dir}, out), 0)
+	if err == nil {
+		unlock()
+	}
+	if !errors.Is(err, ctlkeys.ErrLockBusy) {
+		t.Errorf("%s: the output lock is not held: %v", when, err)
+	}
+}
+
+// lockedBeforeTheFirstRead shows that a create takes the output's lock before it reads the output or <out>.pending:
+// while the lock is held by another, a run that would be refused for either file is refused for the lock.
+func lockedBeforeTheFirstRead(t *testing.T, h *fleetEnv) {
+	t.Helper()
+	for name, c := range map[string]struct {
+		plant func(out string)
+		read  string // the refusal once the file is read
+	}{
+		"output": {func(out string) {
+			if err := os.Mkdir(out, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "alreadyexists"},
+		"pending": {func(out string) { mustWrite(t, out+".pending", []byte("not a seed")) }, "cannotusethestagedkey"},
+	} {
+		out := filepath.Join(t.TempDir(), "r.join")
+		c.plant(out)
+		release := holdLock(t, epOutLockPathMade(t, h, out))
+		args := []string{"endpoint", "create", ad("first-" + name).String(), "--out", out}
+		if _, se, code := h.run(args...); code != 1 || !strings.Contains(squeezed(se), "anotherruniswriting") {
+			t.Errorf("%s, locked: %d %q", name, code, se)
+		}
+		release()
+		if _, se, code := h.run(args...); code != 1 || !strings.Contains(squeezed(se), c.read) {
+			t.Errorf("%s, unlocked: %d %q", name, code, se)
+		}
+	}
+}
+
+// epOutLockPathMade is the lock of the output at out, with its folder made.
+func epOutLockPathMade(t *testing.T, h *fleetEnv, out string) string {
+	t.Helper()
+	p := epOutLockPath(config.Config{Dir: h.dir}, out)
+	if err := epPrepDir(filepath.Dir(p)); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// secondCreate runs a create of another address on out, with <out>.pending moved aside for the time of the run, as
+// something that takes no lock could leave it: with nothing staged there, only the output's lock keeps this run from
+// staging a key and writing a join file. It must be refused, with nothing changed.
+func secondCreate(t *testing.T, h *fleetEnv, out, when string) {
+	t.Helper()
+	outLockHeld(t, h, out, when)
+	pending, aside := out+".pending", filepath.Join(t.TempDir(), "aside")
+	had := !gone(t, pending)
+	if had {
+		mustMove(t, pending, aside)
+	}
+	read := func() []byte {
+		b, err := os.ReadFile(out)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before, baks, issued := read(), len(bakFiles(t, out)), len(h.issued())
+	atRemove, keep, staged, enrolled, create := epAtRemove, epBeforeKeepCheck, epAfterStage, epAfterEnroll, enrollCreate
+	epAtRemove, epBeforeKeepCheck, epAfterStage, epAfterEnroll, enrollCreate = nil, nil, nil, nil, enroll.Create
+	_, se, code := h.run("endpoint", "create", ad("second").String(), "--out", out)
+	epAtRemove, epBeforeKeepCheck, epAfterStage, epAfterEnroll, enrollCreate = atRemove, keep, staged, enrolled, create
+	if code != 1 || !strings.Contains(squeezed(se), "anotherruniswriting") {
+		t.Errorf("%s: the second run: %d %q", when, code, se)
+	}
+	if !gone(t, pending) || !bytes.Equal(read(), before) || len(bakFiles(t, out)) != baks || len(h.issued()) != issued {
+		t.Errorf("%s: the second run changed something", when)
+	}
+	if had {
+		mustMove(t, aside, pending)
+	}
+}
+
+// The output's lock spans both removals of <out>.pending in a create, from before the first read: that of a finished
+// rerun and that of a refused run. At no point between the look at the file and its removal, or right after it, can a
+// second run on the same --out stage its key.
+func TestEndpointOutputLockSpansARemoval(t *testing.T) {
+	for _, c := range []string{"finished", "refused"} {
+		t.Run(c, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			shortLockWait(t, 20*time.Millisecond)
+			lockedBeforeTheFirstRead(t, h)
+			a := ad("span-first")
+			args, out := []string{"endpoint", "create", a.String()}, filepath.Join(t.TempDir(), "s.join")
+			want := 0
+			var between []string
+			at := func(when string) {
+				between = append(between, when)
+				secondCreate(t, h, out, when)
+			}
+			if c == "finished" {
+				args, out = stoppedRun(t, h, "create", a, true)
+				epBeforeKeepCheck = func() { at("before the output is kept") }
+			} else {
+				args, want = append(args, "--out", out), 1
+				epAfterStage = func() { at("after the key is staged") }
+				prev := enrollCreate
+				enrollCreate = func(context.Context, enroll.Deps, enroll.Request) (enroll.Result, error) {
+					return enroll.Result{}, &enroll.Refusal{Code: enroll.CodeKeyRetired, Msg: "retired"}
+				}
+				t.Cleanup(func() { enrollCreate = prev })
+			}
+			epAtRemove = func(removed bool) { at(fmt.Sprintf("at the removal, removed %v", removed)) }
+			t.Cleanup(func() { epAtRemove, epBeforeKeepCheck, epAfterStage = nil, nil, nil })
+			if _, se, code := h.run(args...); code != want || !gone(t, out+".pending") || len(between) != 3 {
+				t.Fatalf("%d %q, seams %v", code, se, between)
+			}
+		})
+	}
+}
+
+// The output's lock spans a create from the check of the staged key to past the publication of the file and the removal
+// of <out>.pending. A second run cannot put a join file at the output in between, so the file that is then replaced,
+// with no backup, is the one that was checked.
+func TestEndpointOutputLockSpansPublication(t *testing.T) {
+	for _, join := range []bool{true, false} {
+		t.Run(fmt.Sprintf("join-%v", join), func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			shortLockWait(t, 20*time.Millisecond)
+			lockedBeforeTheFirstRead(t, h)
+			// A stopped create's file holds a credential that a renewal has cancelled since: the rerun replaces it.
+			a := ad("span-pub")
+			args, out := stoppedRun(t, h, "create", a, join)
+			iat := outIat(t, out, a, join)
+			pub := userOf(t, h, a)
+			h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+			fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+			passSecond(iat)
+			var between []string
+			at := func(when string) {
+				between = append(between, when)
+				secondCreate(t, h, out, when)
+			}
+			epAfterStage = func() { at("after the staged key is checked") }
+			epAfterEnroll = func() { at("before the publication") }
+			epAtRemove = func(removed bool) {
+				if removed {
+					at("after the removal")
+				}
+			}
+			t.Cleanup(func() { epAtRemove, epAfterStage, epAfterEnroll = nil, nil, nil })
+			if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || len(between) != 3 {
+				t.Fatalf("%d %q, seams %v", code, se, between)
+			}
+			if outIat(t, out, a, join) <= iat || outSubject(t, out, join) != pub || len(bakFiles(t, out)) != 0 {
+				t.Error("the output was not replaced in place by the rerun")
+			}
+		})
+	}
+}
 
 // --out may name the creds path of the address, by any name of its folder: that lock file is taken once.
 func TestEndpointReissueOutAtTheCredsPathTakesOneLock(t *testing.T) {

@@ -154,6 +154,9 @@ func epStagedRevoked(pending string) error {
 		"the staged key was revoked; it was kept: move it aside and run again:", pending)
 }
 
+// epAtRemove is a test seam called right before epRemovePending removes the file (removed false) and right after.
+var epAtRemove func(removed bool)
+
 // epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
 // true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
@@ -165,7 +168,13 @@ func epRemovePending(outPath string, addr sap.Address, join bool, pub string, dr
 		return
 	}
 	if drop || epOutHolds(outPath, addr, join, pub) {
+		if epAtRemove != nil {
+			epAtRemove(false)
+		}
 		os.Remove(pending)
+		if epAtRemove != nil {
+			epAtRemove(true)
+		}
 	}
 }
 
