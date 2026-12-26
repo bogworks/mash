@@ -60,6 +60,8 @@ On the machine where you run `mashctl`, as the user you run it as:
 4. It ends with `Signed 3 now, 0 signed before.` and exit 0. If it lists endpoints it could not sign, or stops, see [signed records](operations.md#signed-records): most often it needs the credentials file of an endpoint whose session is not running.
 5. `mashctl doctor` ends with no problem.
 
+The signing command has 5 minutes. Over a slow connection that is enough for about 50 records at 250 ms per round trip (calculated, not measured). If the time runs out, run it again: it goes on where it stopped. `-timeout 30m` at the end of the line gives it longer.
+
 If you run `mashctl` on a second machine, install 0.6.6 there too, and run the same command there once: it records that machine's own administrator key. Do not use a 0.6.5 `mashctl` afterwards. It removes the signature of each record it writes; if that happened, sign again.
 
 Then do these steps on each machine that has endpoints:
