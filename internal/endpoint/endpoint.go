@@ -130,7 +130,10 @@ type Endpoint struct {
 	// givenUp holds the leaseDone of the lease stopLease gave up. Only Confirm reads it (givenUpLease): leaseGone would
 	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
 	givenUp atomic.Pointer[chan struct{}]
-	runCtx  atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// confirms holds, under confirmMu, the context of each Confirm in progress, by the channel closed when it returns.
+	confirmMu sync.Mutex
+	confirms  map[chan struct{}]context.Context
+	runCtx    atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -1138,6 +1141,7 @@ func (e *Endpoint) Close() {
 func (e *Endpoint) stopLease() {
 	done := e.leaseDone
 	e.givenUp.Store(&done) // before the release: a verdict kept from before it no longer counts for Confirm
+	e.awaitConfirms()      // the ones already past their check acknowledge while the lease is still held
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for

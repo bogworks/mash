@@ -784,8 +784,9 @@ func (e *Endpoint) ackDrained(p pending) {
 	e.ack(p)
 }
 
-// ackTimeout bounds the wait for the server to confirm an ack.
-const ackTimeout = 2 * time.Second
+// ackTimeout bounds the wait for the server to confirm an ack, and the wait of a lease release for the Confirms in
+// progress.
+var ackTimeout = 2 * time.Second
 
 // ack acks a shown message and forgets it in the spool, but only once the server has confirmed the ack: a lost
 // fire-and-forget ack would leave the message unacked with no tombstone, to be shown again.
