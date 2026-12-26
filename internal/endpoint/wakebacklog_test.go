@@ -40,7 +40,7 @@ func newBacklogRig(t *testing.T, count int, age time.Duration) *backlogRig {
 
 // newEndpoint is an endpoint that has just started serving (a restart makes another).
 func (r *backlogRig) newEndpoint(count int, age time.Duration) *Endpoint {
-	return &Endpoint{spool: &r.sp, wakeStart: r.now, log: log.New(io.Discard, "", 0),
+	return &Endpoint{delivery: deliveryState{spool: &r.sp, wakeStart: r.now}, log: log.New(io.Discard, "", 0),
 		cfg: config.Config{Name: "me", Owner: "o", WakeCount: count, WakeAge: age, BatchMsgs: 10, BatchBytes: 16384}}
 }
 
@@ -161,7 +161,7 @@ func TestBacklogDrainDoesNotResetTheCooldownAndUnderLimitDoesNotWake(t *testing.
 	}
 	r.tick(time.Hour).want(1) // nothing waits
 	r.addN(3, kind.Task, 0)   // a new backlog right after a drain
-	r.e.lastWake = r.now.Add(-time.Minute)
+	r.e.delivery.lastWake = r.now.Add(-time.Minute)
 	r.tick(0).want(1) // 1 minute after the last wake: held back
 	r.tick(10 * time.Minute).want(2)
 }

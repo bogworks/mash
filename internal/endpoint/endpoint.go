@@ -56,12 +56,8 @@ type Endpoint struct {
 	traffic     trafficRing
 	trafficSnap atomic.Pointer[Traffic]
 
-	// chanSnap is how many mail wakes serve has written to its client and when the last was, as one snapshot
-	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
-	// record write has been logged and none has succeeded since.
-	chanSnap      atomic.Pointer[chanWrites]
-	chanKick      chan struct{}
-	recFailLogged atomic.Bool
+	// delivery is how held mail reaches the session: the spool, the wakes and the hook state (ADR 0302).
+	delivery deliveryState
 
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker
@@ -71,27 +67,6 @@ type Endpoint struct {
 
 	// duplicateWindow overrides store.InboxDuplicateWindow for the seen set (tests that shorten the stream's window).
 	duplicateWindow time.Duration
-
-	// wakeStart is when serve took the spool; lastWake when any wake (idle, urgent or backlog) last woke the session (zero: never). Neither
-	// survives a restart (hook.go, wakeBacklog).
-	wakeStart, lastWake time.Time
-	// wakeNoAt is when the inbox count last found no backlog for the backlog wake (hook.go, wakeBacklog).
-	wakeNoAt time.Time
-	// wakeNo is the no kept for a held set while it stands (hook.go, wakeBacklog).
-	wakeNo wakeNo
-	// wakeMu guards the wake's cached reading of the inbox and its one in-flight read (hook.go, wakeReading).
-	wakeMu       sync.Mutex
-	wakeCached   wakeResult
-	wakeInFlight bool
-	wakeCtx      context.Context // cancelled by Close (wakeContext)
-	wakeCancel   context.CancelFunc
-	// wakeRead replaces the wake's read of the inbox (tests that stall or fake it); nil is the real read, waitingNow.
-	wakeRead func(e *Endpoint, now time.Time) (waitingReading, bool)
-
-	heldN  atomic.Int32 // held count as of the last settle pass; read by tests
-	headMu sync.Mutex   // guards the stream-headroom cache (streamHasHeadroom)
-	headAt time.Time
-	headOK bool
 
 	cfg config.Config
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
@@ -169,31 +144,10 @@ type Endpoint struct {
 	notVerified atomic.Int64
 	service     *service
 
-	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
-	// session switches delivery to the spool.
-	spool *spool.Spool
-	since time.Time
-	// onSpoolBound runs inside SetSpoolContext, under the spool lock, once the spool is bound to this session.
-	onSpoolBound func()
-	// fromStart: the session counts as hooked from the start (SpoolFromStart).
-	fromStart bool
-	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
-	noChannel bool
-	// fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
-	fault    spoolFault
-	faultOn  bool
-	spoolReq chan spoolBind
-
 	// credReport and credLast: the credential delivery handler's notice callback and its last report (credential.go), under credMu.
 	credMu     sync.Mutex
 	credReport func(msg string)
 	credLast   string
-
-	// hl is the hookless detector's state (hookless.go), guarded by its own mutex: tool calls and the read tool reach
-	// it from other goroutines than Run's.
-	hl hookless
-	// hookRecorded is what RecordHookState last wrote (hookstate.go), without its time.
-	hookRecorded atomic.Pointer[string]
 
 	// scanning is true while the one-time scan of the stored mail runs (malformed.go): nothing is delivered meanwhile.
 	scanning atomic.Bool
@@ -212,6 +166,60 @@ type Endpoint struct {
 
 	// The test-only before-ack failpoint (hook.go): nil outside the crash tests.
 	failBeforeAck func(seq uint64)
+}
+
+// deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. It is the part that is
+// to move to internal/delivery (ADR 0302). Its zero value is ready but for spoolReq and chanKick, which OpenClientWith
+// makes. It holds mutexes and atomics: never copy it.
+type deliveryState struct {
+	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
+	// session switches delivery to the spool.
+	spool *spool.Spool
+	since time.Time
+	// onSpoolBound runs inside SetSpoolContext, under the spool lock, once the spool is bound to this session.
+	onSpoolBound func()
+	// fromStart: the session counts as hooked from the start (SpoolFromStart).
+	fromStart bool
+	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
+	noChannel bool
+	// fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
+	fault    spoolFault
+	faultOn  bool
+	spoolReq chan spoolBind
+
+	// hl is the hookless detector's state (hookless.go), guarded by its own mutex: tool calls and the read tool reach
+	// it from other goroutines than Run's.
+	hl hookless
+	// hookRecorded is what RecordHookState last wrote (hookstate.go), without its time.
+	hookRecorded atomic.Pointer[string]
+
+	// chanSnap is how many mail wakes serve has written to its client and when the last was, as one snapshot
+	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
+	// record write has been logged and none has succeeded since.
+	chanSnap      atomic.Pointer[chanWrites]
+	chanKick      chan struct{}
+	recFailLogged atomic.Bool
+
+	// wakeStart is when serve took the spool; lastWake when any wake (idle, urgent or backlog) last woke the session (zero: never). Neither
+	// survives a restart (hook.go, wakeBacklog).
+	wakeStart, lastWake time.Time
+	// wakeNoAt is when the inbox count last found no backlog for the backlog wake (hook.go, wakeBacklog).
+	wakeNoAt time.Time
+	// wakeNo is the no kept for a held set while it stands (hook.go, wakeBacklog).
+	wakeNo wakeNo
+	// wakeMu guards the wake's cached reading of the inbox and its one in-flight read (hook.go, wakeReading).
+	wakeMu       sync.Mutex
+	wakeCached   wakeResult
+	wakeInFlight bool
+	wakeCtx      context.Context // cancelled by Close (wakeContext)
+	wakeCancel   context.CancelFunc
+	// wakeRead replaces the wake's read of the inbox (tests that stall or fake it); nil is the real read, waitingNow.
+	wakeRead func(e *Endpoint, now time.Time) (waitingReading, bool)
+
+	heldN  atomic.Int32 // held count as of the last settle pass; read by tests
+	headMu sync.Mutex   // guards the stream-headroom cache (streamHasHeadroom)
+	headAt time.Time
+	headOK bool
 }
 
 // LeaseHeldError reports that another live session holds this endpoint name.
@@ -545,9 +553,10 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), chanKick: make(chan struct{}, 1), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
-		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), spoolReq: make(chan spoolBind),
-		dir: map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
+		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")),
+		delivery:      deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
+		dir:           map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {
 		// Asked before anything else, so the answers arrive while the rest of the open is under way.
 		e.pre.probe = e.startPresence()

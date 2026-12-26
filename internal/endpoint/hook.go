@@ -113,33 +113,33 @@ func (e *Endpoint) SetSpoolContext(ctx context.Context, s spool.Spool, owner str
 	if err := s.Own(owner); err != nil {
 		return err
 	}
-	if e.onSpoolBound != nil {
-		e.onSpoolBound() // under the lock this bind holds
+	if e.delivery.onSpoolBound != nil {
+		e.delivery.onSpoolBound() // under the lock this bind holds
 	}
-	e.spool, e.since = &s, time.Now()
-	e.wakeStart = backlogClock()
-	e.hl.bind(s, e.since)
+	e.delivery.spool, e.delivery.since = &s, time.Now()
+	e.delivery.wakeStart = backlogClock()
+	e.delivery.hl.bind(s, e.delivery.since)
 	return nil
 }
 
 // OnSpoolBound sets fn to run inside SetSpoolContext while it holds the spool lock, once the spool is bound to this
 // session: serve uses it to remove its lease-wait state at the moment it owns the spool (ADR 0092). Call it before
 // SetSpoolContext.
-func (e *Endpoint) OnSpoolBound(fn func()) { e.onSpoolBound = fn }
+func (e *Endpoint) OnSpoolBound(fn func()) { e.delivery.onSpoolBound = fn }
 
 // SpoolFromStart counts the session as hooked from the start: with a spool set, mail is spooled from the first message,
 // as if a hook had already run, and nothing is acked unless a hook drained it. Call it only once SetSpool has succeeded
 // (without a spool the channel still delivers, as before), and before Run. A spool that will not take a message still
 // falls back to the channel unless NoChannel is set.
-func (e *Endpoint) SpoolFromStart() { e.fromStart = true; e.hl.fromStart() }
+func (e *Endpoint) SpoolFromStart() { e.delivery.fromStart = true; e.delivery.hl.fromStart() }
 
 // NoChannel marks the host as taking no channel delivery (host.Adapter.SpoolsFromStart): mail is held unacked in the
 // inbox instead of delivered, when there is no spool or the spool will not take it, because the channel's ack would
 // mean "seen", which this host never sees. Call it before SetSpool and Run.
-func (e *Endpoint) NoChannel() { e.noChannel = true }
+func (e *Endpoint) NoChannel() { e.delivery.noChannel = true }
 
 func (e *Endpoint) hooked() bool {
-	return e.spool != nil && (e.fromStart || e.spool.HookedSince(e.since))
+	return e.delivery.spool != nil && (e.delivery.fromStart || e.delivery.spool.HookedSince(e.delivery.since))
 }
 
 // hold leaves a batch unacked in the inbox, redelivered after spoolFullDelay: the delivery of a no-channel endpoint that
@@ -183,7 +183,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 	for _, p := range show {
 		seq := refOf(p.mail)
 		switch {
-		case e.spool.IsDrained(seq):
+		case e.delivery.spool.IsDrained(seq):
 			e.ackDrained(p)
 		case h.msgs[seq].msg != nil: // already held: the consumer redelivered it; keep the newest handle (codex H1 on #21)
 			hp := h.msgs[seq]
@@ -205,7 +205,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 			}
 			if err != nil {
 				e.NoteSpoolFault(err)
-				if !h.failed && !e.faultOn {
+				if !h.failed && !e.delivery.faultOn {
 					h.failed = true
 					e.log.Printf("spool #%s: %v (retried, then delivered by the channel)", FormatMsgRef(seq), err)
 				}
@@ -218,7 +218,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 				continue
 			}
 			h.failed = false
-			if e.faultOn {
+			if e.delivery.faultOn {
 				e.ClearSpoolFault()
 			}
 			delete(h.fails, seq)
@@ -231,7 +231,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 		}
 		seen.mark(p)
 	}
-	if len(fallback) > 0 && (e.noChannel || (e.fromStart && !e.spool.HookedSince(e.since)) || e.hl.state(time.Time{}) != HooklessNone) {
+	if len(fallback) > 0 && (e.delivery.noChannel || (e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)) || e.delivery.hl.state(time.Time{}) != HooklessNone) {
 		// The channel would ack what no hook has shown; before a hook, Claude drops channel events too. And when the
 		// last HooklessWakes wakes started no turn, a wake is not landing, so a channel write is not proof of delivery
 		// (issue #40): hold it, unacked, until a hook or the read tool shows it.
@@ -247,7 +247,7 @@ func (e *Endpoint) putEntry(p pending) (held bool, err error) {
 	if e.leaseGone.Load() { // the own lease is gone (flag only): nothing is written
 		return false, nil
 	}
-	return true, e.spool.Put(EntryOf(p.mail))
+	return true, e.delivery.spool.Put(EntryOf(p.mail))
 }
 
 // testSettleSeam is a test seam: called in settleHeld after the per-entry loop, before the drain is acted on. Nil in
@@ -258,17 +258,17 @@ var testSettleSeam func()
 func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 	defer func() { h.added = 0 }()
 	e.dropHeld(h)
-	e.heldN.Store(int32(len(h.msgs)))
-	if e.spool == nil {
+	e.delivery.heldN.Store(int32(len(h.msgs)))
+	if e.delivery.spool == nil {
 		return
 	}
-	hl := e.hl.state(time.Time{}) // also ends a spell when a hook has run, even with nothing held
+	hl := e.delivery.hl.state(time.Time{}) // also ends a spell when a hook has run, even with nothing held
 	if len(h.msgs) == 0 {
 		return
 	}
 	ran := false
 	for seq, p := range h.msgs {
-		if !h.listed[seq] && e.spool.IsListed(seq) {
+		if !h.listed[seq] && e.delivery.spool.IsListed(seq) {
 			// Listed in a digest: the model was told of it, so it neither rings nor wakes again and is not a waking
 			// message for orchestrators, but it stays unacked until read (ADR 0046). The hook ran: the idle spell restarts.
 			if h.listed == nil {
@@ -279,7 +279,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 			h.wakeAt, h.wakes = time.Time{}, 0
 			h.hookSeen = backlogClock() // a digest is a hook run: the session is busy, as after a drain
 		}
-		if e.spool.IsDrained(seq) {
+		if e.delivery.spool.IsDrained(seq) {
 			ran = true
 			e.ackDrained(p)
 			h.bytes -= len(p.mail.Body)
@@ -294,7 +294,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 			h.hookSeen = backlogClock()
 		}
 	}
-	e.heldN.Store(int32(len(h.msgs)))
+	e.delivery.heldN.Store(int32(len(h.msgs)))
 	if testSettleSeam != nil {
 		testSettleSeam()
 	}
@@ -303,7 +303,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 		// (codex H1 on #23). Judged live: an entry
 		// the hook drained after the loop above read it was shown.
 		for seq, p := range h.msgs {
-			if p.mail.Urgent && !e.spool.IsDrained(seq) {
+			if p.mail.Urgent && !e.delivery.spool.IsDrained(seq) {
 				delete(h.rung, seq)
 			}
 		}
@@ -341,7 +341,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		return false
 	}
 	// Before the first hook, waking mail rings at once (see above).
-	prehook := e.fromStart && !e.spool.HookedSince(e.since)
+	prehook := e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)
 	oldest := time.Time{} // the longest-held waking message
 	crowded := len(h.msgs) >= SpoolWakeCount || h.stored >= SpoolWakeBytes || h.full
 	for seq, p := range h.msgs {
@@ -353,7 +353,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		if wakes {
 			e.waking.promote(seq) // a result whose note was not there yet when it arrived
 		}
-		if (p.mail.Urgent || (prehook && wakes)) && !h.rung[seq] && !e.spool.IsDrained(seq) {
+		if (p.mail.Urgent || (prehook && wakes)) && !h.rung[seq] && !e.delivery.spool.IsDrained(seq) {
 			ring = append(ring, seq)
 		}
 		if t := h.at[seq]; (crowded || p.mail.Urgent || wakes) && (oldest.IsZero() || t.Before(oldest)) {
@@ -362,7 +362,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	}
 	// The one notice of the proven state goes out for held mail of any kind: with no hook to drain it, result and fyi mail
 	// would stay unread unless the model checks.
-	notice := hl == HooklessProven && !e.hl.noticed()
+	notice := hl == HooklessProven && !e.delivery.hl.noticed()
 	if oldest.IsZero() && !notice {
 		return false // only fyi mail and results nobody here asked for: it waits for the next hook run
 	}
@@ -410,7 +410,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	// included) by the idle backoff. A ring (urgent mail, or the first mail of a fresh session) is exempt from the
 	// reading, so urgent mail still wakes an idle session at once; it still sets the time below.
 	// A backlog near capacity wakes at once for the same reason (above).
-	if len(ring) == 0 && !atOnce && !e.lastWake.IsZero() && backlogClock().Sub(e.lastWake) < wakeBackoff(e.idleWake(), h.wakes) {
+	if len(ring) == 0 && !atOnce && !e.delivery.lastWake.IsZero() && backlogClock().Sub(e.delivery.lastWake) < wakeBackoff(e.idleWake(), h.wakes) {
 		due = false
 	}
 	if len(ring) == 0 && !due && !notice {
@@ -438,8 +438,8 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		e.log.Printf("wake failed, retried next check: %v", err)
 		return false
 	}
-	e.hl.woke(hl == HooklessProven)
-	e.lastWake = backlogClock()
+	e.delivery.hl.woke(hl == HooklessProven)
+	e.delivery.lastWake = backlogClock()
 	if due || urgent {
 		h.wakeAt = backlogClock()
 		h.wakes++
@@ -480,7 +480,7 @@ func (h *held) arrived(seq spool.Ref, p pending) time.Time {
 // (listed included, so the line says how many wait), at most once every wakeCooldown from the previous backlog wake and
 // not until wakeCooldown after serve started: a restart keeps nothing, so a backlog already over at start wakes once at
 // 10 minutes. A drain does not reset the cooldown. The cooldown runs from the last wake of any kind (idle, urgent or
-// backlog: one time, e.lastWake), so a backlog wake never follows another wake within it, and it is not sent while a
+// backlog: one time, e.delivery.lastWake), so a backlog wake never follows another wake within it, and it is not sent while a
 // hook has run within it (the session is busy) or when no hook is known to run in the session (suspected or proven hookless).
 func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 	if e.cfg.WakeCount <= 0 && e.cfg.WakeAge <= 0 {
@@ -491,8 +491,8 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 		return
 	}
 	now := backlogClock()
-	if e.wakeStart.IsZero() || now.Sub(e.wakeStart) < wakeCooldown ||
-		(!e.lastWake.IsZero() && now.Sub(e.lastWake) < wakeCooldown) {
+	if e.delivery.wakeStart.IsZero() || now.Sub(e.delivery.wakeStart) < wakeCooldown ||
+		(!e.delivery.lastWake.IsZero() && now.Sub(e.delivery.lastWake) < wakeCooldown) {
 		return
 	}
 	// A hook ran within the spacing window: the session is busy, and a busy session is never woken (ADR 0028).
@@ -500,18 +500,18 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 		return
 	}
 	// Any hook run counts, not only one that listed or drained something new: the spool's marker is the last run.
-	if t, ok := e.spool.LastHook(); ok {
+	if t, ok := e.delivery.spool.LastHook(); ok {
 		if d := now.Sub(t); d >= 0 && d < wakeCooldown {
 			return
 		}
 	}
 	// A count that said no is not asked again for wakeRecount: the check runs every tick.
-	if !e.wakeNoAt.IsZero() && now.Sub(e.wakeNoAt) < wakeRecount {
+	if !e.delivery.wakeNoAt.IsZero() && now.Sub(e.delivery.wakeNoAt) < wakeRecount {
 		return
 	}
 	seqs := make([]spool.Ref, 0, len(h.msgs))
 	for seq := range h.msgs {
-		if !e.spool.IsDrained(seq) {
+		if !e.delivery.spool.IsDrained(seq) {
 			seqs = append(seqs, seq)
 		}
 	}
@@ -524,7 +524,7 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 	if len(seqs) > 0 {
 		sig.top = seqs[len(seqs)-1]
 	}
-	if e.wakeNo.set && e.wakeNo.sig == sig && now.Before(e.wakeNo.until) {
+	if e.delivery.wakeNo.set && e.delivery.wakeNo.sig == sig && now.Before(e.delivery.wakeNo.until) {
 		return
 	}
 	// held is the held set less the sequences the inbox count leaves out (own stream only), and its oldest arrival.
@@ -568,8 +568,8 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 		if ok {
 			counted = true
 			if !overOf(rd.waiting, rd.oldest) {
-				e.wakeNoAt = now
-				e.wakeNo = e.noteNo(sig, rd.waiting, rd.oldest, now)
+				e.delivery.wakeNoAt = now
+				e.delivery.wakeNo = e.noteNo(sig, rd.waiting, rd.oldest, now)
 				return
 			}
 		}
@@ -577,14 +577,14 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 	seqs, oldest = held(dropped)
 	if len(seqs) == 0 {
 		// Every held message is from a dropped sender: nothing to show. Not counted again until the held set changes or wakeNoMax passes.
-		e.wakeNoAt = now
-		e.wakeNo = wakeNo{set: true, sig: sig, until: now.Add(wakeNoMax)}
+		e.delivery.wakeNoAt = now
+		e.delivery.wakeNo = wakeNo{set: true, sig: sig, until: now.Add(wakeNoMax)}
 		return
 	}
 	if !counted {
 		// No usable count: the held set decides, less the dropped senders (#1054).
 		if !overOf(len(seqs), oldest) {
-			e.wakeNoAt = now
+			e.delivery.wakeNoAt = now
 			return
 		}
 	}
@@ -607,12 +607,12 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 	if err := deliver(line, meta); err != nil {
 		// Retried after wakeRecount, not on the next tick (the next check after the recount interval): a failing deliver is
 		// not repeated every 250 ms.
-		e.wakeNoAt = now
+		e.delivery.wakeNoAt = now
 		e.log.Printf("wake failed, retried next check: %v", err)
 		return
 	}
-	e.hl.woke(false)
-	e.lastWake = now
+	e.delivery.hl.woke(false)
+	e.delivery.lastWake = now
 	// The backlog wake starts the idle backoff like any other wake, so an idle wake does not follow it within seconds.
 	h.wakeAt = now
 	h.wakes++
@@ -663,23 +663,23 @@ type wakeResult struct {
 // read in the background, at most one at a time, and reports not fresh: the caller skips this tick and the next one
 // uses the result. It never blocks on the read.
 func (e *Endpoint) wakeReading(now time.Time) (rd waitingReading, ok, fresh bool) {
-	e.wakeMu.Lock()
-	defer e.wakeMu.Unlock()
-	if c := e.wakeCached; !c.at.IsZero() && now.Sub(c.at) >= 0 && now.Sub(c.at) < wakeRecount {
+	e.delivery.wakeMu.Lock()
+	defer e.delivery.wakeMu.Unlock()
+	if c := e.delivery.wakeCached; !c.at.IsZero() && now.Sub(c.at) >= 0 && now.Sub(c.at) < wakeRecount {
 		return c.rd, c.ok, true
 	}
-	if !e.wakeInFlight {
-		e.wakeInFlight = true
+	if !e.delivery.wakeInFlight {
+		e.delivery.wakeInFlight = true
 		go func() {
-			read := e.wakeRead
+			read := e.delivery.wakeRead
 			if read == nil {
 				read = (*Endpoint).waitingNow
 			}
 			rd, ok := read(e, now)
-			e.wakeMu.Lock()
-			e.wakeCached = wakeResult{rd: rd, ok: ok, at: now}
-			e.wakeInFlight = false
-			e.wakeMu.Unlock()
+			e.delivery.wakeMu.Lock()
+			e.delivery.wakeCached = wakeResult{rd: rd, ok: ok, at: now}
+			e.delivery.wakeInFlight = false
+			e.delivery.wakeMu.Unlock()
 		}()
 	}
 	return waitingReading{}, false, false
@@ -688,20 +688,20 @@ func (e *Endpoint) wakeReading(now time.Time) (rd waitingReading, ok, fresh bool
 // wakeContext is the context of the wake's background reads: cancelled by Close, so an in-flight read ends with the
 // endpoint.
 func (e *Endpoint) wakeContext() context.Context {
-	e.wakeMu.Lock()
-	defer e.wakeMu.Unlock()
-	if e.wakeCtx == nil {
-		e.wakeCtx, e.wakeCancel = context.WithCancel(context.Background())
+	e.delivery.wakeMu.Lock()
+	defer e.delivery.wakeMu.Unlock()
+	if e.delivery.wakeCtx == nil {
+		e.delivery.wakeCtx, e.delivery.wakeCancel = context.WithCancel(context.Background())
 	}
-	return e.wakeCtx
+	return e.delivery.wakeCtx
 }
 
 // stopWake cancels the wake's reads; later ones start cancelled.
 func (e *Endpoint) stopWake() {
 	e.wakeContext()
-	e.wakeMu.Lock()
-	e.wakeCancel()
-	e.wakeMu.Unlock()
+	e.delivery.wakeMu.Lock()
+	e.delivery.wakeCancel()
+	e.delivery.wakeMu.Unlock()
 }
 
 // wakeReadTimeout bounds the wake's read of the inbox; the settle loop waits on it.
@@ -765,17 +765,17 @@ var streamBytes = func(ctx context.Context, e *Endpoint) (bytes, max uint64, err
 // streamHasHeadroom reports whether the inbox stream holds under half its byte limit, retained history included
 // (ADR 0069). The reading is cached for headroomTTL; any error or timeout counts as no headroom.
 func (e *Endpoint) streamHasHeadroom(ctx context.Context) bool {
-	e.headMu.Lock()
-	defer e.headMu.Unlock()
-	if !e.headAt.IsZero() && time.Since(e.headAt) < headroomTTL {
-		return e.headOK
+	e.delivery.headMu.Lock()
+	defer e.delivery.headMu.Unlock()
+	if !e.delivery.headAt.IsZero() && time.Since(e.delivery.headAt) < headroomTTL {
+		return e.delivery.headOK
 	}
 	ctx, cancel := context.WithTimeout(ctx, headroomTimeout)
 	defer cancel()
 	b, m, err := streamBytes(ctx, e)
-	e.headOK = err == nil && m > 0 && b < m/2
-	e.headAt = time.Now()
-	return e.headOK
+	e.delivery.headOK = err == nil && m > 0 && b < m/2
+	e.delivery.headAt = time.Now()
+	return e.delivery.headOK
 }
 
 // ackDrained acks a message a hook has shown. Under the before-ack failpoint it does not: see failpointBeforeAck.
@@ -816,7 +816,7 @@ func (e *Endpoint) ack(p pending) {
 		e.log.Printf("ack #%s: %v", p.mail.Num(), err)
 		return // the tombstone stays: a redelivery is acked then
 	}
-	if err := e.spool.Acked(refOf(p.mail)); err != nil {
+	if err := e.delivery.spool.Acked(refOf(p.mail)); err != nil {
 		e.log.Printf("%v", err)
 	}
 }
@@ -827,25 +827,25 @@ func (e *Endpoint) ack(p pending) {
 func (e *Endpoint) healHeld(h *held) {
 	var bad []spool.Ref
 	for seq := range h.msgs {
-		if !e.spool.Has(seq) && !e.spool.IsDrained(seq) {
+		if !e.delivery.spool.Has(seq) && !e.delivery.spool.IsDrained(seq) {
 			bad = append(bad, seq)
 		}
 	}
 	if len(bad) == 0 {
 		return
 	}
-	unlock, err := e.spool.LockContext(h.lockCtx())
+	unlock, err := e.delivery.spool.LockContext(h.lockCtx())
 	if err != nil {
 		e.log.Printf("spool: %v", err)
 		return
 	}
 	defer unlock()
 	for _, seq := range bad {
-		if e.spool.IsDrained(seq) || e.spool.Has(seq) {
+		if e.delivery.spool.IsDrained(seq) || e.delivery.spool.Has(seq) {
 			continue
 		}
 		ent := EntryOf(h.msgs[seq].mail)
-		if err := e.spool.Put(ent); err != nil {
+		if err := e.delivery.spool.Put(ent); err != nil {
 			e.log.Printf("spool #%s: rewrite: %v", FormatMsgRef(seq), err)
 		}
 	}

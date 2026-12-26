@@ -81,7 +81,7 @@ func TestAckKeepsTheTombstoneUntilConfirmed(t *testing.T) {
 	if err := sp.Init(); err != nil {
 		t.Fatal(err)
 	}
-	e := &Endpoint{spool: &sp, log: log.New(io.Discard, "", 0)}
+	e := &Endpoint{delivery: deliveryState{spool: &sp}, log: log.New(io.Discard, "", 0)}
 	if err := sp.Drained(spool.Ref{Seq: 7}); err != nil {
 		t.Fatal(err)
 	}

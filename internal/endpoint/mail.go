@@ -553,7 +553,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		case <-tick.C:
 			e.settleHeld(deliver, h)
 			continue
-		case req := <-e.spoolReq:
+		case req := <-e.delivery.spoolReq:
 			e.bindSpool(req)
 			continue
 		case p := <-queue:
@@ -575,17 +575,17 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		if batch = e.dropUnleased(batch); len(batch) == 0 {
 			continue
 		}
-		if e.noChannel && e.spool == nil {
+		if e.delivery.noChannel && e.delivery.spool == nil {
 			hold(batch) // no spool and no channel: mail stays in the inbox, unacked
 			continue
 		}
 		show := e.dedupe(batch, seen, h)
 		// A tombstone that survived a restart marks mail a hook already showed: ack it, never show it again, even
 		// before a hook has run in this session (codex H1 on #21, round 5).
-		if e.spool != nil {
+		if e.delivery.spool != nil {
 			kept := show[:0]
 			for _, p := range show {
-				if e.spool.IsDrained(refOf(p.mail)) {
+				if e.delivery.spool.IsDrained(refOf(p.mail)) {
 					e.ack(p)
 				} else {
 					kept = append(kept, p)
