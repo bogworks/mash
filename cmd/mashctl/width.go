@@ -31,7 +31,8 @@ func pathFail(msgFormat, headline, path string) *cliframe.Error {
 }
 
 // epNoteKept adds to a refusal or failure that the file at pending is still there, when it is and the message does not
-// name it already. No remedy is given: the file may be the only copy of a seed.
+// name it already. The note gives no remedy of its own: the file may be the only copy of a seed, and the hint that
+// finishes or clears it is the refusal's (epKeptHint).
 func epNoteKept(err error, pending string) error {
 	if _, lerr := os.Lstat(pending); lerr != nil {
 		return err

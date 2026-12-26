@@ -410,6 +410,12 @@ func unkept(s string) string {
 
 var keptNote = regexp.MustCompile(`(;)?\s*the\s+\.pending\s+file(\s+was\s+kept:\s+[^\s"]+|\s+[^\s"]+\s+was\s+kept)`)
 
+// unhinted is unkept without the hint of a refusal that keeps the .pending file; TestEndpointKeptPendingHints* follow
+// each such hint.
+func unhinted(s string) string { return keptHint.ReplaceAllString(unkept(s), "") }
+
+var keptHint = regexp.MustCompile(`\nhint: (mv -n |mashctl endpoint )[^\n]*`)
+
 // outLockHeld fails the test unless the lock of the output at out is held.
 func outLockHeld(t *testing.T, h *fleetEnv, out, when string) {
 	t.Helper()

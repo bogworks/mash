@@ -115,6 +115,7 @@ Stream: stderr. Exit code: 1.
 ```text
 error: another run's staged file: it was kept and nothing was changed
   acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
 ```
 
 ### A file was at the output path: it is backed up

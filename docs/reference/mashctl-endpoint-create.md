@@ -130,6 +130,7 @@ Stream: stderr. Exit code: 1.
 error: acme.demo.bob already exists
   the .pending file was kept:
   acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
 ```
 
 ### --out, and another run is writing the same path

@@ -236,7 +236,14 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	}
 	cfg, outPath, pub := t.cfg, t.outPath, t.pub
 	servers := serverCount(cfg)
-	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
+	// A refusal that leaves <out>.pending behind says how to finish or clear it.
+	refuse := func(r *epRefusal) (epTarget, epResult, error) {
+		e := epErrOf(addr, r.Code, r.Detail)
+		if hint := epKeptHint(t, r.Code, ""); hint != "" {
+			e = e.WithHint(hint)
+		}
+		return t, epResult{}, e
+	}
 	// Whether a file is at the output path is noted here, before the lock: one that appears since is left alone.
 	_, atOut := os.Lstat(outPath)
 	outExisted := atOut == nil
@@ -282,12 +289,17 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, outExisted: outExisted, again: t.again,
-		reissueCmd: t.reissue, show: in.cmd("mashctl endpoint show", addr.String())}
+		reissueCmd: t.reissue, reissueOut: t.reissueOut, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
+		if f.hint == "" && !f.again {
+			if hint := epKeptHint(t, f.code, ""); hint != "" {
+				e = e.WithHint(hint)
+			}
+		}
 		if f.code == "endpoint_missing" {
 			e = e.WithHint(in.cmd("mashctl endpoint list"))
 		}
@@ -544,6 +556,7 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
 	reissueCmd, show string // the commands a refusal or failure names, with the global flags
+	reissueOut       string // the reissue that finishes with a staged key (epTarget.reissueOut)
 	ctx              context.Context
 	adm              *admin.Admin
 	cfg              config.Config
@@ -758,8 +771,14 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		// Only this rotation's own marker may be at the pending path: anything else is another run's.
 		if _, err := os.Lstat(pending); err == nil {
 			if ok, _ := epMarkerMatches(outPath, pub, addr); !ok {
+				// A staged key is finished by a reissue that makes its own key. A marker holds no secret, and only the
+				// public key file of its run finishes it: it is moved aside.
+				hint := epAsideHint(pending, r.again)
+				if epStagedPub(pending) != "" {
+					hint = r.reissueOut
+				}
 				return k, &epFail{bare: pathFail("%s is another run's staged key or marker; it was kept and nothing was changed",
-					"another run's staged file: it was kept and nothing was changed", pending)}
+					"another run's staged file: it was kept and nothing was changed", pending).WithHint(hint)}
 			}
 		}
 		if resume {

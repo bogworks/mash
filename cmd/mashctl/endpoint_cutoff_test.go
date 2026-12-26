@@ -588,10 +588,9 @@ func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
 	for _, join := range []bool{false, true} {
 		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
 			h := newFleetEnv(t)
-			var on sap.Address
-			f := renewedFake(t, h, &on)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
 			a := ad("kept")
-			on = a
 			args, out := stoppedRun(t, h, "create", a, join)
 			pub, old := userOf(t, h, a), outIat(t, out, a, join)
 			var cutoff time.Time
@@ -601,12 +600,11 @@ func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
 				if !nameLockFree(h, a) {
 					t.Error("the name lock is held already")
 				}
-				if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
-					t.Fatalf("renew: %d %q %q", code, so, se)
-				}
-				f.mu.Lock()
-				cutoff = f.revoked[pub]
-				f.mu.Unlock()
+				// This create holds the lock renew takes here, so the renewal is made as on another host.
+				h.recordTaggedAt(a, pub, renewTag, time.Unix(old+1, 0))
+				cutoff = time.Unix(old, 0)
+				fakeKeyRevokedAt(t, pub, cutoff)
+				passSecond(old)
 			}
 			t.Cleanup(func() { epBeforeKeepCheck = nil })
 			so, se, code := h.run(args...)
@@ -701,7 +699,7 @@ func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) 
 				t.Fatalf("seam ran %d times: %d %q %q", ran, code, so, se)
 			}
 			if !pendingLeft {
-				if code != 1 || !strings.Contains(flat(se), "already exists") || !gone(t, pending) || !bytes.Equal(mustRead(t, out), newer) {
+				if code != 1 || !strings.Contains(flat(se), "another run changed") || !gone(t, pending) || !bytes.Equal(mustRead(t, out), newer) {
 					t.Errorf("%d %q %q", code, so, se)
 				}
 				return
@@ -808,10 +806,8 @@ func TestEndpointCreateCancelledAndAnotherPendingFile(t *testing.T) {
 		for _, swap := range []string{"replaced", "removed"} {
 			t.Run(map[bool]string{false: "creds", true: "join"}[join]+"/"+swap, func(t *testing.T) {
 				h := newFleetEnv(t)
-				var on sap.Address
-				renewedFake(t, h, &on)
+				fakeRevoke(t, nil)
 				a := ad("swapped")
-				on = a
 				args, out := stoppedRun(t, h, "create", a, join)
 				_, _, other := epKey(t, t.TempDir(), "other")
 				var before string
@@ -819,9 +815,11 @@ func TestEndpointCreateCancelledAndAnotherPendingFile(t *testing.T) {
 				ran := 0
 				epBeforeKeepCheck = func() {
 					ran++
-					if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
-						t.Fatalf("renew: %d %q %q", code, so, se)
-					}
+					// This create holds the lock renew takes here, so the renewal is made as on another host.
+					iat, pub := outIat(t, out, a, join), userOf(t, h, a)
+					h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+					fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+					passSecond(iat)
 					if swap == "replaced" {
 						mustWrite(t, out+".pending", other)
 					} else if err := os.Remove(out + ".pending"); err != nil {

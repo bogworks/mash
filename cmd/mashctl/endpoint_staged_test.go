@@ -71,7 +71,7 @@ func TestEndpointCreateMakeKeyShortcutNeedsMatchingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(b)...)
-	if code != 1 || so != "" || unkept(se) != "error: "+b.String()+" already exists\n" {
+	if code != 1 || so != "" || unhinted(se) != "error: "+b.String()+" already exists\n" {
 		t.Fatalf("reissued record: %d %q %q", code, so, se)
 	}
 	if gone(t, h.creds(b)+".pending") {
@@ -95,7 +95,7 @@ func TestEndpointCreateMakeKeyShortcutNeedsMatchingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(c)...)
-	if code != 1 || so != "" || unkept(se) != "error: "+c.String()+" was deleted and its address cannot be used again\n" {
+	if code != 1 || so != "" || unhinted(se) != "error: "+c.String()+" was deleted and its address cannot be used again\n" {
 		t.Fatalf("burned: %d %q %q", code, so, se)
 	}
 	if gone(t, h.creds(c)+".pending") {
@@ -174,7 +174,7 @@ func TestEndpointCreateRefusalKeepsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run(args(taken)...)
-	if code != 1 || unkept(se) != "error: "+taken.String()+" already exists\n" || gone(t, h.creds(taken)+".pending") {
+	if code != 1 || unhinted(se) != "error: "+taken.String()+" already exists\n" || gone(t, h.creds(taken)+".pending") {
 		t.Fatalf("taken: %d %q %q", code, so, se)
 	}
 
@@ -187,7 +187,7 @@ func TestEndpointCreateRefusalKeepsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(burned)...)
-	if code != 1 || unkept(se) != "error: "+burned.String()+" was deleted and its address cannot be used again\n" || gone(t, h.creds(burned)+".pending") {
+	if code != 1 || unhinted(se) != "error: "+burned.String()+" was deleted and its address cannot be used again\n" || gone(t, h.creds(burned)+".pending") {
 		t.Fatalf("burned: %d %q %q", code, so, se)
 	}
 }
@@ -266,7 +266,7 @@ func TestEndpointShortcutNeedsASeedInTheCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 1 || so != "" || unkept(se) != existsErr(h.creds(a)) {
+	if code != 1 || so != "" || unhinted(se) != existsErr(h.creds(a)) {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if _, err := os.Stat(pending); err != nil {

@@ -28,8 +28,9 @@ can be the only copy of the seed of a live key.
 
 Chosen: lock the output for the whole run, and remove a pending file in one place only.
 
-1. Before it looks at `PATH`, `create` and `reissue` take the lock of the address's creds file (`<creds file>.lock`,
-   which `renew` takes too) and then the lock of the output. The output's lock is a file in the `locks` folder (mode
+1. `create` and `reissue` take the lock of the address's creds file (`<creds file>.lock`, which `renew` takes too) and
+   then the lock of the output, before they read what they act on. `reissue` looks at `PATH` once before the locks, to
+   refuse early, and reads it again under them. The output's lock is a file in the `locks` folder (mode
    0700) of the config folder, named by a hash of the absolute path of `PATH` with the symlinks of its folder resolved,
    so that no file is made beside `PATH`; with no config folder it is `PATH.lock`. Nothing is written into a lock file.
    When another run holds one, the command is refused with `another run is writing PATH; run this again later`.
@@ -42,6 +43,10 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
    race for the address after its issue record, and a policy create refused after the account write. In every other case
    a file of an earlier run is kept and named, and so is one after an unclear failure.
 3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes.
+
+A refusal that keeps a `PATH.pending` says the one command that finishes or clears it: `mashctl endpoint reissue` when
+the staged key is not the endpoint's, else `mv -n` of the file in the way to a `.old` name, followed by the run it
+stopped. No hint removes a file, since a `.pending` file may be the only copy of a seed.
 
 A dry run takes no lock. `renew` takes the creds lock as before.
 

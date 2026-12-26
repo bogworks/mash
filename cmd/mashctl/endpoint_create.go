@@ -143,14 +143,16 @@ type lostKeyWay struct {
 // from the server or written.
 type epTarget struct {
 	reissue string // the reissue command a refusal of a key names
-	addr    sap.Address
-	cfg     config.Config
-	base    joinBase
-	join    bool   // --out: write a join file, install nothing here
-	makeKey bool   // no --public-key: the key pair is made here
-	pub     string // the public key --public-key names
-	outPath string // the join file with --out, else the creds file in the config folder
-	again   string // the command that finishes a run that did part of its work
+	// reissueOut is the reissue command that finishes with <outPath>.pending: it keeps --out and --dry-run.
+	reissueOut string
+	addr       sap.Address
+	cfg        config.Config
+	base       joinBase
+	join       bool   // --out: write a join file, install nothing here
+	makeKey    bool   // no --public-key: the key pair is made here
+	pub        string // the public key --public-key names
+	outPath    string // the join file with --out, else the creds file in the config folder
+	again      string // the command that finishes a run that did part of its work
 
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
 	nextSetServer bool   // the flag gave a server value that cannot be printed: say to set MASH_SERVER
@@ -248,6 +250,14 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 		reissue = append(reissue, "--dry-run")
 	}
 	t.reissue = in.cmd(reissue...)
+	finish := []string{"mashctl endpoint reissue", in.addr.String()}
+	if t.join {
+		finish = append(finish, flagWord("--out", out, "PATH"))
+	}
+	if in.flags["--dry-run"] {
+		finish = append(finish, "--dry-run")
+	}
+	t.reissueOut = in.cmd(finish...)
 	if pk != "" {
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
@@ -625,7 +635,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	if err := admin.CheckProvision(cfg.NameRule, addr); err != nil {
 		return t, epResult{}, cliframe.Failf("%s", strings.TrimPrefix(strings.TrimPrefix(err.Error(), "mash: "), "provision: "))
 	}
-	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
+	var pendingKey string // the key an earlier run staged in <out>.pending
+	// A refusal that leaves <out>.pending behind says how to finish or clear it.
+	refuse := func(r *epRefusal) (epTarget, epResult, error) {
+		e := epErrOf(addr, r.Code, r.Detail)
+		if hint := epKeptHint(t, r.Code, pendingKey); hint != "" {
+			e = e.WithHint(hint)
+		}
+		return t, epResult{}, e
+	}
 	fail := func(code, detail string) (epTarget, epResult, error) {
 		return t, epResult{}, epErrOf(addr, code, detail)
 	}
@@ -650,7 +668,6 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.
 	pending := outPath + ".pending"
-	var pendingKey string
 	if t.makeKey {
 		if _, lerr := os.Lstat(pending); lerr == nil {
 			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
@@ -945,7 +962,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		// A pending file that appeared since the command looked is another run's: beside it the output is not replaced.
 		if outExisted && pendingKey == "" && !madePending {
-			return fail("file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath)))
+			// The file is another run's: the same command reads it, and says what to do about it.
+			return t, epResult{}, epErrOf(addr, "file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))).WithHint(t.again)
 		}
 		if epAfterStage != nil {
 			epAfterStage()
@@ -1067,6 +1085,50 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		undoMade()
 	}
 	return t, epResult{}, err
+}
+
+// epKeptHint is the hint of a create or reissue refused with code while <out>.pending is there: the command that
+// finishes or clears it, "" when there is no such file or the code needs none. stale is the key a create read from that
+// file. Nothing is ever removed by a hint: a file in the way is moved aside, never over another one.
+func epKeptHint(t epTarget, code, stale string) string {
+	pending := t.outPath + ".pending"
+	if _, err := os.Lstat(pending); err != nil {
+		return ""
+	}
+	switch code {
+	case "file_exists", "creds_exists": // the file at the output path is not of the run that .pending is of
+		if !t.join && stale != "" {
+			// creds of this address with another key: the endpoint was reissued since, and reissue replaces them
+			if _, _, err := epOutUser(t.outPath, t.addr, false); err == nil {
+				return t.reissueOut
+			}
+		}
+		return epAsideHint(t.outPath, t.again)
+	case enroll.CodeAddressTaken:
+		if stale == "" {
+			return epAsideHint(pending, "")
+		}
+		// The directory names another key, so the staged one is not the endpoint's: reissue takes it as the new key.
+		if _, err := os.Lstat(t.outPath); err == nil {
+			return epAsideHint(t.outPath, t.reissueOut)
+		}
+		return t.reissueOut
+	case enroll.CodeKeyRetired: // neither create nor reissue can use the address again
+		return epAsideHint(pending, "")
+	}
+	return ""
+}
+
+// epAsideHint is the command that moves the file at path aside, then runs then when it is set.
+func epAsideHint(path, then string) string {
+	if strings.HasPrefix(path, "-") {
+		path = "./" + path // or mv would read it as a flag
+	}
+	cmd := "mv -n " + againWord(path, "PATH") + " " + againWord(path+".old", "PATH.old")
+	if then != "" {
+		cmd += " && " + then
+	}
+	return cmd
 }
 
 // epOutUser is the user public key and the issue time of the credentials an earlier run wrote to path: the creds file,

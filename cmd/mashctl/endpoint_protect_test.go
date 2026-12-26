@@ -533,7 +533,8 @@ func TestEndpointPublicReissueRemovesNoOtherPending(t *testing.T) {
 			if code != 1 || so != "" || !strings.Contains(flat(se), "staged file: it was kept") {
 				t.Errorf("%d %q %q", code, so, se)
 			}
-			if dcode != code || dso != so || dse != se {
+			// the hint of a dry run keeps --dry-run, so that following it changes no endpoint
+			if dcode != code || dso != so || strings.Replace(dse, " --dry-run", "", 1) != se {
 				t.Errorf("dry run says %d %q %q, the run %d %q %q", dcode, dso, dse, code, so, se)
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
@@ -661,5 +662,5 @@ func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 
 // keptAfterExists reports whether se says that the output exists and names the .pending file that was kept.
 func keptAfterExists(se, out string) bool {
-	return flat(unkept(se)) == flat(existsErr(out)) && strings.Contains(strings.Join(strings.Fields(se), ""), strings.Join(strings.Fields(out+".pending"), ""))
+	return flat(unhinted(se)) == flat(existsErr(out)) && strings.Contains(strings.Join(strings.Fields(se), ""), strings.Join(strings.Fields(out+".pending"), ""))
 }
