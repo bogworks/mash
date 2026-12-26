@@ -240,8 +240,8 @@ func (d Deps) checkAddress(ctx context.Context, addr sap.Address, pub string) (e
 // Precheck makes, without writing anything, the refusals Create makes before it signs: a retired address, an address
 // that names another key, then a public key that is revoked or issued to another address (in the order Create and the
 // issue record write give them). publicKey is the key the endpoint will use; it is required. A caller that must write
-// something else first (an account record) calls it before that write. It returns a *Refusal, or another error when a
-// read failed.
+// something else first (an account record) calls it before that write. It returns a *Refusal, an *admin.NoRoomError
+// when the key's issue record has no room for another entry, or another error when a read failed.
 func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) error {
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("enroll: %w", err)
@@ -269,7 +269,7 @@ func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) e
 	case rec.Address != addr.Flat():
 		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
 	}
-	return nil
+	return d.Admin.CheckIssuedRoom(ctx, publicKey)
 }
 
 // Create enrolls the endpoint at r.Addr. A run that stopped part-way is finished by running it again with the same

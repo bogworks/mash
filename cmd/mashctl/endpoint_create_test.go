@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -285,14 +286,31 @@ func TestEndpointCreateOut(t *testing.T) {
 	if strings.Contains(so+se, string(seed)) || strings.Contains(so+se, tok) {
 		t.Error("output holds a secret")
 	}
-	// the join file path is never overwritten
-	before := strings.Join(h.records(), ",")
-	so, se, code = h.run("endpoint", "create", ad("far2").String(), "--out", jf)
-	if code != 1 || so != "" || se != existsErr(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
-		t.Errorf("existing path: %d %q %q", code, so, se)
+	// a join file already at the path is saved as a backup and replaced
+	oldJoin, err := os.ReadFile(jf)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Join(h.records(), ",") != before {
-		t.Error("a refusal changed the directory")
+	so, se, code = h.run("endpoint", "create", ad("far2").String(), "--out", jf)
+	baks := bakFiles(t, jf)
+	if code != 0 || so != "Created endpoint "+ad("far2").String()+"\n"+joinLine(jf) || len(baks) != 1 || se != "backed up "+jf+" to "+baks[0]+"\n" {
+		t.Fatalf("existing path: %d %q %q %v", code, so, se, baks)
+	}
+	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
+		t.Error("the backup does not hold the old join file")
+	}
+	if b, err := os.ReadFile(jf); err != nil || bytes.Equal(b, oldJoin) {
+		t.Fatalf("the join file was not replaced: %v", err)
+	}
+	// the new file is the new endpoint's: its address, and the creds of the key the directory names
+	if nj, _ := readJoin(t, jf); nj.Address != ad("far2").String() {
+		t.Errorf("the new join file is for %q", nj.Address)
+	}
+	if have, _, err := epOutUser(jf, ad("far2"), true); err != nil || have != userOf(t, h, ad("far2")) {
+		t.Errorf("the creds in the new join file: %q %v", have, err)
+	}
+	if fi, err := os.Stat(baks[0]); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode: %v %v", fi, err)
 	}
 	// --json and --verbose
 	jf2 := filepath.Join(out, "far3.join")
@@ -783,4 +801,14 @@ func TestShellQuote(t *testing.T) {
 			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// bakFiles are the backups made beside path (decision 330): path.bak.<time>, with a number when the name was taken.
+func bakFiles(t *testing.T, path string) []string {
+	t.Helper()
+	m, err := filepath.Glob(path + ".bak.*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }

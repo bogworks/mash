@@ -11,6 +11,8 @@ name: adr-lint
 # the label count on that synchronize run, anything else (a doubt, a failed fetch, a base without keep-label) does not. The
 # labels are read live (gh pr view), never from the event payload, so a label added later is seen by the run that
 # its labeled event starts, with no toggle or rerun.
+# The job also runs scripts/testlist, built from the base commit like the ADR checker: no test may get lost or start
+# skipping unless the body says so with a "Tests-Removed: pkg.Name reason" line.
 # This check becomes a Mergify queue condition and a required check in a follow-up pull request, once this workflow is on main.
 #
 # Trigger (ADR 0223, amending ADRs 0078 and 0178): pull_request, not pull_request_target. GitHub blocked pull_request_target
@@ -170,3 +172,19 @@ jobs:
           # --no-renames: a rename is listed as a delete plus an add, so the old path (say a protected one) is in the list.
           git -C "$GITHUB_WORKSPACE/pr" diff --no-renames --name-only "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/files"
           "$RUNNER_TEMP/adrlint" pr --root "$GITHUB_WORKSPACE/pr" --files "$RUNNER_TEMP/files"
+      - name: No test is lost or newly skipped
+        if: ${{ !cancelled() }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if [ ! -d trusted/scripts/testlist ]; then
+            echo "::notice::the base branch has no scripts/testlist yet; skipping"
+            exit 0
+          fi
+          (cd trusted && go build -o "$RUNNER_TEMP/testlist" ./scripts/testlist)
+          # The base branch as it is now, so that the merge base is right after the pull request merged it in.
+          git -C pr fetch --no-tags "$GITHUB_WORKSPACE/trusted" "+refs/remotes/origin/$BASE_REF:refs/remotes/testlist/base"
+          "$RUNNER_TEMP/testlist" --root "$GITHUB_WORKSPACE/pr" --base refs/remotes/testlist/base --head "$HEAD_SHA"

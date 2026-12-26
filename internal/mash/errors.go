@@ -54,6 +54,7 @@ func apiErr(err error) error {
 	}
 	var missing *endpoint.CredsMissingError
 	var file *credsFileError
+	var reread *natsauth.CredsFileError // the same, found when the connection came back
 	var timeout *endpoint.SendTimeoutError
 	var publish *endpoint.PublishError
 	var refused *endpoint.RefusedError
@@ -64,7 +65,7 @@ func apiErr(err error) error {
 	switch {
 	// Before context.Canceled: a send that the caller cancels may be stored, and errors.Is still finds the cancel.
 	case errors.As(err, &timeout):
-		return &UncertainError{Key: timeout.Key, Err: timeout.Err}
+		return &UncertainError{Key: timeout.Key, Err: timeout.Err, ambiguous: timeout.Ambiguous}
 	case errors.As(err, &publish) && mayBeStored(publish.Err):
 		return &UncertainError{Key: publish.Key, Err: publish.Err}
 	case errors.As(err, &refused):
@@ -88,9 +89,11 @@ func apiErr(err error) error {
 		return as(nil, "")
 	case endpoint.TLSFailure(err) != nil:
 		return tlsError(endpoint.TLSFailure(err), err)
+	case errors.Is(err, natsauth.ErrOtherUser): // before the general credentials cases: new ones would not help here
+		return as(ErrCredentials, "the credentials file has another key now; Close this Endpoint and Open a new one")
 	case endpoint.IsAuthFailure(err):
 		return as(ErrCredentials, "the server refuses the credentials; ask the administrator for new ones")
-	case errors.As(err, &file), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
+	case errors.As(err, &file), errors.As(err, &reread), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):
 		return as(ErrCredentials, "the credentials file cannot be used; check Options.Credentials")
 	case errors.Is(err, endpoint.ErrCredsMismatch):
 		return as(ErrCredentials, "the credentials are not this endpoint's; check Options.Address and Options.Credentials")
@@ -183,6 +186,10 @@ func uncertainText(e *UncertainError) string {
 		"send it again within 2 minutes with the Key of this error, and it is stored once"
 	if e.Err != nil {
 		text += " (" + said(e.Err) + ")"
+	}
+	if e.ambiguous {
+		text += "; a refusal by the server was seen while several sends to this address were on their way, " +
+			"so it cannot be told which one it was for"
 	}
 	return text
 }

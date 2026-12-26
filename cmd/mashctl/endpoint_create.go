@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +29,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -82,6 +85,7 @@ type epFail struct {
 	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
 	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
+	noRoom       bool   // the key is good and its issue record has no room: the refusal counts only for a run that signs
 }
 
 // epErrOf is the error a command reports for a refusal or failure of addr. An address that is taken or deleted is
@@ -590,6 +594,9 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 // epBeforeCreateLock is a test seam called before a create takes the lock of the creds file it is about to replace.
 var epBeforeCreateLock func()
 
+// epBeforeStage is a test seam called after the looks at <out>.pending and before the new key is staged there.
+var epBeforeStage func()
+
 // epSigningCheck is the refusal when the key that would sign the user cannot be used; create and reissue run it before
 // they change anything. No signing key configured (ErrNoSigningKey) means the identity key signs.
 func epSigningCheck(keys *ctlkeys.Authority) error {
@@ -644,17 +651,27 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 	}
 	// credsArePending is true when the output file already holds the staged key: the earlier run may have finished.
+	// Beside <out>.pending any other file at the output path is refused: only the run that the pending file is of touches
+	// it. With no pending file a creds or join file there is backed up and replaced when the credentials are written
+	// (decision 330); what epOutFree refuses is never replaced.
 	credsArePending := false
+	// A file that was not at the output path when the command looked is never written over one that appears since.
+	_, atOut := os.Lstat(outPath)
+	outExisted := atOut == nil
+	outFree := epOutFree
+	if _, lerr := os.Lstat(pending); lerr == nil {
+		outFree = epPathFree
+	}
 	var outIat int64 // the issue time of the credential in that file
 	if pendingKey != "" {
-		if _, lerr := os.Lstat(outPath); lerr == nil {
+		if outExisted {
 			have, iat, cerr := epOutUser(outPath, addr, t.join)
 			if cerr != nil || have != pendingKey {
 				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
 			}
 			credsArePending, outIat = true, iat
 		}
-	} else if ref := epPathFree(outPath); ref != nil && t.join {
+	} else if ref := outFree(outPath); ref != nil && t.join {
 		return refuse(ref)
 	}
 	if t.makeKey {
@@ -679,10 +696,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	defer closeAdmin()
 	servers := serverCount(cfg)
 
-	// A creds file in the config folder for an address that is taken or deleted is that address's own: say so, rather
-	// than that the file exists. This needs the server, so it is checked here and not before.
+	// A creds file in the config folder for an address that is taken or deleted is that address's own: say so. A file
+	// there for an address with no record is nobody's and is backed up when the new creds are written. This needs the
+	// server, so it is checked here and not before.
 	if !t.join && pendingKey == "" {
-		if _, lerr := os.Lstat(outPath); lerr == nil {
+		if outExisted {
 			burned, err := adm.IsBurned(ctx, addr)
 			if err != nil {
 				return fail("server", admin.RewordUnavailable(err.Error()))
@@ -692,11 +710,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			switch _, _, err := adm.UserOf(ctx, addr); {
 			case errors.Is(err, admin.ErrNoRecord):
-				return refuse(epPathFree(outPath))
+				// nobody's file: backed up below, when the new creds are written, unless it is one that is never replaced
+				if ref := outFree(outPath); ref != nil {
+					return refuse(ref)
+				}
 			case err != nil:
 				return fail("server", admin.RewordUnavailable(err.Error()))
+			default:
+				return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 			}
-			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		}
 	}
 
@@ -782,6 +804,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 	}
 
+	// noRoom is the refusal when err says that the key's issue record has no room, else nil.
+	noRoom := func(err error) *epFail {
+		reissue := ""
+		if user, _, uerr := adm.UserOf(ctx, addr); uerr == nil && user == pub {
+			reissue = t.reissue
+		}
+		return epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
+	}
+
 	if dry {
 		burned, err := adm.IsBurned(ctx, addr)
 		if err != nil {
@@ -819,6 +850,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			} else if ref != nil {
 				return refuse(ref)
 			}
+			if !finished {
+				if err := adm.CheckIssuedRoom(ctx, pub); err != nil {
+					if f := noRoom(err); f != nil {
+						return t, epResult{}, f.err(addr)
+					}
+					return fail("server", admin.RewordUnavailable(err.Error()))
+				}
+			}
 		}
 		return t, epResult{planned: true}, nil
 	}
@@ -831,7 +870,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 
 	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
 	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
-	if replaceOut && !t.join {
+	if outExisted && !credsArePending && !t.join {
 		if epBeforeCreateLock != nil {
 			epBeforeCreateLock()
 		}
@@ -858,8 +897,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if uerr != nil && !errors.Is(uerr, admin.ErrNoRecord) {
 			return fail("server", admin.RewordUnavailable(uerr.Error()))
 		}
+		if ref := epOutFree(outPath); ref != nil {
+			return refuse(ref)
+		}
 		have, iat, cerr := epOutUser(outPath, addr, false)
-		ours := epStagedPub(pending) == pendingKey // the pending file may now be another run's: that one is never removed
+		// The pending file may now be another run's: the one this run read, or still none when it read none. Another
+		// run's is never removed.
+		_, perr := os.Lstat(pending)
+		ours := epStagedPub(pending) == pendingKey && (pendingKey != "" || errors.Is(perr, fs.ErrNotExist))
 		switch {
 		case user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff):
 			if ours {
@@ -868,7 +913,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return t, epResult{userPub: pendingKey}, nil
 		case uerr == nil && user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
-		case cerr != nil || have != pendingKey || !ours:
+		case !ours || replaceOut && (cerr != nil || have != pendingKey):
 			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
 				WithWrap().WithHint(t.again)
 		}
@@ -890,10 +935,17 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if err := epPrepDir(filepath.Dir(outPath)); err != nil {
 			return fail("write", fmt.Sprintf("the folder %s is not usable: %v; nothing was changed", filepath.Dir(outPath), err))
 		}
+		if epBeforeStage != nil {
+			epBeforeStage()
+		}
 		if pub, seed, madePending, err = epStageKey(pending); err != nil {
 			return fail("write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
 		}
 		defer clear(seed)
+		// A pending file that appeared since the command looked is another run's: beside it the output is not replaced.
+		if outExisted && pendingKey == "" && !madePending {
+			return fail("file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath)))
+		}
 		if epAfterStage != nil {
 			epAfterStage()
 		}
@@ -902,6 +954,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// written to the account for a create that would be refused afterwards. A key this call staged is removed.
 	if gen > 0 {
 		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
+			if f := noRoom(perr); f != nil {
+				return t, epResult{}, f.err(addr)
+			}
 			if madePending {
 				os.Remove(pending)
 			}
@@ -925,6 +980,10 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
 		if err != nil {
+			// Under a policy the account was written: that is said below, and the rerun gets this refusal from Precheck.
+			if f := noRoom(err); f != nil && written == nil {
+				return t, epResult{}, f.err(addr)
+			}
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
 					// The staged key stays: it may be the only copy of the live key's seed.
@@ -939,7 +998,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 
 		var werr error
+		bak := "" // where the file that was at the output path went
+		// The output of a killed run (credsArePending, replaceOut) is that run's own; any other file there is moved aside
+		// first, and the new file is then written only where there is none.
+		if outExisted && !credsArePending && !replaceOut {
+			bak, werr = epBackupExisting(outPath)
+		}
 		switch {
+		case werr != nil:
 		case credsArePending:
 			// The output already holds this key (a run killed before the directory was written): nothing to write.
 			os.Remove(pending)
@@ -951,10 +1017,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
 		}
 		if errors.Is(werr, fs.ErrExist) {
-			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
+			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written%s", outPath, addr, outPath, oldFileNote(bak)))
 		}
 		if werr != nil {
-			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
+			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
+		}
+		if bak != "" {
+			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
 		}
 		return t, epResult{userPub: res.PublicKey, policy: written}, nil
 	}
@@ -1043,7 +1112,7 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 }
 
 // epReplaceJoin replaces the join file at path with j, mode 0600, and syncs the folder, so that the new file is durable
-// before the staged seed goes.
+// before the pending file goes.
 func epReplaceJoin(j joinFile, path, pending string) error {
 	data, err := j.Encode()
 	if err != nil {
@@ -1054,7 +1123,7 @@ func epReplaceJoin(j joinFile, path, pending string) error {
 		return err
 	}
 	if err := epSyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
+		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); %s was kept", path, err, pending)
 	}
 	return nil
 }
@@ -1065,6 +1134,91 @@ func epPathFree(path string) *epRefusal {
 		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", echo.Path(path))}
 	}
 	return nil
+}
+
+// epOutFree refuses an output path that holds what is never replaced: anything but a regular file or a link to one (a
+// directory, say), a file that cannot be read, and a file that holds a private key (an nkey seed or a PEM private key)
+// and is neither a creds file nor a join file, because a private key is never overwritten (ADR 0213). A path with nothing at it is free.
+func epOutFree(path string) *epRefusal {
+	if _, err := os.Lstat(path); err != nil {
+		return nil
+	}
+	taken := &epRefusal{"file_exists", fmt.Sprintf("%s already exists", echo.Path(path))}
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return taken
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return taken
+	}
+	defer clear(raw)
+	if (holdsSeed(raw) || pemPrivateKey.Match(raw)) && !isCredsOrJoin(raw) {
+		return taken
+	}
+	return nil
+}
+
+// pemPrivateKey is the first line of a PEM private key: a CA's or a server's, say.
+var pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
+
+// holdsSeed reports whether a word of raw is an nkey seed, of any kind.
+func holdsSeed(raw []byte) bool {
+	notBase32 := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '2' || r > '7') }
+	for _, w := range bytes.FieldsFunc(raw, notBase32) {
+		if _, _, seed, err := nkeys.DecodeSeedWithAlg(w); err == nil { // DecodeSeed refuses a post-quantum seed
+			clear(seed)
+			return true
+		}
+	}
+	return false
+}
+
+// isCredsOrJoin reports whether raw is a join file, or a creds file: a user JWT and a user seed.
+func isCredsOrJoin(raw []byte) bool {
+	if _, err := joinfile.Parse(raw); err == nil {
+		return true
+	}
+	tok, err := jwt.ParseDecoratedJWT(raw)
+	if err != nil {
+		return false
+	}
+	if _, err := jwt.DecodeUserClaims(tok); err != nil {
+		return false
+	}
+	kp, err := jwt.ParseDecoratedUserNKey(raw)
+	if err != nil {
+		return false
+	}
+	kp.Wipe()
+	return true
+}
+
+// epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> (decision 330): the creds and join
+// files an endpoint command writes are replaced, never refused. The caller then writes path only if nothing is there,
+// and says where the old file went: in the error when it fails, else with noteBackup. bak is where the file went, ""
+// when it was not moved; it is set beside an error too when the file was moved and a later step failed. A path with
+// nothing at it is not an error. What epOutFree refuses, put there since the command looked, is left alone: the error
+// is then fs.ErrExist.
+func epBackupExisting(path string) (bak string, err error) {
+	if _, err := os.Lstat(path); err != nil {
+		return "", nil
+	}
+	if ref := epOutFree(path); ref != nil {
+		return "", fmt.Errorf("%s: %w", ref.Detail, fs.ErrExist)
+	}
+	bak, err = config.BackupAside(path)
+	if bak == "" && errors.Is(err, fs.ErrNotExist) {
+		return "", nil // another run moved it first: there is nothing to back up
+	}
+	return bak, err
+}
+
+// oldFileNote ends the error of a write that failed after the old file was moved to bak.
+func oldFileNote(bak string) string {
+	if bak == "" {
+		return ""
+	}
+	return "; the old file is " + echo.Path(bak)
 }
 
 // epTemp writes data to a new 0600 temp file in dir, named after base, and returns its path. On any failure the temp
@@ -1209,7 +1363,8 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 // read of the account JWT said about pub, or why it failed. A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
 // that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
-// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
+// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero. A fail
+// with noRoom comes with that cutoff too.
 func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error, reissue string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
@@ -1223,9 +1378,9 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		case epNoRoom:
 			f.hint = setupFix
 		}
-		f.wrap = unsure.noRoom()
+		f.wrap, f.noRoom = unsure.noRoom(), unsure.noRoom()
 		f.noHint = f.hint == ""
-		return time.Time{}, f
+		return cutoff, f
 	}
 	if revoked {
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
