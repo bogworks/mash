@@ -47,7 +47,7 @@ func (h *fleetEnv) unmarkIssuedStream() {
 // recordHistory leaves pub's issue record with exactly total revisions in a bucket that has no marker.
 func (h *fleetEnv) recordHistory(pub, name string, total int) {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -275,7 +275,7 @@ func TestRecordIssuedPurpose(t *testing.T) {
 func TestIssuedReadsAMissingPurposeAsIssue(t *testing.T) {
 	_, a, js := setup(t)
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

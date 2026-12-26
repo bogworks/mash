@@ -578,12 +578,12 @@ func TestCollectCostsThePage(t *testing.T) {
 	const span = uint64(1) << 40
 	for _, gone := range []int{0, 5} {
 		var reads atomic.Int64
-		get := func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+		get := func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
 			reads.Add(1)
 			if seq > span-uint64(gone) {
 				return nil, jetstream.ErrMsgNotFound
 			}
-			return s.GetMsg(ctx, 1, opts...)
+			return a.getFrom(s)(ctx, 1)
 		}
 		ms, err := a.collect(ctx, get, seqsDown(span, 1), 3)
 		if err != nil || len(ms) != 3 || reads.Load() != int64(3+gone) {

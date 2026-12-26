@@ -199,7 +199,7 @@ func TestEndpointDeleteRefusalIsOneErrorLine(t *testing.T) {
 	h := newFleetEnv(t)
 	first := h.provisionDeclared("b")
 	afterRetireRead = func() {
-		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner)
+		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 		_, other := h.e.Mint(t, ad("b2"))
 		adm.SetUser(context.Background(), ad("b"), h.e.Account, first, other)
 	}

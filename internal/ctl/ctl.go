@@ -13,11 +13,15 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	madmin "github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // NotRevoked is the line printed when a command stopped before it revoked anything.
@@ -132,9 +136,10 @@ func endpointLines(line func(left, right string)) {
 
 // OpenAdmin connects to the server with the admin credentials and returns the admin handle, a context carrying the
 // command's deadline (admin_timeout, else 30 seconds) and a func that releases both. prog is the command prefix of
-// error text. The caller must call the func when done.
-func OpenAdmin(prog string, cfg config.Config) (*madmin.Admin, context.Context, func(), error) {
-	return OpenAdminWith(prog, cfg)
+// error text. env names the key folder (ctlkeys.DirFor), whose account key signs directory records. The caller must call
+// the func when done.
+func OpenAdmin(prog string, cfg config.Config, env func(string) string) (*madmin.Admin, context.Context, func(), error) {
+	return OpenAdminWith(prog, cfg, env)
 }
 
 // NoAdminCredsError is the refusal to open the admin connection because no admin credentials are configured. Nothing
@@ -146,7 +151,7 @@ func (e *NoAdminCredsError) Error() string {
 }
 
 // OpenAdminWith is OpenAdmin with extra connection options, applied after the standard ones.
-func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmin.Admin, context.Context, func(), error) {
+func OpenAdminWith(prog string, cfg config.Config, env func(string) string, extra ...nats.Option) (*madmin.Admin, context.Context, func(), error) {
 	pfx, _, _ := strings.Cut(prog, " ")
 	if cfg.Limits == (store.Limits{}) { // a Config not made by Load
 		cfg.Limits = store.DefaultLimits()
@@ -160,24 +165,27 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	if cfg.AdminCreds == "" {
 		return nil, nil, nil, &NoAdminCredsError{Prefix: pfx}
 	}
-	if raw, err := config.ReadCredsFile(cfg.AdminCreds); err != nil {
+	raw, err := config.ReadCredsFile(cfg.AdminCreds)
+	if err != nil {
 		var pe *fs.PathError
 		if !errors.As(err, &pe) {
 			return nil, nil, nil, err // a refusal of the file's type, mode or owner, in its own words
 		}
 		return nil, nil, nil, fmt.Errorf(pfx+": admin credentials: %w", err)
-	} else if err := natsauth.CheckCreds(cfg.AdminCreds, raw); err != nil {
+	}
+	key, err := accountKey(pfx, cfg, env, raw)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", pfx, err)
 	}
-	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
+	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog), storedmsg.PrivateInboxes("_INBOX")), extra...)...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
 	}
-	a, err := madmin.New(nc, cfg.Owner)
+	a, err := madmin.New(nc, cfg.Owner, key)
 	if err != nil {
 		nc.Close()
 		return nil, nil, nil, err
@@ -189,6 +197,39 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), adminDeadline(cfg))
 	return a, ctx, func() { cancel(); nc.Close() }, nil
+}
+
+// accountKey is the key that checks and signs directory records. Its public half is the account the admin credentials raw
+// name; the key folder's account key signs, and must be the same account's. A folder without a usable account key is the
+// error of a write only: the commands that read need no key.
+func accountKey(pfx string, cfg config.Config, env func(string) string, raw []byte) (madmin.AccountKey, error) {
+	id, err := sap.IdentityFromCredsAt(cfg.AdminCreds, raw)
+	if err != nil {
+		return madmin.AccountKey{}, err
+	}
+	open := func() (nkeys.KeyPair, error) {
+		dir, err := ctlkeys.DirFor(cfg, env)
+		if err != nil {
+			return nil, err
+		}
+		ks, err := ctlkeys.Open(dir, cfg.SigningKeyPub)
+		if err != nil {
+			return nil, err
+		}
+		kp, _, err := ks.Account()
+		return kp, err
+	}
+	if kp, err := open(); err == nil {
+		pub, err := kp.PublicKey()
+		kp.Wipe()
+		if err != nil {
+			return madmin.AccountKey{}, err
+		}
+		if pub != id.Account {
+			return madmin.AccountKey{}, fmt.Errorf("%s: the admin credentials are for account %s, but the key folder holds the key of account %s; nothing was changed", pfx, id.Account, pub)
+		}
+	}
+	return madmin.AccountKey{Public: id.Account, Open: open}, nil
 }
 
 // adminDeadline is the total deadline of one admin command: admin_timeout, else 30 seconds.
@@ -239,7 +280,25 @@ type RevokeTarget struct {
 	Name, Key string
 }
 
-// CheckNotFutureIssued refuses a revocation at time at when the issue record shows a user's JWT issued after at: NATS
+// HistoryCutError is CheckNotFutureIssued's refusal of a key whose oldest issue times may be gone. Max is the latest it
+// has.
+type HistoryCutError struct {
+	who string
+	Max time.Time
+}
+
+func (e *HistoryCutError) Error() string {
+	return fmt.Sprintf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", e.who, store.IssuedHistory, e.Max.Format(time.RFC3339))
+}
+
+// RevokedForAll is the time of a revocation that covers every credential of a key, whatever issue time it has. It is one
+// fixed time, so that a second run finds the key revoked.
+var RevokedForAll = time.Date(2126, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// CheckNotFutureIssued gives the time to revoke each key at, when the keys are given up for good: at, or RevokedForAll
+// for a key whose signed issue times unsigned entries may have pushed out of the issue record.
+//
+// It refuses a revocation at time at when the issue record shows a user's JWT issued after at: NATS
 // honours a revocation only for JWTs issued at or before it, so that JWT would stay valid. It looks at every issue
 // time the record retains of the key, not only the latest: a reissue that keeps the key writes a new revision with a
 // new time, and after a clock rollback the newer revision can be the earlier time while an older, future-dated JWT is
@@ -249,38 +308,52 @@ type RevokeTarget struct {
 // error. A key whose retained history cannot be shown to be complete from the bucket's marker
 // (store.IssuedMarkerKey, madmin.IncompleteHistoryError) is refused too, with the way forward: revoke it by hand. A key with no record at all (the bucket or the key is absent: an older deployment, a key mash did not issue)
 // gets one warning line on stderr and the revocation goes on. A record that exists but cannot be read, or whose
-// issued_at is missing or not a time in any retained revision, cannot be ruled out and refuses the whole command.
-func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []RevokeTarget, at time.Time, stderr io.Writer) error {
+// issued_at is missing or not a time in any retained revision, cannot be ruled out and refuses the whole command. Only
+// records the administrator signed count: an endpoint that has others stored under its key does not stop its own removal.
+func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []RevokeTarget, at time.Time, stderr io.Writer) (map[string]time.Time, error) {
+	times := make(map[string]time.Time, len(targets))
 	for _, t := range targets {
-		times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
-		var bad *madmin.MalformedIssuedAtError
-		if errors.As(err, &bad) {
-			return fmt.Errorf("user key %s: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", config.Clean(t.Key), bad.Value, bad.Revision)
-		}
-		var incomplete *madmin.IncompleteHistoryError
-		if errors.As(err, &incomplete) {
-			return fmt.Errorf("user key %s: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", config.Clean(t.Key), incomplete.Retained)
-		}
-		if err != nil {
-			return fmt.Errorf("user key %s: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", config.Clean(t.Key), err)
-		}
-		if !found {
-			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
-			continue
-		}
-		who := t.Name
-		if who == "" {
-			who = config.Clean(t.Key)
-		}
-		if times.Max.After(at) {
-			if times.Max.Equal(times.Latest) {
-				return fmt.Errorf("%s's current creds JWT claims it was issued in the future (%s): the revocation would not cover it; fix this machine's clock (or the machine that minted it) and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
-			}
-			return fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
-		}
-		if times.Truncated {
-			return fmt.Errorf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", who, store.IssuedHistory, times.Max.Format(time.RFC3339))
+		var err error
+		if times[t.Key], err = revokeTime(ctx, a, t, at, stderr); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return times, nil
+}
+
+// revokeTime is CheckNotFutureIssued for one key.
+func revokeTime(ctx context.Context, a *madmin.Admin, t RevokeTarget, at time.Time, stderr io.Writer) (time.Time, error) {
+	times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
+	var bad *madmin.MalformedIssuedAtError
+	if errors.As(err, &bad) {
+		return at, fmt.Errorf("user key %s: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", config.Clean(t.Key), bad.Value, bad.Revision)
+	}
+	var incomplete *madmin.IncompleteHistoryError
+	if errors.As(err, &incomplete) {
+		return at, fmt.Errorf("user key %s: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", config.Clean(t.Key), incomplete.Retained)
+	}
+	if err != nil {
+		return at, fmt.Errorf("user key %s: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", config.Clean(t.Key), err)
+	}
+	if times.PushedOut {
+		return RevokedForAll, nil
+	}
+	if !found {
+		fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
+		return at, nil
+	}
+	who := t.Name
+	if who == "" {
+		who = config.Clean(t.Key)
+	}
+	if times.Max.After(at) {
+		if times.Max.Equal(times.Latest) {
+			return at, fmt.Errorf("%s's current creds JWT claims it was issued in the future (%s): the revocation would not cover it; fix this machine's clock (or the machine that minted it) and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
+		}
+		return at, fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
+	}
+	if times.Truncated {
+		return at, &HistoryCutError{who: who, Max: times.Max}
+	}
+	return at, nil
 }

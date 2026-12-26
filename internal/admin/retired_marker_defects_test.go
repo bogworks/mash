@@ -13,6 +13,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // A retired bucket whose stream evicts old messages when full would let a full bucket drop a marker and free a name.
@@ -210,7 +211,7 @@ func TestFinalizeRecreatesAMissingMarker(t *testing.T) {
 func rekey(t *testing.T, js jetstream.JetStream, name, user string) {
 	t.Helper()
 	ctx := context.Background()
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	e, err := kv.Get(ctx, name)
 	if err != nil {
 		t.Fatal(err)

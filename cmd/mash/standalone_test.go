@@ -116,7 +116,7 @@ func mashRunSplit(t *testing.T, bin string, env []string, stdin string, args ...
 // standaloneAdmin opens the admin API on e and creates the buckets: the setup the endpoint verbs of mashctl do.
 func standaloneAdmin(t *testing.T, e *testenv.Env) *admin.Admin {
 	t.Helper()
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

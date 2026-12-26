@@ -540,7 +540,7 @@ func driveCompat(ctx context.Context, writer, reader compatBin, corpus []compatM
 		return nil, err
 	}
 	defer nc.Close()
-	adm, err := admin.New(nc, ne.Owner)
+	adm, err := admin.New(nc, ne.Owner, ne.AccountKey())
 	if err != nil {
 		return nil, err
 	}

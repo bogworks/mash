@@ -23,9 +23,12 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cellwidth"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // doctorJSON runs `mashctl doctor --json` through ctlRun and returns the report by check name.
@@ -352,7 +355,7 @@ func TestDoctorNearFullInboxWarns(t *testing.T) {
 func TestDoctorRetiredNames(t *testing.T) {
 	f := newAuditEnv(t)
 	ctx := context.Background()
-	kv, err := f.js.KeyValue(ctx, store.RetiredBucket)
+	kv, err := testenv.Signed(ctx, f.js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +550,7 @@ func TestDoctorKeysRefusesAnIncompleteServerSet(t *testing.T) {
 	e.servers(2)
 	rep, by, code := doctorJSON(t, e.run)
 	c := by["keys"]
-	if code != 1 || rep.Problems != 1 || c.State != "fail" || !strings.Contains(c.Detail, "1 server(s) replied") {
+	if code != 1 || rep.Problems != 2 || c.State != "fail" || !strings.Contains(c.Detail, "1 server(s) replied") || !strings.HasPrefix(by["endpoints"].Detail, "cancelled keys were not checked: ") {
 		t.Fatalf("%d %+v", code, rep)
 	}
 	e.connect(e.mintRogue("rogue"))
@@ -1258,6 +1261,15 @@ func TestDoctorKeysRecordedCIDChangeWarns(t *testing.T) {
 	})
 }
 
+// noAccountCopies keeps doctor from reading the account's JWT.
+func noAccountCopies(t *testing.T) {
+	prev := readAccountCopies
+	readAccountCopies = func(context.Context, config.Config, func(string) string, *ctlkeys.Authority) ([]*jwt.AccountClaims, error) {
+		return nil, nil
+	}
+	t.Cleanup(func() { readAccountCopies = prev })
+}
+
 // The deadline after one complete read is unsettled handling, not a failure from the error. One unsettled read cannot
 // rule out mashctl's users, so it warns; --audit-users fails on the unsettled list.
 func TestDoctorKeysDeadlineAfterOneRead(t *testing.T) {
@@ -1268,6 +1280,7 @@ func TestDoctorKeysDeadlineAfterOneRead(t *testing.T) {
 	oldDeadline := applyDeadline
 	t.Cleanup(func() { applyDeadline = oldDeadline })
 	applyDeadline = 300 * time.Millisecond
+	noAccountCopies(t) // reading them takes longer than that
 	calls := 0
 	scanConns = func(ctx context.Context, _ *nats.Conn, _ string, _ int) (connScan, error) {
 		calls++
@@ -1334,6 +1347,7 @@ func TestDoctorKeysDeadlineDuringPauseBetweenReads(t *testing.T) {
 	t.Cleanup(func() { scanConns, churnPause, applyDeadline = oldScan, oldPause, oldDeadline })
 	churnPause = time.Minute // far longer than the deadline
 	applyDeadline = 200 * time.Millisecond
+	noAccountCopies(t)
 	calls := 0
 	scanConns = func(context.Context, *nats.Conn, string, int) (connScan, error) {
 		calls++

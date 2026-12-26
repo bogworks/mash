@@ -30,13 +30,14 @@ type Deps struct {
 }
 
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
-// CodeAddressTaken, CodePublicKeyIssued, CodeKeyRevoked.
+// CodeAddressTaken, CodeKeyUnknown, CodePublicKeyIssued, CodeKeyRevoked.
 const (
 	CodePublicKeyInvalid = "public_key_invalid"
 	CodeKeyRetired       = "key_retired"
 	CodeAddressTaken     = "address_taken"
 	CodePublicKeyIssued  = "public_key_issued"
 	CodeKeyRevoked       = "key_revoked"
+	CodeKeyUnknown       = "public_key_unknown" // nobody can tell whether it was used before
 )
 
 // AfterIssueHook is a test seam: Create calls it after the issue record is written and before the directory record
@@ -128,15 +129,26 @@ func key(publicKey string) (pub string, seed []byte, err error) {
 
 func short(k string) string { return fmt.Sprintf("%.8s", k) }
 
-// record writes the issue record of publicKey for addr and maps its refusals.
-func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose string) error {
-	err := d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
+// KeyUnknownMsg is the text of the refusal CodeKeyUnknown.
+func KeyUnknownMsg(publicKey string) string {
+	return fmt.Sprintf("the public key %s... may have been used or revoked before: its issue record is full of entries that are not signed; make a new key", short(publicKey))
+}
+
+// record writes the issue record of publicKey for addr and maps its refusals. own: it is the endpoint's key already.
+func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose string, own bool) error {
+	write := d.Admin.RecordIssuedGiven
+	if own {
+		write = d.Admin.RecordIssuedChecked
+	}
+	err := write(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
 		Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: purpose})
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrKeyBoundElsewhere):
 		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
+	case errors.Is(err, store.ErrKeyHistoryFull):
+		return &Refusal{Code: CodeKeyUnknown, Msg: KeyUnknownMsg(publicKey)}
 	case errors.Is(err, store.ErrKeyRevoked):
 		return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
 	}
@@ -194,7 +206,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue); err != nil {
+	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue, exists); err != nil {
 		return fail(err)
 	}
 	if AfterIssueHook != nil {
@@ -264,7 +276,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation); err != nil {
+		if err := d.record(ctx, addr, pub, store.PurposeRotation, old == pub); err != nil {
 			return err
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves

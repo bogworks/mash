@@ -125,7 +125,7 @@ func (d *deployment) openDriver(ctx context.Context) (*driver, error) {
 		return nil, err
 	}
 	v.tls = natsauth.TLSOptions(c.TLSCA, c.TLSCert, c.TLSKey)
-	adm, _, closeAdmin, err := ctl.OpenAdminWith("policye2e", c)
+	adm, _, closeAdmin, err := ctl.OpenAdminWith("policye2e", c, os.Getenv)
 	if err != nil {
 		return nil, err
 	}
