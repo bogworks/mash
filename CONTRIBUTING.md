@@ -34,7 +34,7 @@ Start with [docs/architecture.md](docs/architecture.md) and the decisions in [do
 
 - Keep them small, with one concern each.
 - Add or update tests for behaviour changes. The integration suite runs against an in-process NATS server with the production permissions.
-- A check compares the tests before and after. If a pull request removes a test or makes one skip on purpose, add one line per test to its body: `Tests-Removed: pkg.Name reason` (ADR 0300).
+- A check compares the tests before and after. If a pull request removes a test or makes one skip on purpose, add one line per test to its body: `Tests-Removed: pkg.Name reason` (ADR 0301).
 - A user-facing change adds a fragment file `changelog.d/<slug>.<kind>.md` (kind: `added`, `changed`, `deprecated`, `removed`, `fixed` or `security`; the text without a leading bullet): see [changelog.d/README.md](changelog.d/README.md). `go run ./scripts/changelog check` lints it and CI runs it.
 - Do not edit `CHANGELOG.md` or `docs/decisions/INDEX.md` in a pull request: release preparation writes them (`changelog assemble`, `adrlint index --write`), so two pull requests never conflict on them.
 - Docs-only changes (`docs/**` and `**/*.md`) skip CI.
