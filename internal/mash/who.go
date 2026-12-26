@@ -25,14 +25,24 @@ const (
 // ask reports whether its result is good all the same. lost, when not empty: the last result cannot be relied on.
 func (e *Endpoint) askAnew(ctx context.Context, ask func() (good bool, err error)) (lost string, err error) {
 	for n := 1; ; n++ {
-		// ConnState, not the NATS client: that could wait for its lock.
+		// ConnState first: the NATS client could wait for its lock, and is asked only while ConnState says up, as the
+		// callbacks behind it may be held up in a log line.
 		wasDown, before := e.ep.ConnState()
+		var was uint64
+		if !wasDown {
+			_, was = e.ep.ClientState()
+		}
 		good, err := ask()
 		down, after := e.ep.ConnState()
+		cut := down || after != before
+		if !good && !cut {
+			up, now := e.ep.ClientState()
+			cut = !up || !wasDown && now != was
+		}
 		switch {
 		case good:
 			return "", err
-		case !down && after == before:
+		case !cut:
 			if n > 1 && ctx.Err() != nil { // cut short while asking again
 				return noTime, err
 			}
@@ -53,7 +63,9 @@ func (e *Endpoint) back(ctx context.Context) bool {
 	defer cancel()
 	for ctx.Err() == nil && !e.closed.Load() {
 		if down, _ := e.ep.ConnState(); !down {
-			return true
+			if up, _ := e.ep.ClientState(); up {
+				return true
+			}
 		}
 		select {
 		case <-ctx.Done():

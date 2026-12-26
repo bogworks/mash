@@ -1224,6 +1224,13 @@ func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 // NameLost reports that the name TakeName took is lost; KeepName then returns why.
 func (e *Endpoint) NameLost() bool { return e.leaseGone.Load() }
 
+// ClientState asks the NATS client whether the connection is up and how often it was made anew. Unlike ConnState it
+// does not lag behind the callbacks, but it can wait for the client, which holds its lock while it connects.
+func (e *Endpoint) ClientState() (up bool, reconnects uint64) {
+	up = e.nc.Status() == nats.CONNECTED // first: a connection made anew after it is then counted
+	return up, e.nc.Stats().Reconnects
+}
+
 // KeepName is for a holder of the name that does not Run: it keeps the directory current until ctx ends (nil) or the name
 // is lost (why, as Run returns it). Call it after TakeName has returned. Only one of Run and KeepName may be used, one
 // call at a time; DropName may not run beside it.
