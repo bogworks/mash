@@ -702,13 +702,21 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 		afterLeaseHook()
 	}
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
-	// online for an endpoint that no longer exists. Read it again now that the name is held.
-	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
+	// online for an endpoint that no longer exists, and a change of key would leave it holding the name with a key the
+	// record no longer has. Read it again now that the name is held.
+	rec, err := e.getRecordChecked(ctx, e.key)
+	if err != nil {
 		e.dropLease()
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
 		}
 		return fmt.Errorf("mash: directory: %w", err)
+	}
+	if rec.User != e.id.User {
+		e.dropLease()
+		// Also natsauth.ErrOtherUser: the key changed under an open connection.
+		return &sentinelError{kind: ErrCredsMismatch, err: fmt.Errorf(
+			"mash: %s has another key now than this connection was opened with: %w", e.Display(), natsauth.ErrOtherUser)}
 	}
 	return nil
 }

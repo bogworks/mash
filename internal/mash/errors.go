@@ -93,7 +93,7 @@ func apiErr(err error) error {
 	case endpoint.TLSFailure(err) != nil:
 		return tlsError(endpoint.TLSFailure(err), err)
 	case errors.Is(err, natsauth.ErrOtherUser): // before the general credentials cases: new ones would not help here
-		return as(ErrCredentials, "the credentials file has another key now; Close this Endpoint and Open a new one")
+		return as(ErrCredentials, "the endpoint has another key now; Close this Endpoint and Open a new one")
 	case endpoint.IsAuthFailure(err):
 		return as(ErrCredentials, "the server refuses the credentials; ask the administrator for new ones")
 	case errors.As(err, &file), errors.As(err, &reread), errors.As(err, &missing), errors.Is(err, natsauth.ErrNotJWTCreds):

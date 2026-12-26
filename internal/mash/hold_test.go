@@ -130,6 +130,34 @@ func TestHoldShowsTheProgramOnline(t *testing.T) {
 	holdFails(t, e, context.Background(), nil, "closed")
 }
 
+// A new key for the address while the old connection stays up: it does not take the name.
+func TestHoldAfterAReissue(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, user := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	other := openOK(t, b)
+	e := openOK(t, a)
+
+	creds, newUser := d.env.Mint(t, address(t, alice))
+	raw, err := os.ReadFile(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, a.Credentials, raw)
+	_, err = d.adm["alice"].SetUser(context.Background(), address(t, alice), d.env.Account, user, newUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	holdFails(t, e, context.Background(), ErrCredentials,
+		"the endpoint has another key now; Close this Endpoint and Open a new one")
+	if online(t, other, alice) {
+		t.Error("online after a Hold that failed")
+	}
+	wantKind(t, e.holding(), ErrNotHeld)
+	holdOK(t, openOK(t, a))
+}
+
 // The two are in one program and in one session of Claude Code, which would let a later mash serve take the name over.
 func TestHoldOfAHeldName(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-1")

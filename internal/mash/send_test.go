@@ -739,7 +739,7 @@ func TestSendAfterNewKey(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	sendFails(t, e, peer, "after", SendOptions{}, ErrCredentials,
-		"the credentials file has another key now; Close this Endpoint and Open a new one")
+		"the endpoint has another key now; Close this Endpoint and Open a new one")
 	if count := d.mails(t, peer); count != 0 {
 		t.Errorf("the mailbox holds %d mails, want none", count)
 	}
