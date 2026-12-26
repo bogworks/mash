@@ -25,6 +25,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -129,8 +130,14 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	servers := serverCount(cfg)
 	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
 	if t.join {
-		// A join file is never written over a file. The one exception is the staged key of a killed run (below).
-		if _, perr := os.Lstat(outPath + ".pending"); !t.makeKey || perr != nil {
+		// A join file is never written over a file. The one exception is the file of a killed run (look): its key is
+		// staged beside it, or for a supplied key the rotation marker vouches for it.
+		_, perr := os.Lstat(outPath + ".pending")
+		ours := t.makeKey && perr == nil
+		if !t.makeKey {
+			_, ours = epMarkedJoin(outPath, pub, addr)
+		}
+		if !ours {
 			if ref := epPathFree(outPath); ref != nil {
 				return refuse(ref)
 			}
@@ -284,6 +291,27 @@ func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 	}
 	restore = bytes.Equal(b, epMarker(pub, addr, true))
 	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
+}
+
+// epMarkedJoin reports whether the file at outPath is the join file of an earlier run for the supplied key pub: the
+// rotation marker names pub and addr, and the file holds a credential of both, issued at iat.
+func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
+	if marked, _ := epMarkerMatches(outPath, pub, addr); !marked {
+		return 0, false
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		return 0, false
+	}
+	j, err := joinfile.Parse(raw)
+	if err != nil {
+		return 0, false
+	}
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	if err != nil || uc.Subject != pub || uc.Name != addr.String() {
+		return 0, false
+	}
+	return uc.IssuedAt, true
 }
 
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
@@ -485,8 +513,8 @@ func (r epRun) preflight(addr sap.Address) *epFail {
 type epLooked struct {
 	gen      int       // the generation of the policy in force, 0 with none
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
-	written  bool      // the join file already holds the staged key: an earlier run wrote it and was stopped
-	replace  bool      // it holds the staged key with a credential that a renewal cancelled since: it is written again
+	written  bool      // the join file already holds this key: an earlier run wrote it and was stopped
+	replace  bool      // it holds this key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
 	lost     []string  // the earlier keys that a server still accepts
@@ -558,8 +586,14 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	} else {
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
+		// The one file that may be there is the one an earlier run of this command wrote before it was stopped.
 		if _, serr := os.Lstat(outPath); serr == nil {
-			return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
+			iat, ours := epMarkedJoin(outPath, pub, addr)
+			if !resume || !ours {
+				return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
+			}
+			k.written = enroll.IssuedLater(iat, k.cutoff)
+			k.replace = !k.written
 		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
@@ -583,6 +617,18 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	if k.gen > 0 && !r.noKey {
 		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
 			return k, &epFail{bare: err}
+		}
+	}
+	// The key to sign, when it is one there already, needs room for one more entry in its issue record: asked before
+	// anything is changed, an earlier key cancelled included. A run that found its join file written signs nothing.
+	sign, stagedKey := pub, ""
+	if makeKey {
+		stagedKey = epStagedPub(pending)
+		sign = stagedKey
+	}
+	if sign != "" && !k.written {
+		if f := r.noRoom(addr, sign, pending, makeKey); f != nil {
+			return k, f
 		}
 	}
 	k.revokeAt = epRevokeNow() // one reading: the future-issued check and the revocation use the same time
@@ -629,6 +675,27 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	return k, nil
 }
 
+// noRoom is the refusal when the issue record of pub has no room for another entry, else nil. A key the record refuses
+// for another reason is refused for that one.
+func (r *epRun) noRoom(addr sap.Address, pub, pending string, staged bool) *epFail {
+	err := r.adm.CheckIssuedRoom(r.ctx, pub)
+	if err == nil {
+		return nil
+	}
+	if f := epNoRoomFail(r.cfg, addr, err, pub, pending, staged, ""); f != nil {
+		ref, rerr := epIssuedRefusal(r.ctx, r.adm, addr, pub)
+		switch {
+		case rerr != nil:
+			err = rerr
+		case ref != nil:
+			return &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		default:
+			return f
+		}
+	}
+	return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed"}
+}
+
 // plan is look for a dry run: the number of earlier keys that would be cancelled again, or the refusal of the real run.
 // Nothing is staged or signed, so a key staged earlier is read here as epStageKey reads it, and what enroll.Reissue asks
 // before it records the credential is asked here: the clock, then the issue record of the key.
@@ -636,6 +703,9 @@ func (r *epRun) plan(addr sap.Address, makeKey bool, pub, outPath string, resume
 	k, f := r.look(addr, makeKey, pub, outPath, resume, cutoff, true)
 	if f != nil {
 		return 0, f
+	}
+	if k.written {
+		return len(k.lost), nil // the real run signs and records nothing
 	}
 	if makeKey {
 		pending := outPath + ".pending"
@@ -756,7 +826,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		defer release()
 	}
 	acked := 0
-	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
+	// revoke cancels users in one call, under the name's lock l; again are those of them that are earlier keys. The check
 	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
 	// this is the check that counts. A refusal revokes nothing.
 	checkRevoke := func(ctx context.Context, users []string) (map[string]time.Time, error) {
@@ -770,13 +840,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		return times, nil
 	}
-	revoke := func(ctx context.Context, users, again []string) error {
+	revoke := func(ctx context.Context, l admin.NameLock, users, again []string) error {
 		times, err := checkRevoke(ctx, users)
 		if err != nil {
 			return err
 		}
 		var out proofBuffer
-		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] })
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] }, l.Check)
 		printWarnings(out.String(), r.stderr)
 		acked = n
 		*r.proof = out.proof
@@ -791,8 +861,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// cancelLost cancels, by themselves and with revoke, those earlier keys that are neither the current key nor the new
 	// one. A reissue with an old key to cancel cancels them with that one instead.
-	cancelLost := func(revoke func(ctx context.Context, users, again []string) error) error {
-		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+	cancelLost := func(revoke func(ctx context.Context, l admin.NameLock, users, again []string) error) error {
+		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, l admin.NameLock) error {
 			cur, _, err := r.adm.UserOf(ctx, addr) // another run may have changed it since the earlier keys were read
 			if err != nil {
 				return err
@@ -801,7 +871,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if len(users) == 0 {
 				return nil
 			}
-			return revoke(ctx, users, users)
+			return revoke(ctx, l, users, users)
 		})
 	}
 	lostFail := func(err error) *epFail {
@@ -831,13 +901,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return gen, nil },
-		Revoke: func(ctx context.Context, u string) error {
+		Revoke: func(ctx context.Context, l admin.NameLock, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
 			}
 			// Another run may have changed the current key since the earlier keys were read.
 			again := epWithout(lost, u, pub, epStagedPub(pending))
-			return revoke(ctx, append([]string{u}, again...), again)
+			return revoke(ctx, l, append([]string{u}, again...), again)
 		}}
 	var (
 		res      enroll.Result
@@ -848,6 +918,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	)
 	r.ctx = r.limit.next()
 	issue := func() (err error) {
+		if written {
+			// The earlier run wrote the join file: nothing is signed or recorded.
+			res.PublicKey = pub
+			return nil
+		}
 		// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new
 		// one can while this lock is held. Refused here, before the issue record is written.
 		if rotating {
@@ -883,7 +958,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 						return recorded
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
-					if _, refused := epRefusalOf(recorded); !refused {
+					var full *admin.NoRoomError
+					if _, refused := epRefusalOf(recorded); !refused && !errors.As(recorded, &full) {
 						writeErr = err
 					}
 					if err != nil {
@@ -908,7 +984,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					})
 				}
 				if !rotating && len(lost) > 0 {
-					err := cancelLost(func(ctx context.Context, users, again []string) error {
+					err := cancelLost(func(ctx context.Context, _ admin.NameLock, users, again []string) error {
 						if epBeforeRevokeCheck != nil {
 							epBeforeRevokeCheck()
 						}
@@ -964,6 +1040,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			}
 			return "", 0, nil, &epFail{bare: shown}
 		}
+		// Another run took the last room since look asked. The write refused: the old key is not cancelled. A staged key
+		// stays: it may be the only copy of the live key's seed.
+		if f := epNoRoomFail(r.cfg, addr, err, pub, pending, makeKey, ""); f != nil {
+			if !makeKey && !resume {
+				os.Remove(marker)
+			}
+			return "", 0, nil, f
+		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
 				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
@@ -990,8 +1074,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	var werr error
 	switch {
-	case makeKey && written:
+	case written:
 		// The join file already holds this key: nothing to write.
+		if !makeKey {
+			os.Remove(marker)
+		}
 	case makeKey && r.join:
 		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
@@ -1000,7 +1087,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if epAfterEnroll != nil {
 			epAfterEnroll()
 		}
-		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		if j := r.base.withJWT(addr.String(), res.JWT); replace {
+			werr = epReplaceJoin(j, outPath, marker)
+		} else {
+			werr = writeJoinFile(outPath, j)
+		}
 		if werr == nil {
 			os.Remove(marker)
 		}

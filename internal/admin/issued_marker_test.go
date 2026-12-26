@@ -348,3 +348,133 @@ func TestInitRaiseFaultBetweenUpdatesLeavesNoMarker(t *testing.T) {
 		t.Fatalf("7 revisions with no marker: found=%v err=%v", found, err)
 	}
 }
+
+// In a bucket with no marker a checked write is refused when its entry would leave the key's history not provably
+// complete, and nothing is written. MarkRevoked and the unchecked write are never refused for it. A bucket whose marker
+// shows that nothing was dropped has no such limit.
+func TestRecordIssuedCheckedRefusesAHistoryWithNoRoom(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		marker string
+		noRoom bool
+	}{
+		{"first version", store.IssuedMinHistory, "", true},
+		{"raised with no marker", store.IssuedHistory, "", true},
+		{"raised", store.IssuedHistory, "raised:8:SEQ", false},
+		{"full", store.IssuedHistory, "full", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, a, js := setup(t)
+			key := userKey(t)
+			rec := store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint}
+			setIssuedStream(t, js, store.IssuedMinHistory, "")
+			recordN(t, a, key, store.IssuedMinHistory-2)
+			marker := tc.marker
+			if marker == "raised:8:SEQ" {
+				marker = store.IssuedMarkerRaised(8, issuedLastSeq(t, js))
+			}
+			setIssuedStream(t, js, tc.limit, marker)
+			if err := a.CheckIssuedRoom(ctx, key); err != nil {
+				t.Fatalf("room for the seventh entry: %v", err)
+			}
+			if err := a.RecordIssuedChecked(ctx, rec); err != nil {
+				t.Fatalf("the seventh entry: %v", err)
+			}
+			last := issuedLastSeq(t, js)
+			for _, c := range []struct {
+				name string
+				err  error
+			}{{"check", a.CheckIssuedRoom(ctx, key)}, {"write", a.RecordIssuedChecked(ctx, rec)}} {
+				var full *admin.NoRoomError
+				if errors.As(c.err, &full) != tc.noRoom || (c.err != nil) != tc.noRoom {
+					t.Fatalf("%s: %v", c.name, c.err)
+				}
+				if tc.noRoom && (full.Key != key || full.Limit != tc.limit) {
+					t.Fatalf("%s: %+v", c.name, full)
+				}
+			}
+			if !tc.noRoom {
+				return
+			}
+			if got := issuedLastSeq(t, js); got != last {
+				t.Fatalf("the refused write wrote: %d, was %d", got, last)
+			}
+			recordN(t, a, userKey(t), store.IssuedMinHistory) // the unchecked write
+			if err := a.MarkRevoked(ctx, key, time.Now()); err != nil {
+				t.Fatalf("MarkRevoked: %v", err)
+			}
+			if r, _, err := a.IssuedByKey(ctx, key); err != nil || r.RevokedAt == "" {
+				t.Fatalf("%+v %v", r, err)
+			}
+			// a revoked key is refused as revoked, whatever its history
+			if err := a.RecordIssuedChecked(ctx, rec); !errors.Is(err, admin.ErrKeyRevoked) {
+				t.Fatalf("a revoked key: %v", err)
+			}
+		})
+	}
+}
+
+// Writers of one key at the same moment, with room for one entry: exactly one writes it, and the others, which lose
+// the race and try again, are refused.
+func TestRecordIssuedCheckedRacingForTheLastRoom(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	setIssuedStream(t, js, store.IssuedMinHistory, "")
+	for round := range 10 {
+		key := userKey(t)
+		recordN(t, a, key, store.IssuedMinHistory-2)
+		const writers = 4
+		errs := make(chan error, writers)
+		start := make(chan struct{})
+		for range writers {
+			go func() {
+				<-start
+				errs <- a.RecordIssuedChecked(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint})
+			}()
+		}
+		close(start)
+		wrote := 0
+		for range writers {
+			err := <-errs
+			var full *admin.NoRoomError
+			switch {
+			case err == nil:
+				wrote++
+			case !errors.As(err, &full):
+				t.Fatal(err)
+			}
+		}
+		times, _, err := a.IssuedHistoryByKey(ctx, key)
+		if wrote != 1 || err != nil || times.Revisions != store.IssuedMinHistory-1 {
+			t.Fatalf("round %d: %d wrote, history %+v %v", round, wrote, times, err)
+		}
+	}
+}
+
+// The check counts entries and reads none: a key whose record was removed, or that already has a history no command can
+// use, is recorded as before.
+func TestRecordIssuedCheckedStillWritesAnUnusableHistory(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	setIssuedStream(t, js, store.IssuedHistory, "")
+	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, incomplete := userKey(t), userKey(t)
+	recordN(t, a, deleted, 1)
+	if err := kv.Delete(ctx, deleted); err != nil {
+		t.Fatal(err)
+	}
+	recordN(t, a, incomplete, store.IssuedMinHistory)
+	for _, key := range []string{deleted, deleted, incomplete} {
+		if err := a.CheckIssuedRoom(ctx, key); err != nil {
+			t.Error(err)
+		}
+		if err := a.RecordIssuedChecked(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint}); err != nil {
+			t.Error(err)
+		}
+	}
+}

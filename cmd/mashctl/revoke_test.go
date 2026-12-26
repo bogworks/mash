@@ -31,7 +31,7 @@ type revokeStub struct {
 	seen  [][]string
 }
 
-func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func(string) time.Time) (int, error) {
+func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func(string) time.Time, _ func(context.Context) error) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, users...)
@@ -160,7 +160,7 @@ func TestServerCountIsTheConfiguredServers(t *testing.T) {
 }
 
 func TestRevokeUserKeysNoSysCredsSaysInitConfig(t *testing.T) {
-	_, err := revokeUserKeys(context.Background(), config.Config{Dir: t.TempDir()}, func(string) string { return "" }, 1, nil, io.Discard, nil)
+	_, err := revokeUserKeys(context.Background(), config.Config{Dir: t.TempDir()}, func(string) string { return "" }, 1, nil, io.Discard, nil, nil)
 	var ce *cliframe.Error
 	if !errors.As(err, &ce) || ce.Msg != "no system account credentials" || ce.Hint != "mashctl init --help" {
 		t.Errorf("%#v", err)

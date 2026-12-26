@@ -124,6 +124,41 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 	return fmt.Sprintf("the account has a revocation for %s, and %s, so mashctl cannot tell whether the key is still good; %snothing was changed", what, why, after)
 }
 
+// epNoRoomFail is the refusal of a create or a reissue for a key that no server revokes and whose issue record has no
+// room for another entry, or nil when err is not an *admin.NoRoomError. With staged the key is the one in the file
+// pending, else a supplied one. reissue is the command to name when the endpoint has this key already, so that only a
+// reissue gives it another. In a bucket that mashctl init raises, that is the remedy.
+func epNoRoomFail(cfg config.Config, addr sap.Address, err error, pub, pending string, staged bool, reissue string) *epFail {
+	var full *admin.NoRoomError
+	if !errors.As(err, &full) {
+		return nil
+	}
+	what := fmt.Sprintf("the public key %.8s...", pub)
+	if staged {
+		what = "the staged key " + pending
+	}
+	f := &epFail{refused: true, code: "no_room", detail: epUnsureDetail(what, epNoRoom), wrap: true}
+	switch {
+	case full.Limit < store.IssuedHistory:
+		f.hint = setupFix
+	case !staged:
+		f.hint = "mash key create --out NAME.seed"
+		if reissue != "" {
+			f.hint = reissue
+		}
+	case reissue == "":
+		f.detail += "; remove that file, then run the same command again for a new key"
+		f.hint = "rm " + pending
+	default:
+		f.hint = reissue
+		if cp, cerr := credsFileFor(cfg, addr); cerr == nil && pending == cp+".pending" { // a plain reissue reads that file
+			f.detail += "; remove that file, then get a new key with " + reissue
+			f.hint = "rm " + pending
+		}
+	}
+	return f
+}
+
 // noRoom reports whether the key is good and only its issue record has no room.
 func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 

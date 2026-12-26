@@ -71,7 +71,8 @@ func (a *Admin) RecordIssued(ctx context.Context, r store.Issued) error {
 // RecordIssuedChecked is RecordIssued with the issuing conditions made part of every compare-and-set attempt:
 // when the record the write would follow has revoked_at set it fails with store.ErrKeyRevoked, and when that record is
 // bound to another address it fails with store.ErrKeyBoundElsewhere, and when the write would move the key between the
-// sender class (issue, rotation) and the probe class it fails with store.ErrKeyPurposeChanged; in each case nothing is written. The conditions
+// sender class (issue, rotation) and the probe class it fails with store.ErrKeyPurposeChanged, and when the write would
+// leave the key's history not provably complete it fails with a *NoRoomError; in each case nothing is written. The conditions
 // are tested against the revision the write is made at, so a MarkRevoked or a second issuer's write that lands between
 // a caller's earlier lookup and this write is seen, not overwritten. A caller hands a credential out only after this
 // returns nil.
@@ -185,6 +186,10 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given
 			if store.PurposeClassChanged(cur.Purpose, r.Purpose) {
 				return store.Issued{}, false, store.ErrKeyPurposeChanged
 			}
+			// Read after cur: a write that lands since makes this one fail, and the next attempt reads again.
+			if err := a.CheckIssuedRoom(ctx, r.PublicKey); err != nil {
+				return store.Issued{}, false, err
+			}
 		}
 		next := r
 		if cur != nil && cur.RevokedAt != "" {
@@ -196,8 +201,9 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given
 
 // MarkRevoked sets revoked_at (RFC 3339, UTC) on the record of publicKey if it is unset: it reads the record and
 // writes it back with a revision check, retrying when it loses a race, so a concurrent RecordIssued loses no field.
-// It never clears or moves a revoked_at already set, so it is idempotent. A key the record does not hold returns
-// ErrNotRecorded. It is called after a revocation succeeded; the revocation does not depend on it.
+// It never clears or moves a revoked_at already set, so it is idempotent. It is never refused for want of room in the
+// key's history (NoRoomError). A key the record does not hold returns ErrNotRecorded. It is called after a revocation
+// succeeded; the revocation does not depend on it.
 func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time) error {
 	if !nkeys.IsValidPublicUserKey(publicKey) {
 		return fmt.Errorf("mash: issue record: %q is not a user public key", publicKey)
@@ -605,6 +611,36 @@ type IncompleteHistoryError struct {
 
 func (e *IncompleteHistoryError) Error() string {
 	return fmt.Sprintf("mash: issue record %s: the retained history (%d revisions) cannot be shown to be complete", e.Key, e.Retained)
+}
+
+// NoRoomError is returned for a key whose issue record has no room for another entry: with one more, its history could
+// not be shown to be complete (IssuedTimes.NextUnprovable), and every later command would refuse the key.
+type NoRoomError struct {
+	Key string
+	// Limit is IssuedTimes.Limit: under store.IssuedHistory in a bucket that `mashctl init` raises.
+	Limit int
+}
+
+func (e *NoRoomError) Error() string {
+	return fmt.Sprintf("mash: issue record %s: no room for another entry: with one more, the history could not be shown to be complete", e.Key)
+}
+
+// CheckIssuedRoom returns a *NoRoomError when RecordIssuedChecked would refuse publicKey with it, for a caller that
+// must do something else first. RecordIssuedChecked asks again, inside the write. A history that no command can use
+// already is not refused: another entry changes nothing for that key.
+func (a *Admin) CheckIssuedRoom(ctx context.Context, publicKey string) error {
+	t, found, err := a.IssuedHistoryByKey(ctx, publicKey)
+	var bad *MalformedIssuedAtError
+	var incomplete *IncompleteHistoryError
+	switch {
+	case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, errNotPlain):
+		return nil
+	case err != nil:
+		return err
+	case found && t.NextUnprovable:
+		return &NoRoomError{Key: publicKey, Limit: t.Limit}
+	}
+	return nil
 }
 
 // historyProvable reports whether the revisions retained of a key (their stream sequences) can be shown to be all it

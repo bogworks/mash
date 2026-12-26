@@ -1,0 +1,488 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/joinfile"
+	"github.com/bogworks/mash/internal/mint"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
+)
+
+// noRoomKey records pub for a until its history has no room for another entry, in a bucket with no history marker:
+// with old one of the first version, which mashctl init raises, else one that already keeps the most entries.
+func (h *fleetEnv) noRoomKey(a sap.Address, pub string, old bool) {
+	h.t.Helper()
+	at := time.Now().Add(-time.Hour)
+	for i := range store.IssuedMinHistory - 1 {
+		h.recordAt(a, pub, at.Add(time.Duration(i)*time.Second))
+	}
+	if old {
+		h.oldIssuedStream()
+	} else {
+		h.unmarkIssuedStream()
+	}
+}
+
+// create and reissue, run again for a key that no server revokes, refuse it before anything is written when one more
+// issue record would leave the key's history not provably complete (#2723). The text says what to do, and doing it works.
+func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
+	for _, old := range []bool{true, false} {
+		for _, c := range []struct {
+			verb, mode string
+			staged     bool // the key waits in the .pending file
+			named      bool // the directory names the key
+		}{
+			{"create", "creds", true, true},
+			{"create", "join", true, false},
+			{"create", "public-key", false, false},
+			{"create", "public-key", false, true},
+			{"reissue", "creds", true, true},
+			{"reissue", "join", true, true},
+			{"reissue", "public-key", false, true},
+			{"reissue", "public-key", false, false},
+		} {
+			name := c.verb + " " + c.mode
+			if c.named {
+				name += " named"
+			}
+			if !old {
+				name += " raised"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newFleetEnv(t)
+				calls := fakeRevoke(t, nil)
+				a, dir := ad("full"), t.TempDir()
+				var pub string
+				var seed []byte
+				if c.named {
+					pub = h.seedNoRecord(a)
+					seed = credsSeed(t, h.creds(a))
+				} else {
+					pub, _, seed = epKey(t, t.TempDir(), "k")
+					if c.verb == "reissue" { // the endpoint has another key: this one replaces it
+						h.seed(a)
+					}
+				}
+				h.noRoomKey(a, pub, old)
+				if c.verb == "create" && c.named { // the run was stopped before it wrote the output
+					mustMove(t, h.creds(a), filepath.Join(t.TempDir(), "moved.creds"))
+				}
+				out, args := h.creds(a), []string{"endpoint", c.verb, a.String()}
+				if c.mode != "creds" {
+					out = filepath.Join(dir, "x.join")
+					args = append(args, "--out", out)
+				}
+				pending := out + ".pending"
+				what, hint, more := "the staged key "+pending, "rm "+pending, "; remove that file, then run the same command again for a new key"
+				if c.staged {
+					mustWrite(t, pending, seed)
+				} else {
+					args = append(args, "--public-key", pubFile(t, pub))
+					what, hint, more = "the public key "+pub[:8]+"...", "mash key create --out NAME.seed", ""
+					if c.verb == "reissue" && c.named { // the marker of a stopped run
+						mustWrite(t, pending, epMarker(pub, a, false))
+					}
+				}
+				// a create of an endpoint that has the key already: only a reissue gives it another one
+				reissue := "mashctl endpoint reissue " + a.String()
+				if c.verb == "create" && c.named {
+					switch {
+					case !c.staged:
+						hint = reissue
+					case c.mode == "creds":
+						hint, more = "rm "+pending, "; remove that file, then get a new key with "+reissue
+					default:
+						hint, more = reissue, ""
+					}
+				}
+				if old {
+					hint, more = setupFix, ""
+				}
+				want := "error: the issue record of " + what + " has no room for another entry: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and endpoint reissue and endpoint delete would then refuse the key; nothing was changed" + more + " hint: " + hint
+
+				rev := h.issueRevision(pub)
+				before := epSnapshot(t, h, h.dir, dir)
+				runs := [][]string{args, append(slices.Clone(args), "--dry-run")}
+				for _, args := range runs {
+					so, se, code := h.run(args...)
+					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+					if code != 1 || so != "" || squeeze(se) != squeeze(want) {
+						t.Fatalf("%v: %d %q %q", args, code, so, se)
+					}
+				}
+				if got := h.issueRevision(pub); got != rev {
+					t.Errorf("an issue record was written: %d, was %d", got, rev)
+				}
+				if got := epSnapshot(t, h, h.dir, dir); got != before {
+					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+				}
+				if len(*calls) != 0 {
+					t.Errorf("a key was revoked: %+v", *calls)
+				}
+
+				// what the hint says
+				switch {
+				case old:
+					if err := h.adminOf().Init(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				case c.verb == "create" && c.named:
+					if c.staged {
+						mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
+					}
+					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
+						t.Fatalf("after the hint: %d %q %q", code, so, se)
+					}
+					return
+				case c.staged:
+					mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
+				default:
+					_, file, _ := epKey(t, t.TempDir(), "new")
+					args[len(args)-1] = file
+				}
+				if so, se, code := h.run(args...); code != 0 || !gone(t, pending) || gone(t, out) {
+					t.Fatalf("after the hint: %d %q %q", code, so, se)
+				}
+			})
+		}
+	}
+}
+
+// Another run takes the last room between this run's look and its own write: the write itself refuses, before the
+// directory changes, and the rotation marker of a run that never started goes.
+func TestEndpointLastRoomTakenMeanwhile(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	prevCreate, prevReissue := enrollCreate, enrollReissue
+	t.Cleanup(func() { enrollCreate, enrollReissue = prevCreate, prevReissue })
+	enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
+		h.recordAt(r.Addr, r.PublicKey, time.Now())
+		return prevCreate(ctx, d, r)
+	}
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		h.recordAt(a, pub, time.Now())
+		return prevReissue(ctx, d, a, pub)
+	}
+	h.unmarkIssuedStream()
+	for _, verb := range []string{"create", "reissue"} {
+		t.Run(verb, func(t *testing.T) {
+			a := ad("race-" + verb)
+			old := ""
+			if verb == "reissue" {
+				h.seed(a)
+				old = userOf(t, h, a)
+			}
+			pub, file, _ := epKey(t, t.TempDir(), "k")
+			for range store.IssuedMinHistory - 2 {
+				h.recordAt(a, pub, time.Now().Add(-time.Hour))
+			}
+			out := filepath.Join(t.TempDir(), "x.join")
+			so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "has no room for another entry") || !hinted(se, "mash key create --out NAME.seed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if n := h.issuedHistory0(pub); n != store.IssuedMinHistory-1 {
+				t.Errorf("%d issue records", n)
+			}
+			if !gone(t, out) || !gone(t, out+".pending") {
+				t.Error("a file was left")
+			}
+			if verb == "reissue" && userOf(t, h, a) != old || len(*calls) != 0 {
+				t.Errorf("the endpoint's key changed: %+v", *calls)
+			}
+		})
+	}
+}
+
+// A key with no room in its record is still replaced and cancelled: that write is never refused.
+func TestEndpointReissueReplacesAKeyWithNoRoom(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("full")
+	pub := h.seedNoRecord(a)
+	h.noRoomKey(a, pub, false)
+	if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 || strings.Contains(se, "warning") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{pub}) || h.issued()[pub].RevokedAt == "" {
+		t.Errorf("calls %+v, record %+v", *calls, h.issued()[pub])
+	}
+}
+
+// A run that has only its .pending file left to remove signs nothing, so it writes no issue record, and a history with
+// no room does not stop it.
+func TestEndpointFinishedRerunWritesNoIssueRecord(t *testing.T) {
+	for _, c := range []struct{ verb, mode string }{
+		{"create", "creds"}, {"create", "join"}, {"reissue", "join"}, {"reissue", "public-key"},
+	} {
+		t.Run(c.verb+" "+c.mode, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("done")
+			var args []string
+			var out string
+			if c.mode == "public-key" {
+				args, out, _ = stoppedPublicKeyReissue(t, h, a)
+			} else {
+				args, out = stoppedRun(t, h, c.verb, a, c.mode == "join")
+			}
+			pub := userOf(t, h, a)
+			for h.issuedHistory0(pub) < store.IssuedMinHistory-1 {
+				h.recordAt(a, pub, time.Now().Add(-time.Hour))
+			}
+			h.unmarkIssuedStream()
+			was, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if n := h.issuedHistory0(pub); n != store.IssuedMinHistory-1 {
+				t.Errorf("%d issue records", n)
+			}
+			if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, was) {
+				t.Errorf("the output changed (%v)", err)
+			}
+		})
+	}
+}
+
+// stoppedPublicKeyReissue leaves what a reissue --public-key that was stopped after it wrote the join file leaves: the
+// join file and the marker.
+func stoppedPublicKeyReissue(t *testing.T, h *fleetEnv, a sap.Address) (args []string, out, pub string) {
+	t.Helper()
+	h.seed(a)
+	pub, file, _ := epKey(t, t.TempDir(), "k")
+	out = filepath.Join(t.TempDir(), "x.join")
+	args = []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+	if so, se, code := h.run(args...); code != 0 {
+		t.Fatalf("reissue: %d %q %q", code, so, se)
+	}
+	mustWrite(t, out+".pending", epMarker(pub, a, false))
+	return args, out, pub
+}
+
+// userJWTOf is the claims of the user JWT in the join file at path.
+func userJWTOf(t *testing.T, path string) *jwt.UserClaims {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := joinfile.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uc
+}
+
+// A reissue --public-key that was stopped after it wrote its join file is finished by the same command (#2738). The
+// join file stays as it is when its credential is good, and is replaced when a renewal has cancelled it since.
+func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
+	h := newFleetEnv(t)
+	var on sap.Address
+	f := renewedFake(t, h, &on)
+	for _, renews := range []bool{false, true} {
+		name := "kept"
+		if renews {
+			name = "replaced"
+		}
+		t.Run(name, func(t *testing.T) {
+			a := ad("pk-" + name)
+			on = a
+			args, out, pub := stoppedPublicKeyReissue(t, h, a)
+			was, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cutoff time.Time
+			if renews {
+				if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
+					t.Fatalf("renew: %d %q %q", code, so, se)
+				}
+				f.mu.Lock()
+				cutoff = f.revoked[pub]
+				f.mu.Unlock()
+				if cutoff.IsZero() || cutoff.Unix() < userJWTOf(t, out).IssuedAt {
+					t.Fatalf("the renewal did not cancel the join file: %v", cutoff)
+				}
+			}
+			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
+				t.Fatalf("dry run: %d %q %q", code, so, se)
+			}
+			if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+				t.Errorf("the dry run changed state:\n%s\nwas:\n%s", got, before)
+			}
+			so, se, code := h.run(args...)
+			if code != 0 || !strings.HasPrefix(so, "Reissued credentials for "+a.String()+"\n") || !gone(t, out+".pending") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(got, was) == renews {
+				t.Errorf("replaced: %v, want %v", !bytes.Equal(got, was), renews)
+			}
+			uc := userJWTOf(t, out)
+			if uc.Subject != pub || uc.Name != a.String() || (renews && uc.IssuedAt <= cutoff.Unix()) {
+				t.Errorf("the credential is for %s, %s, issued at %d; the revocation is at %d", uc.Subject, uc.Name, uc.IssuedAt, cutoff.Unix())
+			}
+			if fileMode(t, out) != 0o600 {
+				t.Error("mode")
+			}
+		})
+	}
+}
+
+// A file at --out is only ever replaced when the marker names the key and the address, the file holds a credential of
+// both, and the key is still the endpoint's. Any other file is refused, and nothing changes.
+func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	base := joinBase{servers: []string{"nats://127.0.0.1:1"}}
+	encode := func(j joinFile) []byte {
+		b, err := j.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	sign := func(a sap.Address, pub string) string {
+		tok, _, err := mint.SignUser(h.keys(), a, pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	other, _, _ := epKey(t, t.TempDir(), "other")
+	for _, c := range []struct {
+		name   string
+		change func(t *testing.T, a sap.Address, out, pub string)
+	}{
+		{"not-a-join-file", func(t *testing.T, a sap.Address, out, pub string) { mustWrite(t, out, []byte("a note\n")) }},
+		{"another-key", func(t *testing.T, a sap.Address, out, pub string) {
+			mustWrite(t, out, encode(base.withJWT(a.String(), sign(a, other))))
+		}},
+		{"another-address", func(t *testing.T, a sap.Address, out, pub string) {
+			mustWrite(t, out, encode(base.withJWT(a.String(), sign(ad("elsewhere"), pub))))
+		}},
+		{"with-a-seed", func(t *testing.T, a sap.Address, out, pub string) {
+			mustWrite(t, out, encode(base.withCreds(a.String(), []byte("creds"))))
+		}},
+		{"no-marker", func(t *testing.T, a sap.Address, out, pub string) {
+			mustMove(t, out+".pending", filepath.Join(t.TempDir(), "moved"))
+		}},
+		{"marker-of-another-key", func(t *testing.T, a sap.Address, out, pub string) {
+			mustWrite(t, out+".pending", epMarker(other, a, false))
+		}},
+		{"marker-of-another-address", func(t *testing.T, a sap.Address, out, pub string) {
+			mustWrite(t, out+".pending", epMarker(pub, ad("elsewhere"), false))
+		}},
+		{"key-replaced-since", func(t *testing.T, a sap.Address, out, pub string) {
+			mustMove(t, h.creds(a), filepath.Join(t.TempDir(), "moved")) // the creds file of the first key
+			if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := ad("no-" + c.name)
+			args, out, pub := stoppedPublicKeyReissue(t, h, a)
+			c.change(t, a, out, pub)
+			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			for _, extra := range [][]string{nil, {"--dry-run"}} {
+				so, se, code := h.run(append(slices.Clone(args), extra...)...)
+				if code != 1 || so != "" || se != existsErr(out) {
+					t.Fatalf("%v: %d %q %q", extra, code, so, se)
+				}
+			}
+			if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+			}
+		})
+	}
+}
+
+// A run that has only its .pending file left to remove still cancels an earlier key that is accepted again.
+func TestEndpointFinishedRerunCancelsALostKey(t *testing.T) {
+	for _, ownKey := range []bool{true, false} {
+		t.Run(map[bool]string{true: "own key", false: "public key"}[ownKey], func(t *testing.T) {
+			w := newAgainWorld(t)
+			var args []string
+			var out, old, creds string
+			if ownKey {
+				w.do("endpoint", "create", againAlice)
+				old, creds = w.key(againAlice), w.keepCreds(againAlice)
+				out = filepath.Join(t.TempDir(), "alice.join")
+				args = []string{"endpoint", "reissue", againAlice, "--out", out}
+				w.do(args...)
+				raw, err := readJoinCreds(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plain := filepath.Join(t.TempDir(), "alice.creds")
+				mustWrite(t, plain, raw)
+				mustWrite(t, out+".pending", credsSeed(t, plain))
+			} else {
+				args, out, old, creds = stoppedReissue(t, w, false)
+				mustMove(t, out+".done", out) // stopped later: the join file is there
+			}
+			was, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur := w.key(againAlice)
+			w.setRevocation(old, 0)
+			if !w.accepts(creds) {
+				t.Fatal("the lost revocation did not bring the credential back")
+			}
+			if r := w.run(args...); r.code != 0 || !strings.Contains(r.out, reissueAgainLine) {
+				t.Errorf("%d %q %q", r.code, r.out, r.errs)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil || !bytes.Equal(got, was) || w.accepts(creds) || w.key(againAlice) != cur || !gone(t, out+".pending") {
+				t.Errorf("%v; the earlier key must be cancelled, the join file and the key stay, the pending file go", err)
+			}
+		})
+	}
+}
+
+// The refusal for want of room says that nothing was changed, so it comes before an earlier key is cancelled.
+func TestEndpointReissueNoRoomCancelsNoEarlierKey(t *testing.T) {
+	w := newAgainWorld(t)
+	args, _, old, creds := stoppedReissue(t, w, true)
+	cur := w.key(againAlice)
+	for range store.IssuedMinHistory - 2 { // the reissue wrote the first
+		if err := w.adm.RecordIssued(w.ctx, store.Issued{PublicKey: cur, Address: againAddr(t, againAlice).Flat(), Owner: "acme", Kind: store.IssuedEndpoint,
+			Tags: []string{}, Purpose: store.PurposeRotation, IssuedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unmarkIssued(t, w.js)
+	w.setRevocation(old, 0)
+	r := w.run(args...)
+	if r.code != 1 || !strings.Contains(flat(r.errs), "has no room for another entry") || !strings.Contains(flat(r.errs), "nothing was changed") {
+		t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+	}
+	if !w.accepts(creds) || w.key(againAlice) != cur {
+		t.Error("something was changed")
+	}
+}

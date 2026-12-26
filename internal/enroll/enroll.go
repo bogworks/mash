@@ -26,8 +26,9 @@ type Deps struct {
 	Keys    mint.Keys
 	Admin   *admin.Admin
 	Account string // account public key
-	// Revoke revokes one user key on every server. Reissue requires it.
-	Revoke func(ctx context.Context, userPub string) error
+	// Revoke revokes one user key on every server, under the address's name lock l, which it checks again right before
+	// the push (ADR 0058). Reissue requires it.
+	Revoke func(ctx context.Context, l admin.NameLock, userPub string) error
 	// Generation, when non-nil, returns the generation of the policy in force; it is stamped on every issue record
 	// this package writes. An error from it fails the issue before anything is recorded. Nil records generation 0.
 	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
@@ -239,8 +240,8 @@ func (d Deps) checkAddress(ctx context.Context, addr sap.Address, pub string) (e
 // Precheck makes, without writing anything, the refusals Create makes before it signs: a retired address, an address
 // that names another key, then a public key that is revoked or issued to another address (in the order Create and the
 // issue record write give them). publicKey is the key the endpoint will use; it is required. A caller that must write
-// something else first (an account record) calls it before that write. It returns a *Refusal, or another error when a
-// read failed.
+// something else first (an account record) calls it before that write. It returns a *Refusal, an *admin.NoRoomError
+// when the key's issue record has no room for another entry, or another error when a read failed.
 func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) error {
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("enroll: %w", err)
@@ -268,7 +269,7 @@ func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) e
 	case rec.Address != addr.Flat():
 		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
 	}
-	return nil
+	return d.Admin.CheckIssuedRoom(ctx, publicKey)
 }
 
 // Create enrolls the endpoint at r.Addr. A run that stopped part-way is finished by running it again with the same
@@ -396,10 +397,13 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 			if d.RevokeRecording != nil {
 				err = d.RevokeRecording(ctx, old, record)
 			} else {
-				err = d.Revoke(ctx, old)
+				err = d.Revoke(ctx, l, old)
+			}
+			if errors.Is(err, admin.ErrLockLost) { // the directory may name another key by now
+				return fmt.Errorf("enroll: this run did not cancel the old key %s...: %w", short(old), err)
 			}
 			if err != nil {
-				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
+				return fmt.Errorf("enroll: the old key %s... could not be cancelled, so the directory still names it: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
 				return err
