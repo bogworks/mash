@@ -69,7 +69,7 @@ type ClientOptions struct {
 	BeforeAck func(seq uint64)
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
 	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it. It works with verified discovery
-	// only (EnableVerifiedDiscovery).
+	// only (VerifyDiscovery).
 	EndDiscoveryWithContext bool
 	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
 	// state directory is an error.

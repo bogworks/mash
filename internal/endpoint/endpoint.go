@@ -1227,7 +1227,7 @@ func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 	return s.down, s.reconnects
 }
 
-// NameLost reports that the name TakeName took is lost; KeepName then returns why.
+// NameLost reports that the name TakeName took is lost; KeepName returns why, once.
 func (e *Endpoint) NameLost() bool { return e.leaseGone.Load() }
 
 // ClientState asks the NATS client whether the connection is up and how often it was made anew. Unlike ConnState it
