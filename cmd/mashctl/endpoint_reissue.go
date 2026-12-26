@@ -793,7 +793,8 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 	return cutoff, nil
 }
 
-// epBeforeKeepCheck is a test seam called right before checkKept takes the name's lock.
+// epBeforeKeepCheck is a test seam called right before checkKept, or a create that would keep its output, takes the
+// name's lock.
 var epBeforeKeepCheck func()
 
 // checkKept decides again, under the name's lock, whether the join file of an earlier run may stay. renew cancels a

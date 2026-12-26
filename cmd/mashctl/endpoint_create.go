@@ -749,11 +749,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		cutoff = after
 	}
-	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
-	if pendingKey != "" {
-		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
+	// stagedCutoff judges what was read of the staged key's revocations: the cutoff for its credentials, or the refusal.
+	stagedCutoff := func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) (time.Time, error) {
+		revoked, after, unsure, rerr := epRevokedBy(ctx, adm, addr, pendingKey, rev, rerr)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
+			return time.Time{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure, t.reissue)
@@ -761,12 +761,39 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if unsure.noRoom() {
 				e = e.WithWrap()
 			}
-			return t, epResult{}, e
+			return time.Time{}, e
 		}
 		if revoked {
-			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
+			return time.Time{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
+		}
+		return after, nil
+	}
+	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
+	if pendingKey != "" {
+		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pendingKey, revReadFull)
+		after, err := stagedCutoff(ctx, rev, rerr)
+		if err != nil {
+			return t, epResult{}, err
 		}
 		cutoff = after
+	}
+	// stillGood reads the revocations again under the name's lock, before an output with a credential issued at iat is
+	// kept: renew cancels a credential under that lock, so one may have ended since the first read. It sets cutoff.
+	stillGood := func(iat int64) (bool, error) {
+		if epBeforeKeepCheck != nil {
+			epBeforeKeepCheck()
+		}
+		var ferr error
+		err := epUnderNameLock(ctx, adm, cfg, env, servers, addr, pendingKey, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
+			cutoff, ferr = stagedCutoff(ctx, rev, rerr)
+		})
+		if ferr != nil {
+			return false, ferr
+		}
+		if err != nil {
+			return false, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed").WithHint(t.again)
+		}
+		return enroll.IssuedLater(iat, cutoff), nil
 	}
 	// A renewal since the output file was written cancelled its credential: that run is not finished, and the file, which
 	// holds the staged key, is replaced.
@@ -776,7 +803,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	}
 	// dropPending removes the staged key this run read when the refusal says it can never be used for this address.
 	dropPending := func(r *epRefusal) *epRefusal {
-		if pendingKey != "" && !dry && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) {
+		if pendingKey != "" && !dry && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) &&
+			epStagedPub(pending) == pendingKey { // never another run's key
 			os.Remove(pending)
 		}
 		return r
@@ -799,8 +827,17 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case user != pendingKey:
 			return refuse(dropPending(&epRefusal{enroll.CodeAddressTaken, ""}))
 		default:
-			os.Remove(pending)
-			return t, epResult{userPub: pendingKey}, nil
+			good, err := stillGood(outIat)
+			if err != nil {
+				return t, epResult{}, err
+			}
+			if good {
+				if epStagedPub(pending) == pendingKey { // another run may have staged a new key meanwhile
+					os.Remove(pending)
+				}
+				return t, epResult{userPub: pendingKey}, nil
+			}
+			credsArePending, replaceOut = false, true
 		}
 	}
 
@@ -868,6 +905,12 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, serr
 	}
 
+	// otherRun is the refusal when another run changed the output or the staged key since this one read them.
+	otherRun := func() (epTarget, epResult, error) {
+		return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
+			WithWrap().WithHint(t.again)
+	}
+
 	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
 	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
 	if outExisted && !credsArePending && !t.join {
@@ -905,8 +948,16 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		// run's is never removed.
 		_, perr := os.Lstat(pending)
 		ours := epStagedPub(pending) == pendingKey && (pendingKey != "" || errors.Is(perr, fs.ErrNotExist))
+		// The name's lock is taken inside the output's, the order of reissue and renew.
+		keep := user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff)
+		if keep {
+			if keep, err = stillGood(iat); err != nil {
+				return t, epResult{}, err
+			}
+			replaceOut = replaceOut || !keep
+		}
 		switch {
-		case user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff):
+		case keep:
 			if ours {
 				os.Remove(pending)
 			}
@@ -914,8 +965,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case uerr == nil && user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		case !ours || replaceOut && (cerr != nil || have != pendingKey):
-			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
-				WithWrap().WithHint(t.again)
+			return otherRun()
 		}
 	}
 
@@ -942,6 +992,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return fail("write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
 		}
 		defer clear(seed)
+		// The key this run read was judged above; another one, or a new one because the file went, is not used.
+		if pendingKey != "" && pub != pendingKey {
+			if madePending {
+				os.Remove(pending)
+			}
+			return otherRun()
+		}
 		// A pending file that appeared since the command looked is another run's: beside it the output is not replaced.
 		if outExisted && pendingKey == "" && !madePending {
 			return fail("file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath)))
