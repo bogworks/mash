@@ -111,12 +111,13 @@ func epRevokedBy(ctx context.Context, adm *admin.Admin, addr sap.Address, pub st
 
 // epUnderNameLock reads how every server revokes pub while it holds the name's lock of addr, and gives the answer to
 // judge under that lock: renew cancels a credential under it, so none is half done at the read. The error is the lock's.
+// The answer counts only if the error is nil, because the lock is checked after the judgment.
 func epUnderNameLock(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string,
 	judge func(context.Context, apply.KeyRevocationTimes, error)) error {
-	return adm.WithNameLock(ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+	return adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
 		rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
 		judge(ctx, rev, err)
-		return nil
+		return l.Check(ctx)
 	})
 }
 

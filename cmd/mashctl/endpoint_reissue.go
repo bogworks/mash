@@ -781,11 +781,11 @@ func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k
 			cutoff, f = epKeyRevokedFail(ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
 		}
 	})
-	if err != nil {
-		return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
-	}
 	if f != nil {
 		return f
+	}
+	if err != nil {
+		return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
 	}
 	k.cutoff = cutoff
 	if enroll.IssuedLater(k.iat, cutoff) {
