@@ -329,8 +329,11 @@ func TestTakenEndpointWithOutOfTheSameName(t *testing.T) {
 	rawStderr = true
 	t.Cleanup(func() { rawStderr = false })
 	_, se, code := h.run("endpoint", "create", a, "--out", a)
-	if want := "error: the endpoint already exists\n  " + a + "\n"; code != 1 || unkept(se) != want {
+	if want := "error: the endpoint already exists\n  " + a + "\n"; code != 1 || se != want {
 		t.Errorf("%d %q, want %q", code, se, want)
+	}
+	if !gone(t, a+".pending") {
+		t.Error("the refused run left its .pending file")
 	}
 }
 

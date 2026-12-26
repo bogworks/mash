@@ -140,8 +140,8 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 // epNoRoomFail is the refusal of a create or a reissue for a key that no server revokes and whose issue record has no
 // room for another entry, or nil when err is not an *admin.NoRoomError. With staged the key is the one in the file
 // pending, else a supplied one. reissue is the command to name when the endpoint has this key already, so that only a
-// reissue gives it another. In a bucket that mashctl init raises, that is the remedy.
-func epNoRoomFail(cfg config.Config, addr sap.Address, err error, pub, pending string, staged bool, reissue string) *epFail {
+// reissue gives it another; with staged it writes where pending is. In a bucket that mashctl init raises, that is the remedy.
+func epNoRoomFail(err error, pub, pending string, staged bool, reissue string) *epFail {
 	var full *admin.NoRoomError
 	if !errors.As(err, &full) {
 		return nil
@@ -160,14 +160,11 @@ func epNoRoomFail(cfg config.Config, addr sap.Address, err error, pub, pending s
 			f.hint = reissue
 		}
 	case reissue == "":
-		f.detail += "; remove that file, then run the same command again for a new key"
-		f.hint = "rm " + pending
+		f.detail += "; move that file aside, then run the same command again for a new key"
+		f.hint = epAsideHint(pending, "")
 	default:
-		f.hint = reissue
-		if cp, cerr := credsFileFor(cfg, addr); cerr == nil && pending == cp+".pending" { // a plain reissue reads that file
-			f.detail += "; remove that file, then get a new key with " + reissue
-			f.hint = "rm " + pending
-		}
+		f.detail += "; move that file aside, then get a new key with " + reissue
+		f.hint = epAsideHint(pending, reissue)
 	}
 	return f
 }
@@ -176,10 +173,9 @@ func epNoRoomFail(cfg config.Config, addr sap.Address, err error, pub, pending s
 func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 
 // epStagedUnsure is the detail and the hint for a staged key that epRevokedFor is unsure of. There is no hint with a
-// damaged or incomplete record, nor for epNoRoomRaised; the staged file is kept. A plain reissue
-// reads the pending file beside the endpoint's creds path and would refuse it again, so the person moves that file first; a
-// pending file beside a join file is not read by it.
-func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure epUnsure, reissue string) (detail, hint string) {
+// damaged or incomplete record, nor for epNoRoomRaised; the staged file is kept. Every run would read that file and
+// refuse it again, so the hint moves it aside and runs next, which makes a new key.
+func epStagedUnsure(pending string, unsure epUnsure, next string) (detail, hint string) {
 	detail = epUnsureDetail("the staged key "+pending, unsure)
 	switch unsure {
 	case epBadRecord, epNoRoomRaised:
@@ -187,9 +183,5 @@ func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure 
 	case epNoRoom:
 		return detail, setupFix
 	}
-	hint = reissue
-	if cp, err := credsFileFor(cfg, addr); err == nil && pending == cp+".pending" {
-		detail += "; that file was kept: move it aside, then get a new key"
-	}
-	return detail, hint
+	return detail + "; that file was kept: move it aside, then get a new key", epAsideHint(pending, next)
 }

@@ -148,10 +148,112 @@ func epOldLockFail(lockPath string) error {
 		"another run is writing, or an older mash left a lock directory; if no run is going, remove it once:", lockPath)
 }
 
-// epStagedRevoked is the refusal for the staged key at pending that was revoked. The file is kept.
-func epStagedRevoked(pending string) error {
+// epStagedRevoked is the refusal for the staged key at pending that was revoked. The file is kept, and the hint moves it
+// aside and runs the same command (again).
+func epStagedRevoked(pending, again string) error {
 	return pathFail("the staged key %s was revoked; it was kept: move it aside and run again",
-		"the staged key was revoked; it was kept: move it aside and run again:", pending)
+		"the staged key was revoked; it was kept: move it aside and run again:", pending).WithHint(epAsideHint(pending, again))
+}
+
+// epOthersFile reports whether <out>.pending is there and is not the marker of a rotation of addr to pub.
+func epOthersFile(outPath string, addr sap.Address, pub string) bool {
+	if _, err := os.Lstat(outPath + ".pending"); err != nil {
+		return false
+	}
+	ok, _ := epMarkerMatches(outPath, pub, addr)
+	return !ok
+}
+
+// epOthersPending is the refusal of a create or reissue with --public-key beside a <out>.pending that is not the marker
+// of this rotation, or nil. A staged key is finished by a reissue that makes its own key (reissueOut), with a file at the
+// output path moved aside first. A marker holds no secret, and only the public key file of its run finishes it: it is
+// moved aside, and the same command (again) runs.
+// A create passes keyOf, the directory's user key of an address (a reissue passes nil): with no endpoint a staged key
+// is moved aside, and a marker whose key the directory names is left for its reissue, which is the hint.
+func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, keyOf func(sap.Address) (string, error)) error {
+	if !epOthersFile(outPath, addr, pub) {
+		return nil
+	}
+	pending := outPath + ".pending"
+	refusal := func(hint string) error {
+		return pathFail("%s is another run's staged key or marker; it was kept and nothing was changed",
+			"another run's staged file: it was kept and nothing was changed", pending).WithHint(hint)
+	}
+	unread := func(err error) error {
+		return cliframe.Failf("%s; nothing was changed", admin.RewordUnavailable(err.Error())).WithWrap().WithHint(again)
+	}
+	aside := epAsideHint(pending, again)
+	if staged := epStagedPub(pending); staged != "" {
+		if keyOf != nil {
+			switch key, err := keyOf(addr); {
+			case err != nil:
+				return unread(err)
+			case key == "":
+				return refusal(aside)
+			}
+		}
+		if _, err := os.Lstat(outPath); err == nil && !epOutHolds(outPath, addr, true, staged) {
+			return refusal(epAsideHint(outPath, reissueOut))
+		}
+		return refusal(reissueOut)
+	}
+	mpub, maddr, ok := epReadMarker(pending)
+	if !ok || keyOf == nil {
+		return refusal(aside)
+	}
+	key, err := keyOf(maddr)
+	switch {
+	case err != nil:
+		return unread(err)
+	case key != mpub:
+		return refusal(aside)
+	}
+	// reissueOut names addr once; the public key file's name is not known.
+	finish := strings.Replace(reissueOut, " "+addr.String(), " "+maddr.String(), 1) + " --public-key PATH"
+	if _, err := os.Lstat(outPath); err == nil {
+		if _, ours := epMarkedJoin(outPath, mpub, maddr); !ours {
+			finish = epAsideHint(outPath, finish)
+		}
+	}
+	return pathFail("%s is the file of a stopped reissue, which that reissue finishes; nothing was changed",
+		"a stopped reissue's file, that reissue finishes it; nothing was changed:", pending).WithHint(finish)
+}
+
+// epReadMarker is the public key and the address the rotation marker at pending names; ok is false for any other file.
+func epReadMarker(pending string) (pub string, addr sap.Address, ok bool) {
+	if fi, err := os.Lstat(pending); err != nil || !fi.Mode().IsRegular() {
+		return "", addr, false
+	}
+	b, err := os.ReadFile(pending)
+	if err != nil {
+		return "", addr, false
+	}
+	defer clear(b)
+	lines := strings.Split(string(b), "\n")
+	if len(lines) < 3 || !nkeys.IsValidPublicUserKey(lines[0]) {
+		return "", addr, false
+	}
+	if addr, err = sap.ParseAddress(lines[1]); err != nil {
+		return "", addr, false
+	}
+	ok = bytes.Equal(b, epMarker(lines[0], addr, false)) || bytes.Equal(b, epMarker(lines[0], addr, true))
+	if !ok {
+		return "", addr, false
+	}
+	return lines[0], addr, true
+}
+
+// epPendingLeft is the failure of a create or reissue (done says which) that wrote the output and could not remove
+// <out>.pending. It is no success: the next reissue would finish with the key left there instead of making a new one.
+// bak is where the file that was at the output path went, if one was moved.
+func epPendingLeft(addr sap.Address, done, outPath, bak string, err error) error {
+	pending := outPath + ".pending"
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err // the path is named already
+	}
+	return cliframe.Failf("endpoint %s was %s and %s was written, but %s could not be removed: %v%s",
+		addr, done, outPath, pending, err, oldFileNote(bak)).WithWrap().WithHint(epAsideHint(pending, ""))
 }
 
 // epAtRemove is a test seam called right before epRemovePending removes the file (removed false) and right after.
@@ -161,21 +263,27 @@ var epAtRemove func(removed bool)
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
 // true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
 // superseded run, whose key is dead, the file of its key. Else the run made or resumes the file, and it goes once the
-// output, read back, holds the key. Every other run keeps it.
-func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) {
+// output, read back, holds the key. Every other run keeps it. The error is that of the removal: a run that succeeded
+// reports it (epPendingLeft), and a refused one names the file that is still there (epNoteKept).
+func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) error {
 	pending := outPath + ".pending"
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
-		return
+		return nil
 	}
-	if drop || epOutHolds(outPath, addr, join, pub) {
-		if epAtRemove != nil {
-			epAtRemove(false)
-		}
-		os.Remove(pending)
-		if epAtRemove != nil {
-			epAtRemove(true)
-		}
+	if !drop && !epOutHolds(outPath, addr, join, pub) {
+		return nil
 	}
+	if epAtRemove != nil {
+		epAtRemove(false)
+	}
+	err := os.Remove(pending)
+	if epAtRemove != nil {
+		epAtRemove(true)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // epOutHolds reports whether the file at path holds a credential of the key pub for addr: the creds file, or with join
@@ -295,7 +403,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
-		if f.hint == "" && !f.again {
+		if f.hint == "" && !f.again || f.code == "creds_mismatch" || f.code == "creds_unreadable" {
 			if hint := epKeptHint(t, f.code, ""); hint != "" {
 				e = e.WithHint(hint)
 			}
@@ -769,17 +877,8 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			}
 		}
 		// Only this rotation's own marker may be at the pending path: anything else is another run's.
-		if _, err := os.Lstat(pending); err == nil {
-			if ok, _ := epMarkerMatches(outPath, pub, addr); !ok {
-				// A staged key is finished by a reissue that makes its own key. A marker holds no secret, and only the
-				// public key file of its run finishes it: it is moved aside.
-				hint := epAsideHint(pending, r.again)
-				if epStagedPub(pending) != "" {
-					hint = r.reissueOut
-				}
-				return k, &epFail{bare: pathFail("%s is another run's staged key or marker; it was kept and nothing was changed",
-					"another run's staged file: it was kept and nothing was changed", pending).WithHint(hint)}
-			}
+		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, nil); err != nil {
+			return k, &epFail{bare: err}
 		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
@@ -871,11 +970,11 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 		return time.Time{}, epStagedUnknown(pending, err)
 	}
 	if unsure != epSure {
-		detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
+		detail, hint := epStagedUnsure(pending, unsure, r.reissueOut)
 		return cutoff, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom(), noRoom: unsure.noRoom()}
 	}
 	if revoked {
-		return time.Time{}, &epFail{bare: epStagedRevoked(pending)}
+		return time.Time{}, &epFail{bare: epStagedRevoked(pending, r.again)}
 	}
 	return cutoff, nil
 }
@@ -927,7 +1026,7 @@ func (r *epRun) noRoom(addr sap.Address, pub, pending string, staged bool) *epFa
 	if err == nil {
 		return nil
 	}
-	if f := epNoRoomFail(r.cfg, addr, err, pub, pending, staged, ""); f != nil {
+	if f := epNoRoomFail(err, pub, pending, staged, ""); f != nil {
 		ref, rerr := epIssuedRefusal(r.ctx, r.adm, addr, pub)
 		switch {
 		case rerr != nil:
@@ -1333,7 +1432,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		// Another run took the last room since look asked. The write refused: the old key is not cancelled. A staged key
 		// stays: it may be the only copy of the live key's seed.
-		if f := epNoRoomFail(r.cfg, addr, err, pub, pending, makeKey, ""); f != nil {
+		if f := epNoRoomFail(err, pub, pending, makeKey, ""); f != nil {
 			if !makeKey {
 				undoMade()
 			}
@@ -1441,7 +1540,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run
 	// stopped before this point finds it and finishes without revoking the key it installed.
-	epRemovePending(outPath, addr, r.join, res.PublicKey, false)
+	if err := epRemovePending(outPath, addr, r.join, res.PublicKey, false); err != nil {
+		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, err)}
+	}
 	if bak != "" {
 		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error
 	}

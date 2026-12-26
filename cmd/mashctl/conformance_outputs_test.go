@@ -762,6 +762,42 @@ func init() {
 		beside(t, "acme.demo.bob.join.pending", aSeed)
 		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", "acme.demo.bob.join")}
 	})
+	reg("endpoint create --public-key, and the .pending file is not this rotation's marker", func(t *testing.T) confOutRun {
+		inTmp(t)
+		keepFolds(t) // the path stands on a line of its own
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		_, pub, _ := epKey(t, t.TempDir(), "bob")
+		beside(t, "acme.demo.bob.join.pending", aSeed)
+		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob", "--public-key", pub, "--out", "acme.demo.bob.join")}
+	})
+	stuck := func(t *testing.T, verb string) confOutRun {
+		t.Helper()
+		inTmp(t)
+		w := newConfWorld(t, true)
+		if verb == "reissue" {
+			w.do("endpoint", "create", "acme.demo.bob")
+		}
+		// a folder that is not empty stands in for a file that cannot be removed
+		epAtRemove = func(removed bool) {
+			if removed {
+				return
+			}
+			mustMove(t, "acme.demo.bob.join.pending", "was.pending")
+			if err := os.Mkdir("acme.demo.bob.join.pending", 0o700); err != nil {
+				t.Fatal(err)
+			}
+			beside(t, "acme.demo.bob.join.pending/x", "")
+		}
+		t.Cleanup(func() { epAtRemove = nil })
+		return confOutRun{ran: w.run("endpoint", verb, "acme.demo.bob", "--out", "acme.demo.bob.join")}
+	}
+	reg("endpoint create The .pending file cannot be removed", func(t *testing.T) confOutRun {
+		return stuck(t, "create")
+	})
+	reg("endpoint reissue The .pending file cannot be removed", func(t *testing.T) confOutRun {
+		return stuck(t, "reissue")
+	})
 	outLocked := func(t *testing.T, verb string) confOutRun {
 		t.Helper()
 		inTmp(t)

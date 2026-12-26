@@ -145,14 +145,17 @@ type epTarget struct {
 	reissue string // the reissue command a refusal of a key names
 	// reissueOut is the reissue command that finishes with <outPath>.pending: it keeps --out and --dry-run.
 	reissueOut string
-	addr       sap.Address
-	cfg        config.Config
-	base       joinBase
-	join       bool   // --out: write a join file, install nothing here
-	makeKey    bool   // no --public-key: the key pair is made here
-	pub        string // the public key --public-key names
-	outPath    string // the join file with --out, else the creds file in the config folder
-	again      string // the command that finishes a run that did part of its work
+	pubFile    string // the --public-key value
+	// keyOf is the directory's user key of an address, "" for one with no endpoint. Only a create has it.
+	keyOf   func(sap.Address) (string, error)
+	addr    sap.Address
+	cfg     config.Config
+	base    joinBase
+	join    bool   // --out: write a join file, install nothing here
+	makeKey bool   // no --public-key: the key pair is made here
+	pub     string // the public key --public-key names
+	outPath string // the join file with --out, else the creds file in the config folder
+	again   string // the command that finishes a run that did part of its work
 
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
 	nextSetServer bool   // the flag gave a server value that cannot be printed: say to set MASH_SERVER
@@ -258,6 +261,17 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 		finish = append(finish, "--dry-run")
 	}
 	t.reissueOut = in.cmd(finish...)
+	t.pubFile = pk
+	if verb == "create" {
+		t.keyOf = func(a sap.Address) (string, error) { // for a hint: it connects by itself, some refusals come before
+			adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
+			if err != nil {
+				return "", err
+			}
+			defer closeAdmin()
+			return epEndpointKey(ctx, adm, a)
+		}
+	}
 	if pk != "" {
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
@@ -723,6 +737,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	}
 	defer closeAdmin()
 	servers := serverCount(cfg)
+	// Live and dry run, before anything is written: a --public-key run beside another run's .pending is refused.
+	if !t.makeKey {
+		keyOf := func(a sap.Address) (string, error) { return epEndpointKey(ctx, adm, a) }
+		if err := epOthersPending(outPath, addr, pub, t.again, t.reissueOut, keyOf); err != nil {
+			return t, epResult{}, err
+		}
+	}
 
 	// A creds file in the config folder for an address that is taken or deleted is that address's own: say so. A file
 	// there for an address with no record is nobody's and is backed up when the new creds are written. This needs the
@@ -784,7 +805,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return time.Time{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
-			detail, hint := epStagedUnsure(cfg, addr, pending, unsure, t.reissue)
+			next := t.reissueOut
+			if key, err := epEndpointKey(ctx, adm, addr); err == nil && key == "" {
+				next = t.again // there is no endpoint to reissue: the same command makes a new key
+			}
+			detail, hint := epStagedUnsure(pending, unsure, next)
 			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 			if unsure.noRoom() {
 				e = e.WithWrap()
@@ -792,7 +817,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return time.Time{}, e
 		}
 		if revoked {
-			return time.Time{}, epStagedRevoked(pending)
+			return time.Time{}, epStagedRevoked(pending, t.again)
 		}
 		return after, nil
 	}
@@ -852,7 +877,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 				return t, epResult{}, err
 			}
 			if good {
-				epRemovePending(outPath, addr, t.join, pendingKey, false)
+				if err := epRemovePending(outPath, addr, t.join, pendingKey, false); err != nil {
+					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", err)
+				}
 				return t, epResult{userPub: pendingKey}, nil
 			}
 			credsArePending, replaceOut = false, true
@@ -864,8 +891,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		reissue := ""
 		if user, _, uerr := adm.UserOf(ctx, addr); uerr == nil && user == pub {
 			reissue = t.reissue
+			if t.makeKey {
+				reissue = t.reissueOut
+			}
 		}
-		return epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
+		return epNoRoomFail(err, pub, pending, t.makeKey, reissue)
 	}
 
 	if dry {
@@ -1043,7 +1073,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
 		}
 		if t.makeKey {
-			epRemovePending(outPath, addr, t.join, res.PublicKey, false)
+			if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
+				return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, err)
+			}
 		}
 		if bak != "" {
 			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
@@ -1095,17 +1127,38 @@ func epKeptHint(t epTarget, code, stale string) string {
 	if _, err := os.Lstat(pending); err != nil {
 		return ""
 	}
+	marked, _ := epMarkerMatches(t.outPath, t.pub, t.addr)
+	// The hint epOthersPending gives: a create asks the directory, so that it names no reissue of an endpoint that is
+	// not there, and no move of a marker whose reissue can still finish.
+	others := func() string {
+		var e *cliframe.Error
+		if errors.As(epOthersPending(t.outPath, t.addr, t.pub, t.again, t.reissueOut, t.keyOf), &e) {
+			return e.Hint
+		}
+		return ""
+	}
 	switch code {
 	case "file_exists", "creds_exists": // the file at the output path is not of the run that .pending is of
+		if !t.makeKey && epOthersFile(t.outPath, t.addr, t.pub) {
+			return others() // moving the output aside alone would leave the file refused
+		}
 		if !t.join && stale != "" {
-			// creds of this address with another key: the endpoint was reissued since, and reissue replaces them
+			// creds of this address with another key: the endpoint was reissued since, and reissue replaces them. With
+			// no endpoint they are left over, and are moved aside.
 			if _, _, err := epOutUser(t.outPath, t.addr, false); err == nil {
-				return t.reissueOut
+				if key, err := t.keyOf(t.addr); err != nil || key != "" {
+					return t.reissueOut
+				}
 			}
 		}
 		return epAsideHint(t.outPath, t.again)
+	case "creds_mismatch", "creds_unreadable": // a reissue: the creds file is in the way of the run that finishes
+		return epAsideHint(t.outPath, t.again)
 	case enroll.CodeAddressTaken:
 		if stale == "" {
+			if !t.makeKey && marked { // the reissue with this public key finishes the marker
+				return t.reissueOut + " " + flagWord("--public-key", t.pubFile, "PATH")
+			}
 			return epAsideHint(pending, "")
 		}
 		// The directory names another key, so the staged one is not the endpoint's: reissue takes it as the new key.
@@ -1115,16 +1168,41 @@ func epKeptHint(t epTarget, code, stale string) string {
 		return t.reissueOut
 	case enroll.CodeKeyRetired: // neither create nor reissue can use the address again
 		return epAsideHint(pending, "")
+	case enroll.CodePublicKeyIssued, enroll.CodeKeyRevoked, enroll.CodeKeyUnknown:
+		if t.makeKey && epStagedPub(pending) != "" { // the staged key cannot be used: the same command makes a new one
+			return epAsideHint(pending, t.again)
+		}
 	}
 	return ""
 }
 
-// epAsideHint is the command that moves the file at path aside, then runs then when it is set.
+// epEndpointKey is the user key the directory names for a, "" for an address with no endpoint, a deleted one included.
+func epEndpointKey(ctx context.Context, adm *admin.Admin, a sap.Address) (string, error) {
+	burned, err := adm.IsBurned(ctx, a)
+	if err != nil || burned {
+		return "", err
+	}
+	user, _, err := adm.UserOf(ctx, a)
+	if errors.Is(err, admin.ErrNoRecord) {
+		return "", nil
+	}
+	return user, err
+}
+
+// epAsideHint is the command that moves the file at path aside, to the first of path.old, path.old.1, path.old.2 and on
+// that is free, then runs then when it is set.
 func epAsideHint(path, then string) string {
 	if strings.HasPrefix(path, "-") {
 		path = "./" + path // or mv would read it as a flag
 	}
-	cmd := "mv -n " + againWord(path, "PATH") + " " + againWord(path+".old", "PATH.old")
+	aside := path + ".old"
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(aside); err != nil {
+			break
+		}
+		aside = fmt.Sprintf("%s.old.%d", path, n)
+	}
+	cmd := "mv -n " + againWord(path, "PATH") + " " + againWord(aside, "PATH.old")
 	if then != "" {
 		cmd += " && " + then
 	}

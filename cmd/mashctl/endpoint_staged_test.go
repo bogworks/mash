@@ -116,7 +116,8 @@ func TestEndpointCreateStagedKeyRevoked(t *testing.T) {
 	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
 	before := epSnapshot(t, h, h.dir)
 	so, se, code := h.run(args...)
-	if code != 1 || so != "" || strings.Join(strings.Fields(se), "") != strings.Join(strings.Fields("error: the staged key was revoked; it was kept: move it aside and run again: "+pending), "") {
+	if code != 1 || so != "" || strings.Join(strings.Fields(se), "") != strings.Join(strings.Fields("error: the staged key was revoked; it was kept: move it aside and run again: "+pending+
+		" hint: mv -n "+pending+" "+pending+".old && mashctl "+strings.Join(args, " ")), "") {
 		t.Fatalf("revoked: %d %q %q", code, so, se)
 	}
 	if epSnapshot(t, h, h.dir) != before {
@@ -177,6 +178,9 @@ func TestEndpointCreateRefusalKeepsPending(t *testing.T) {
 	if code != 1 || unhinted(se) != "error: "+taken.String()+" already exists\n" || gone(t, h.creds(taken)+".pending") {
 		t.Fatalf("taken: %d %q %q", code, so, se)
 	}
+	if !namesKept(se, h.creds(taken)+".pending") {
+		t.Errorf("taken: the kept file is not named: %q", se)
+	}
 
 	burned := ad("t2")
 	h.seed(burned)
@@ -189,6 +193,9 @@ func TestEndpointCreateRefusalKeepsPending(t *testing.T) {
 	so, se, code = h.run(args(burned)...)
 	if code != 1 || unhinted(se) != "error: "+burned.String()+" was deleted and its address cannot be used again\n" || gone(t, h.creds(burned)+".pending") {
 		t.Fatalf("burned: %d %q %q", code, so, se)
+	}
+	if !namesKept(se, h.creds(burned)+".pending") {
+		t.Errorf("burned: the kept file is not named: %q", se)
 	}
 }
 
