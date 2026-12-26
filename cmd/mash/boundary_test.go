@@ -11,6 +11,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
 	"github.com/bogworks/mash/internal/render"
@@ -279,7 +280,7 @@ func renderedUnits(t *testing.T, bodies []string) int {
 		m := endpoint.MailOf(e)
 		ms, ts = append(ms, m), append(ts, m.Trust)
 	}
-	text := endpoint.HookFrame("a", ts) + "\n" + render.HookBatch("a", "o", ms, 10, 1<<30)
+	text := delivery.HookFrame("a", ts) + "\n" + render.HookBatch("a", "o", ms, 10, 1<<30)
 	if strings.Contains(text, ", digest, ") {
 		t.Fatalf("calibration rendered a digest: %.200s", text)
 	}
