@@ -690,33 +690,7 @@ func scanConnections(ctx context.Context, nc *nats.Conn, account string, servers
 		return connScan{}, err
 	}
 	sc := connScan{Conns: conns}
-	answered := map[string]bool{}
-	var unreconciled, missing []string
-	for _, s := range conns {
-		answered[s.Name] = true
-		if s.Incomplete != "" {
-			unreconciled = append(unreconciled, s.Incomplete)
-		}
-	}
-	for _, n := range set.Names {
-		if !answered[n] {
-			missing = append(missing, n)
-		}
-	}
-	switch {
-	case !set.Complete(servers):
-		sc.Incomplete = set.Why(servers)
-	case len(missing) > 0:
-		sc.Incomplete = fmt.Sprintf("%d server(s) answered the ping but not the connection list: %s", len(missing), config.Clean(strings.Join(missing, ", ")))
-	}
-	if len(unreconciled) > 0 {
-		sc.Unsettled = sc.Incomplete == ""
-		why := strings.Join(unreconciled, "\n") // one line for each server
-		if sc.Incomplete != "" {
-			why = sc.Incomplete + "\n" + why
-		}
-		sc.Incomplete = why
-	}
+	sc.Incomplete, sc.Unsettled = set.WhyConnz(servers, conns)
 	return sc, nil
 }
 
