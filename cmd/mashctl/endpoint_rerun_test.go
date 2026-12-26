@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
@@ -423,10 +424,15 @@ func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 			a := ad("no-" + c.name)
 			args, out, pub := stoppedPublicKeyReissue(t, h, a)
 			c.change(t, a, out, pub)
+			want := existsErr(out)
+			if c.name == "no-marker" {
+				// With no .pending file the file there is not refused; the run stops because the key is the endpoint's.
+				want = "error: the public key is already this endpoint's key, so nothing would be rotated\nhint: mash key create --out NAME.seed\n"
+			}
 			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
 			for _, extra := range [][]string{nil, {"--dry-run"}} {
 				so, se, code := h.run(append(slices.Clone(args), extra...)...)
-				if code != 1 || so != "" || se != existsErr(out) {
+				if code != 1 || so != "" || se != want {
 					t.Fatalf("%v: %d %q %q", extra, code, so, se)
 				}
 			}
@@ -652,5 +658,102 @@ func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// otherKeyNow gives a another key in the directory, as a reissue on another host would.
+func otherKeyNow(h *fleetEnv, a sap.Address) {
+	rec, _ := h.record(a)
+	_, other := h.e.Mint(h.t, ad("other"))
+	if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, other); err != nil {
+		h.t.Error(err)
+	}
+}
+
+// A --public-key run that finishes a stopped one and is then overtaken removes its own join file and marker.
+func TestEndpointSupersededPublicKeyRerunRemovesItsFiles(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("overtaken-public")
+	args, out, _ := stoppedPublicKeyReissue(t, h, a)
+	epBeforeVerify = func() { otherKeyNow(h, a) }
+	t.Cleanup(func() { epBeforeVerify = nil })
+	so, se, code := h.run(append(args, "--json")...)
+	if code != 1 || se != "" || !strings.Contains(so, "another reissue changed") || !strings.Contains(so, "they were removed") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if !gone(t, out) {
+		t.Error("the join file stayed")
+	}
+	if !gone(t, out+".pending") {
+		t.Error("the marker stayed")
+	}
+}
+
+// Once the key is confirmed, a --public-key run removes its own marker only: another file there by then stays.
+func TestEndpointPublicKeyConfirmedLeavesAnotherPendingFile(t *testing.T) {
+	for name, held := range map[string]func(t *testing.T) []byte{
+		"marker of another address": func(t *testing.T) []byte {
+			pub, _, _ := epKey(t, t.TempDir(), "theirs")
+			return epMarker(pub, ad("elsewhere"), false)
+		},
+		"staged seed": func(*testing.T) []byte { return []byte(seedOf(nkeys.CreateUser)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("late-file")
+			h.seed(a)
+			_, file, _ := epKey(t, t.TempDir(), "k")
+			out := filepath.Join(t.TempDir(), "x.join")
+			theirs := held(t)
+			epBeforeVerify = func() { mustWrite(t, out+".pending", theirs) }
+			t.Cleanup(func() { epBeforeVerify = nil })
+			if so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", file); code != 0 {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if got, err := os.ReadFile(out + ".pending"); err != nil || !bytes.Equal(got, theirs) {
+				t.Errorf("the file was removed or changed: %v", err)
+			}
+		})
+	}
+}
+
+// A --public-key run over an old join file, stopped before the key is confirmed, has backed the file up. The same
+// command finishes it: the new join file stays as it is and no second backup is made.
+func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("over-old")
+	h.seed(a)
+	out := filepath.Join(t.TempDir(), "x.join")
+	reissue := func() []string {
+		_, file, _ := epKey(t, t.TempDir(), "k")
+		return []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+	}
+	if so, se, code := h.run(reissue()...); code != 0 {
+		t.Fatalf("first: %d %q %q", code, so, se)
+	}
+	old := mustRead(t, out)
+	args := reissue()
+	if code := killAt(h, &epBeforeVerify, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	baks := bakFiles(t, out)
+	if len(baks) != 1 || !bytes.Equal(mustRead(t, baks[0]), old) {
+		t.Fatalf("backups: %v", baks)
+	}
+	if gone(t, out+".pending") {
+		t.Fatal("the marker is gone")
+	}
+	was := mustRead(t, out)
+	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if !bytes.Equal(mustRead(t, out), was) {
+		t.Error("the join file changed")
+	}
+	if got := bakFiles(t, out); len(got) != 1 {
+		t.Errorf("backups: %v", got)
 	}
 }
