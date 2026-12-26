@@ -803,7 +803,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	}
 	// dropPending removes the staged key this run read when the refusal says it can never be used for this address.
 	dropPending := func(r *epRefusal) *epRefusal {
-		if pendingKey != "" && !dry && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) {
+		if pendingKey != "" && !dry && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) &&
+			epStagedPub(pending) == pendingKey { // never another run's key
 			os.Remove(pending)
 		}
 		return r
@@ -904,6 +905,12 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, serr
 	}
 
+	// otherRun is the refusal when another run changed the output or the staged key since this one read them.
+	otherRun := func() (epTarget, epResult, error) {
+		return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
+			WithWrap().WithHint(t.again)
+	}
+
 	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
 	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
 	if outExisted && !credsArePending && !t.join {
@@ -958,8 +965,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case uerr == nil && user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		case !ours || replaceOut && (cerr != nil || have != pendingKey):
-			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
-				WithWrap().WithHint(t.again)
+			return otherRun()
 		}
 	}
 
@@ -986,6 +992,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return fail("write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
 		}
 		defer clear(seed)
+		// The key this run read was judged above; another one, or a new one because the file went, is not used.
+		if pendingKey != "" && pub != pendingKey {
+			if madePending {
+				os.Remove(pending)
+			}
+			return otherRun()
+		}
 		// A pending file that appeared since the command looked is another run's: beside it the output is not replaced.
 		if outExisted && pendingKey == "" && !madePending {
 			return fail("file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath)))
