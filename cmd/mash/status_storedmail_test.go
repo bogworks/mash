@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/bogworks/mash/internal/config"
-	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/delivery"
 )
 
 // At a shell, mash status --detail and mash doctor show the skipped stored-mail scan when the scan is not done and the
@@ -20,10 +20,10 @@ func TestStatusDoctorShowASkippedStoredMailScan(t *testing.T) {
 	if err := os.MkdirAll(sp.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := endpoint.DirAccessible
-	t.Cleanup(func() { endpoint.DirAccessible = old })
+	old := delivery.DirAccessible
+	t.Cleanup(func() { delivery.DirAccessible = old })
 	writable := true
-	endpoint.DirAccessible = func(string) bool { return writable }
+	delivery.DirAccessible = func(string) bool { return writable }
 	dir := config.Tilde(sp.Dir)
 	text := "stored mail:    not checked: " + dir + " is not writable"
 	row := "stored mail  skip  not checked: " + dir + " is not writable"

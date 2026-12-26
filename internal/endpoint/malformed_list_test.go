@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -263,12 +264,12 @@ func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
 // A shell derives the skipped scan from the directory, with no record: the scan is not done and the directory is not
 // writable. The access check is replaced, as a chmod does not block a root test.
 func TestScanSkipOnDiskIsDerivedFromTheDirectory(t *testing.T) {
-	old := DirAccessible
-	t.Cleanup(func() { DirAccessible = old })
+	old := delivery.DirAccessible
+	t.Cleanup(func() { delivery.DirAccessible = old })
 	sp := spool.Spool{Dir: t.TempDir()}
 	list := filepath.Join(sp.Dir, malformedSeqsFile)
 	writable := true
-	DirAccessible = func(string) bool { return writable }
+	delivery.DirAccessible = func(string) bool { return writable }
 	if got := ScanSkipOnDisk(sp); got != "" {
 		t.Fatalf("writable, yet skipped: %q", got)
 	}
@@ -284,7 +285,7 @@ func TestScanSkipOnDiskIsDerivedFromTheDirectory(t *testing.T) {
 	}
 	// A directory not made yet is as writable as its nearest existing ancestor.
 	var asked string
-	DirAccessible = func(d string) bool { asked = d; return false }
+	delivery.DirAccessible = func(d string) bool { asked = d; return false }
 	if got := ScanSkipOnDisk(spool.Spool{Dir: filepath.Join(sp.Dir, "new", "deeper")}); got == "" || asked != sp.Dir {
 		t.Fatalf("missing dir: %q asked %q", got, asked)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/natsauth"
@@ -397,10 +398,10 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	// A shell has no record of its own and cannot see the session's host, so it asks the system, and only where the
 	// settings it can read (MASH_SPOOL_REQUIRED, MASH_SPOOL_FROM_START; the plugin sets the latter) mean mail is held
 	// without the spool: otherwise mail stays on the channel and is still delivered.
-	folderBroken := !h.session && shellErr == nil && (h.cfg.SpoolRequired || h.cfg.SpoolFromStart) && endpoint.SpoolFolderUnwritable(shellDir)
+	folderBroken := !h.session && shellErr == nil && (h.cfg.SpoolRequired || h.cfg.SpoolFromStart) && delivery.SpoolFolderUnwritable(shellDir)
 	// With neither setting visible, the shell cannot tell whether the session holds mail without the spool (the plugin sets
 	// MASH_SPOOL_FROM_START in the session), so it warns instead of failing; status is unaffected.
-	folderWarn := !h.session && shellErr == nil && !(h.cfg.SpoolRequired || h.cfg.SpoolFromStart) && endpoint.SpoolFolderUnwritable(shellDir)
+	folderWarn := !h.session && shellErr == nil && !(h.cfg.SpoolRequired || h.cfg.SpoolFromStart) && delivery.SpoolFolderUnwritable(shellDir)
 	switch {
 	case server.State == cmds.CheckFail:
 		rep.Checks = append(rep.Checks, skipped(cmds.CheckDelivery, "server"))
