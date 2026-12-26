@@ -340,3 +340,43 @@ func TestTakeNameAsTheSameSession(t *testing.T) {
 	}
 	wantHolds(t, f, e)
 }
+
+// A program that gives no identity, or that finds a holder that gave none, never takes the name over: the two have the
+// same parent here, as two programs under one session do. The identities are the ones the commands build.
+func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
+	for _, session := range []string{"sess-1", ""} {
+		id := ParentSession(session)
+		if id.PPID == "" || id.PStart == "" {
+			t.Fatalf("no parent identity: %+v", id)
+		}
+		none := SessionIdent{}
+		for _, tc := range []struct {
+			name          string
+			first, second *SessionIdent // nil: TakeName
+		}{
+			{"neither gives one", nil, nil},
+			{"the holder gave one", &id, nil},
+			{"the second gives one", nil, &id},
+			{"the holder gave an empty one", &none, &id},
+		} {
+			t.Run(tc.name+", session "+session, func(t *testing.T) {
+				f := newFixture(t, "a")
+				take := func(e *Endpoint, who *SessionIdent) error {
+					if who == nil {
+						return e.TakeName(context.Background())
+					}
+					return e.TakeNameAs(context.Background(), *who)
+				}
+				first, second := f.client(t, "a"), f.client(t, "a")
+				if err := take(first, tc.first); err != nil {
+					t.Fatal(err)
+				}
+				var held *LeaseHeldError
+				if err := take(second, tc.second); !errors.As(err, &held) || held.SameSession {
+					t.Fatalf("the second: %v", err)
+				}
+				wantHolds(t, f, first)
+			})
+		}
+	}
+}
