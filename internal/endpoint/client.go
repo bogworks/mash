@@ -59,7 +59,8 @@ type ClientOptions struct {
 	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
 	Log *log.Logger
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
-	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it.
+	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it. It works with verified discovery
+	// only (EnableVerifiedDiscovery).
 	EndDiscoveryWithContext bool
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
