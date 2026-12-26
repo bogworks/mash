@@ -27,6 +27,7 @@ import (
 type fakeIssues struct {
 	recs      map[string][]store.Issued // key -> history
 	truncated bool
+	pushedOut bool
 	records   int
 }
 
@@ -51,7 +52,7 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 		}
 		t.Latest = at
 	}
-	t.Revisions, t.Truncated = len(h), f.truncated
+	t.Revisions, t.Truncated, t.PushedOut = len(h), f.truncated, f.pushedOut
 	return t, true, nil
 }
 
@@ -455,6 +456,11 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	err = f.credStep()
 	if !errors.As(err, &r) || !strings.Contains(r.msg, "cap") {
 		t.Fatalf("truncated: %v", err)
+	}
+	f.issues.truncated, f.issues.pushedOut = false, true
+	err = f.credStep()
+	if !errors.As(err, &r) || !strings.Contains(r.msg, "holds entries the administrator did not") {
+		t.Fatalf("pushed out: %v", err)
 	}
 	if f.issues.records != 0 {
 		t.Error("a credential was recorded")

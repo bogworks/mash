@@ -589,6 +589,7 @@ type fakeIssued struct {
 	hist      map[string][]time.Time
 	histErr   map[string]error
 	truncated map[string]bool
+	pushedOut map[string]bool
 }
 
 func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.IssuedTimes, bool, error) {
@@ -599,7 +600,7 @@ func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.Is
 	if len(h) == 0 {
 		return admin.IssuedTimes{}, false, nil
 	}
-	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub]}
+	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub], PushedOut: f.pushedOut[pub]}
 	for _, x := range h {
 		if x.After(t.Max) {
 			t.Max = x
@@ -1294,6 +1295,19 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 				if !e.IssuedAt.Equal(t2) {
 					t.Errorf("UB IssuedAt %v, want %v", e.IssuedAt, t2)
 				}
+			}
+		}
+	})
+	t.Run("pushed out cannot be judged", func(t *testing.T) {
+		f := mk()
+		f.pushedOut = map[string]bool{"UA": true}
+		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range got {
+			if (e.PublicKey == "UA") != e.IssuedAt.IsZero() {
+				t.Errorf("%s: issue time %v", e.PublicKey, e.IssuedAt)
 			}
 		}
 	})
