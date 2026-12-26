@@ -1,1 +1,1 @@
-**A new credential is now taken when a folder on the way to the creds file is a symlink.** This is so for `/var` on macOS or a linked home or config folder. Before, mash waited for a lock it held itself and then reported that another writer had the file.
+**A new credential is now taken when a folder on the way to the creds file is a symlink.** This is so for `/var` on macOS or a linked home or config folder. Before, mash waited for a lock it held itself and then reported that another writer had the file. ([#3086](https://github.com/bogworks/mash/issues/3086))
