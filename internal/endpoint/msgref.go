@@ -6,14 +6,14 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/echo"
+	"github.com/bogworks/mash/internal/msgref"
 	"github.com/bogworks/mash/internal/render"
-	"github.com/bogworks/mash/internal/spool"
 )
 
 // MsgRef identifies one message of an endpoint's mail: the stream and the sequence in it. An endpoint reads one inbox
 // stream, so Stream is always "" and the message is shown and typed as a bare number, #5. It is the same type the spool
-// keys by.
-type MsgRef = spool.Ref
+// keys by (spool.Ref).
+type MsgRef = msgref.Ref
 
 // refOf is the identity of a delivered message.
 func refOf(m render.Mail) MsgRef { return MsgRef{Stream: m.Stream, Seq: m.Seq} }
