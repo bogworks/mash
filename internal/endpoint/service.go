@@ -130,6 +130,7 @@ func (e *Endpoint) send(p *openPrompt, data []byte, final bool, code, desc strin
 
 type service struct {
 	svc       micro.Service
+	agent     string // the agent name it was registered under
 	mu        sync.Mutex
 	prompts   map[string]*openPrompt
 	nonces    sapsdk.NonceSet
@@ -221,6 +222,10 @@ func (e *Endpoint) heartbeat() []byte {
 		Subject  string            `json:"subject"`
 		Metadata map[string]string `json:"metadata"`
 	}
+	agent := sap.AgentName
+	if s := e.svc(); s != nil {
+		agent = s.agent
+	}
 	b, _ := json.Marshal(struct {
 		Agent           string        `json:"agent"`
 		Owner           string        `json:"owner"`
@@ -230,7 +235,7 @@ func (e *Endpoint) heartbeat() []byte {
 		IntervalS       int           `json:"interval_s"`
 		ProtocolVersion string        `json:"protocol_version"`
 		Endpoints       map[string]ep `json:"endpoints"`
-	}{sap.AgentName, e.cfg.Owner, e.key, e.Instance(), time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+	}{agent, e.cfg.Owner, e.key, e.Instance(), time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 		int(HeartbeatInterval / time.Second), sap.ProtocolVersion, map[string]ep{
 			"prompt": {e.subj.Prompt, e.promptMetadata()},
 			"mail":   {e.subj.Mail, map[string]string{"durable": "true"}},
@@ -258,20 +263,30 @@ func (e *Endpoint) publishHeartbeat() {
 	}
 }
 
-// StartService registers this endpoint as a SAP 0.3 agent (spec 7.4) and
-// starts the signed heartbeat. Prompts that pass verification go to onPrompt.
+// Agent is the agent a service shows.
+type Agent struct {
+	Name, Description string
+}
+
+// StartService is StartServiceAs for Claude Code.
 func (e *Endpoint) StartService(ctx context.Context, onPrompt func(PromptEvent)) error {
-	idSig, err := e.sid.IDSig(sap.AgentName, e.ident.Owner, e.subj.Prompt)
+	return e.StartServiceAs(ctx, Agent{Name: sap.AgentName, Description: "Claude Code (mash): " + e.ident.String()}, onPrompt)
+}
+
+// StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
+// starts the signed heartbeat. Prompts that pass verification go to onPrompt.
+func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
+	idSig, err := e.sid.IDSig(agent.Name, e.ident.Owner, e.subj.Prompt)
 	if err != nil {
 		return err
 	}
-	s := &service{prompts: map[string]*openPrompt{}, nonces: sapsdk.NewNonceSet(2 * sapsdk.LiveSkew), startedAt: time.Now(), quit: make(chan struct{}), keepalive: PromptKeepalive, promptTimeout: PromptTimeout}
+	s := &service{agent: agent.Name, prompts: map[string]*openPrompt{}, nonces: sapsdk.NewNonceSet(2 * sapsdk.LiveSkew), startedAt: time.Now(), quit: make(chan struct{}), keepalive: PromptKeepalive, promptTimeout: PromptTimeout}
 	svc, err := micro.AddService(e.nc, micro.Config{
 		Name:        sap.ServiceName,
 		Version:     CurrentVersion(),
-		Description: "Claude Code (mash): " + e.ident.String(),
+		Description: agent.Description,
 		Metadata: map[string]string{
-			"agent": sap.AgentName, "owner": e.ident.Owner, "group": e.ident.Group, "instance": e.ident.Instance, "session": e.key,
+			"agent": agent.Name, "owner": e.ident.Owner, "group": e.ident.Group, "instance": e.ident.Instance, "session": e.key,
 			"protocol_version": sap.ProtocolVersion, "user_nkey": e.id.User, "account": e.id.Account,
 			"id_sig": idSig, "mail_subject": e.subj.Mail,
 		},
