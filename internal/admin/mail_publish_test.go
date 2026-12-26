@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 func TestPublishMailStoresHeadersAndBody(t *testing.T) {
@@ -76,5 +77,45 @@ func TestPublishMailDuplicateIDIsNotSent(t *testing.T) {
 		if err != nil || held != want {
 			t.Errorf("%s: held %v %v", body, held, err)
 		}
+	}
+}
+
+// Whoever may write to an inbox can store a message that reads like a server's answer. It neither hides the mail stored
+// before it nor stops the look for it, and it is not taken for that mail itself.
+func TestHasMailBesideMessagesThatAreNoMail(t *testing.T) {
+	e, a, js := setup(t)
+	ctx := context.Background()
+	provisionFor(t, e, a, "alpha")
+	addr := ep(t, "alpha")
+	ours := func(id string) nats.Header { return nats.Header{"Mash-Credential": {"1"}, "Nats-Msg-Id": {id}} }
+	raw := e.RawHeaderConn(t, e.AdminCreds, "o_dev_x")
+	start := time.Now()
+	if _, err := a.PublishMail(ctx, addr, ours("the-id"), []byte("real")); err != nil {
+		t.Fatal(err)
+	}
+	for name, h := range map[string]nats.Header{
+		"an old time":  {"Nats-Time-Stamp": {"2020-01-01T00:00:00Z"}},
+		"no time":      {"Nats-Time-Stamp": {"x"}},
+		"a number":     {"Nats-Sequence": {"x"}},
+		"another name": {"Nats-Subject": {"elsewhere"}},
+		"status 404":   {"Status": {"404"}},
+		"status 408":   {"Status": {"408"}},
+		"status 100":   {"Status": {"100"}},
+		"a bad line":   {"X": {"y" + testenv.RawHeader("\r\nab")}},
+	} {
+		if _, err := raw.RequestMsg(&nats.Msg{Subject: addr.MailSubject(), Header: h}, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if held, err := a.HasMail(ctx, addr, "Mash-Credential", "the-id", start, nil); !held || err != nil {
+			t.Errorf("after a message with %s: held %v, %v", name, held, err)
+		}
+	}
+	h := ours("other-id")
+	h["Nats-Subject"] = []string{addr.MailSubject()}
+	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: addr.MailSubject(), Header: h, Data: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := a.HasMail(ctx, addr, "Mash-Credential", "other-id", start, nil); held || err != nil {
+		t.Errorf("a message with a header only the server adds: held %v, %v", held, err)
 	}
 }

@@ -206,7 +206,7 @@ func newWorld(t *testing.T, names ...string) *world {
 func newWorldWith(t *testing.T, o testenv.Options, names ...string) *world {
 	t.Helper()
 	e := testenv.StartWith(t, o)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

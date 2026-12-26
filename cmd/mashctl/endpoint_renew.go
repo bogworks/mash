@@ -389,6 +389,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	// reissue and delete too, so no command is hinted for it. A run that signs is also refused when its one entry would
 	// leave the history not provably complete (a bucket with no history marker), covered or not: the old credential could
 	// not then be cancelled. Reissue still takes the key as it is now, so it is hinted.
+	if s.pendingIat == 0 && !times.Covered && times.PushedOut {
+		return s, r.refuse("the issue record of %s holds entries the administrator did not sign, and older ones may be gone, so an earlier credential cannot be ruled out; a reissue gives the endpoint a new key", addr).WithHint("mashctl endpoint reissue " + addr.String())
+	}
 	if s.pendingIat == 0 && !times.Covered && times.Truncated {
 		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key, the oldest may have been dropped, and none of them carries the newest issue time (an older mashctl wrote them), so renew, reissue and delete all refuse this key (see docs/mashctl.md)", addr, times.Limit)
 	}
@@ -425,7 +428,7 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 		return renewResult{}, epErrOf(addr, "no_account_key", err.Error())
 	}
 	announceTarget(cfg, env, stderr, in.detail)
-	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(in.flags["--dry-run"])); f != nil {
 			return renewResult{}, f
@@ -787,7 +790,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 	at := time.Unix(res.iat-1, 0).UTC()
 	// The issue record must hold no credential of the key dated after the new one (ADR 0115): checked at the new
 	// credential's own time, since the record holds that credential too and the revocation time is one second before it.
-	if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: res.pub}}, time.Unix(res.iat, 0), r.stderr); err != nil {
+	if _, err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: res.pub, Kept: true}}, time.Unix(res.iat, 0), r.stderr); err != nil {
 		return 0, cliframe.Failf("%v", err).WithHint(again).WithWrap()
 	}
 	if err := l.Check(ctx); err != nil {

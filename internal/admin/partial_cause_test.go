@@ -72,9 +72,11 @@ func TestPartialCauseLockExpiring(t *testing.T) {
 	wantCause(t, err, "its lock was lost")
 }
 
-func TestPartialCauseRecordCouldNotBeRead(t *testing.T) {
-	_, err := partialWith(t, func(js jetstream.JetStream, _ string) { corruptRecord(t, js, "w") }, false)
-	wantCause(t, err, "its record could not be read")
+// A record that is damaged once the key is revoked does not hold the removal up.
+func TestRecordDamagedAfterTheRevocation(t *testing.T) {
+	if _, err := partialWith(t, func(js jetstream.JetStream, _ string) { corruptRecord(t, js, "w") }, false); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPartialCauseRecordChanged(t *testing.T) {

@@ -252,18 +252,7 @@ func (r *runner) upgrade(s *stepCtx, p *persona, order []string, mailFrom *perso
 				targets = append(targets, r.personas["admin"])
 			}
 			for _, t := range targets {
-				mark := len(r.mir.requests())
-				res := r.install(t, filepath.Join(r.cand.dir, "install.sh"), "v"+newVer, r.mir.base, false)
-				s.ok(res.ok(), t.name+": install.sh v"+newVer+" without gh exits 0", "exit %d", res.Code)
-				s.ok(strings.Contains(res.Out, ghMissingWarning), t.name+": install.sh printed the warning that gh was not found", "")
-				got := map[string]string{}
-				for _, n := range []string{"mash", "mashctl"} {
-					got[n], _ = fileSHA(t.bin(n))
-					want := r.cand.hashes[release.Binary{Program: n, Target: release.Target{GOOS: r.goos, GOARCH: r.goarch}}]
-					s.ok(got[n] == want, t.name+": installed "+n+" is the candidate build", "installed %s, built %s", got[n], want)
-				}
-				fetched := r.mir.requestedFiles(mark)
-				s.ok(contains(fetched, "SHA256SUMS"), t.name+": install.sh fetched SHA256SUMS from the mirror", "fetched %v", fetched)
+				r.installCandidate(s, t)
 			}
 			r.checkServedSums(s)
 		case actPlugins:
@@ -311,6 +300,23 @@ func contains(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// installCandidate installs the candidate for t from the mirror and checks what was installed.
+func (r *runner) installCandidate(s *stepCtx, t *persona) {
+	newVer := r.cfg.version
+	mark := len(r.mir.requests())
+	res := r.install(t, filepath.Join(r.cand.dir, "install.sh"), "v"+newVer, r.mir.base, false)
+	s.ok(res.ok(), t.name+": install.sh v"+newVer+" without gh exits 0", "exit %d", res.Code)
+	s.ok(strings.Contains(res.Out, ghMissingWarning), t.name+": install.sh printed the warning that gh was not found", "")
+	got := map[string]string{}
+	for _, n := range []string{"mash", "mashctl"} {
+		got[n], _ = fileSHA(t.bin(n))
+		want := r.cand.hashes[release.Binary{Program: n, Target: release.Target{GOOS: r.goos, GOARCH: r.goarch}}]
+		s.ok(got[n] == want, t.name+": installed "+n+" is the candidate build", "installed %s, built %s", got[n], want)
+	}
+	fetched := r.mir.requestedFiles(mark)
+	s.ok(contains(fetched, "SHA256SUMS"), t.name+": install.sh fetched SHA256SUMS from the mirror", "fetched %v", fetched)
 }
 
 // checkServedSums fetches SHA256SUMS from the mirror like a client would and holds it to the candidate's digests.

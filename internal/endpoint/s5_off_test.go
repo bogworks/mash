@@ -2,13 +2,12 @@ package endpoint
 
 // The 0.5.x regression of S5: with the switch off (s5Switch nil, which is the state of a test process and was that of every 0.5.x command; the shipped mash
 // sets it at startup, see cmd/mash/s5wire.go), discovery is main's own.
-// Presence uses the client's NewInbox for its reply subject, the recipient discovery of prompt takes the first answer
-// that names the prompt subject (with no directory record read), and nothing is counted.
+// The recipient discovery of prompt takes the first answer that names the prompt subject (with no directory record
+// read), and nothing is counted.
 
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +29,7 @@ func TestS5Off_DiscoveryIsMains(t *testing.T) {
 	}
 	t.Cleanup(alice.Close)
 
-	// presence: the reply subject is the one NewInbox gives (prefix and one nuid token)
+	// presence: the reply subject is secretInbox's, as with the switch on
 	if err := alice.awaitPresence(context.Background(), alice.startPresence()); err != nil {
 		t.Fatal(err)
 	}
@@ -41,11 +40,8 @@ func TestS5Off_DiscoveryIsMains(t *testing.T) {
 		}
 		return reply != ""
 	})
-	if want := len(alice.nc.NewInbox()); len(reply) != want {
-		t.Errorf("the presence reply subject %q is %d long, want %d (the length NewInbox gives)", reply, len(reply), want)
-	}
-	if tok := reply[strings.LastIndex(reply, ".")+1:]; len(tok) != 22 {
-		t.Errorf("the presence reply token %q is %d characters, want the 22 of a nuid", tok, len(tok))
+	if _, problem := s5Layout(z.alice, reply); problem != "" {
+		t.Error(problem)
 	}
 
 	// a forged answer is judged as main judges it, and nothing is counted

@@ -483,7 +483,7 @@ func TestMountRefusesIncompleteOptions(t *testing.T) {
 func TestDirectoryResolver(t *testing.T) {
 	e := testenv.Start(t)
 	ctx := context.Background()
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,15 +498,7 @@ func TestDirectoryResolver(t *testing.T) {
 	if _, err := adm.Provision(ctx, id, user, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	js, err := jetstream.New(e.Conn(t, e.AdminCreds))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolve := DirectoryResolver(kv, 0)
+	resolve := DirectoryResolver(e.Conn(t, e.AdminCreds), e.Account, 0)
 	if a, ok, err := resolve(ctx, user); err != nil || !ok || a != "r.o.a" {
 		t.Fatalf("new form: %q %v %v", a, ok, err)
 	}
@@ -520,7 +512,7 @@ func TestDirectoryResolver(t *testing.T) {
 func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	e := testenv.Start(t)
 	ctx := context.Background()
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +531,7 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +542,7 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	old := warnOut
 	warnOut = &buf
 	t.Cleanup(func() { warnOut = old })
-	resolve := DirectoryResolver(kv, time.Nanosecond)
+	resolve := DirectoryResolver(e.Conn(t, e.AdminCreds), e.Account, time.Nanosecond)
 	for i := 0; i < 2; i++ {
 		if a, ok, err := resolve(ctx, user); err != nil || !ok || a != "r.o.a" {
 			t.Fatalf("good record: %q %v %v", a, ok, err)
@@ -558,6 +550,64 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	}
 	if strings.Count(buf.String(), "skipping directory record junk_key") != 1 {
 		t.Fatalf("warnings %q, want one naming junk_key", buf.String())
+	}
+}
+
+// An entry that the administrator did not sign gives no key an address, and takes none from the endpoint that has it.
+func TestDirectoryResolverSkipsAnUnsignedEntry(t *testing.T) {
+	e := testenv.Start(t)
+	ctx := context.Background()
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adm.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := sap.NewAddress("r", "o", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, user := e.Mint(t, id)
+	if _, err := adm.Provision(ctx, id, user, e.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sap.NewAddress("r", "o", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stranger := e.Mint(t, other)
+	js, err := jetstream.New(e.Conn(t, e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(ctx, store.DirectoryBucket) // not testenv.Directory: that one signs
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := kv.Get(ctx, id.Flat())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]string{"b": user, "c": stranger} { // the first would make the user's address ambiguous
+		v := strings.NewReplacer(user, key, "r_o_a", "r_o_"+name, "r.o.a", "r.o."+name, `"a"`, `"`+name+`"`).Replace(string(real.Value()))
+		if _, err := kv.Put(ctx, "r_o_"+name, []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ParseRecord("r_o_"+name, []byte(v)); err != nil {
+			t.Fatalf("the test needs an entry that only lacks the signature: %v", err)
+		}
+	}
+	var buf bytes.Buffer
+	old := warnOut
+	warnOut = &buf
+	t.Cleanup(func() { warnOut = old })
+	resolve := DirectoryResolver(e.Conn(t, e.AdminCreds), e.Account, 0)
+	if a, ok, err := resolve(ctx, user); err != nil || !ok || a != "r.o.a" {
+		t.Errorf("the endpoint's key: %q %v %v", a, ok, err)
+	}
+	if a, ok, err := resolve(ctx, stranger); err != nil || ok {
+		t.Errorf("the key that only an unsigned entry names: %q %v %v", a, ok, err)
 	}
 }
 

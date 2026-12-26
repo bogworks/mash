@@ -188,7 +188,7 @@ func TestRecordIssuedIsAppendOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestRecordIssuedPurpose(t *testing.T) {
 func TestIssuedReadsAMissingPurposeAsIssue(t *testing.T) {
 	_, a, js := setup(t)
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestMarkRevokedSetsOnceAndIsIdempotent(t *testing.T) {
 	if err := a.MarkRevoked(ctx, key, t1); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.IssuedBucket)
+	kv, _ := testenv.Signed(ctx, js, store.IssuedBucket)
 	h1, _ := kv.History(ctx, key)
 	if err := a.MarkRevoked(ctx, key, t1.Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -409,7 +409,7 @@ func TestRecordIssuedKeepsRevisionsUpToTheCap(t *testing.T) {
 		if err := a.RecordIssued(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, Tags: []string{fmt.Sprint(i)}}); err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		kv, err := js.KeyValue(ctx, store.IssuedBucket)
+		kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -426,7 +426,7 @@ func TestRecordIssuedKeepsRevisionsUpToTheCap(t *testing.T) {
 // issuedMaxAt reads the max_issued_at of each retained revision of key, oldest first.
 func issuedMaxAt(t *testing.T, js jetstream.JetStream, key string) []string {
 	t.Helper()
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func issuedMaxAt(t *testing.T, js jetstream.JetStream, key string) []string {
 // putOldIssued writes a record as an older mashctl did: straight to the bucket, with no max_issued_at.
 func putOldIssued(t *testing.T, js jetstream.JetStream, key string, at time.Time) {
 	t.Helper()
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestInitRaisesAnOldIssuedBucketHistory(t *testing.T) {
 	if err != nil || info.Config.MaxMsgsPerSubject != store.IssuedHistory {
 		t.Fatalf("history after init: %+v %v", info.Config.MaxMsgsPerSubject, err)
 	}
-	kv, _ := js.KeyValue(ctx, store.IssuedBucket)
+	kv, _ := testenv.Signed(ctx, js, store.IssuedBucket)
 	if h, err := kv.History(ctx, key); err != nil || len(h) != 5 {
 		t.Fatalf("records after the raise: %d %v", len(h), err)
 	}
@@ -629,7 +629,7 @@ func TestRecordIssuedCheckedRefusesRevokedAndBoundElsewhere(t *testing.T) {
 	if err := a.RecordIssuedChecked(ctx, rec("x")); !errors.Is(err, admin.ErrKeyRevoked) {
 		t.Fatalf("revoked: %v", err)
 	}
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +752,7 @@ func TestRecordIssuedCheckedRefusesPurposeClassChange(t *testing.T) {
 	if err := a.RecordIssuedChecked(ctx, probe); !errors.Is(err, admin.ErrKeyPurposeChanged) {
 		t.Fatalf("probe -> issue: %v", err)
 	}
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +783,7 @@ func TestMarkRevokedKeepsTheIssuer(t *testing.T) {
 func TestIssuedHistoryByKeyRenewed(t *testing.T) {
 	_, a, js := setup(t)
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(ctx, js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

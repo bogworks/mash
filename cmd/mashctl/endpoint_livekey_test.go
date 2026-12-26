@@ -22,6 +22,7 @@ import (
 	"github.com/bogworks/mash/internal/mint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // fakeKeyRevokedAt makes the account revoke pub at the time at, and no other key.
@@ -46,7 +47,7 @@ func (h *fleetEnv) issuedKV() jetstream.KeyValue {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -867,7 +868,7 @@ func TestEndpointDamagedRecordKeyIsRevokedByHand(t *testing.T) {
 	}
 	t.Cleanup(open.Close)
 
-	kv, err := w.js.KeyValue(w.ctx, store.IssuedBucket)
+	kv, err := w.signed(store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

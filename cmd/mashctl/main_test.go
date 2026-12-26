@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,7 +17,18 @@ import (
 
 func ctlRun(t *testing.T, e *testenv.Env, args ...string) (string, string, int) {
 	t.Helper()
-	env := map[string]string{"HOME": t.TempDir(), "MASH_SERVER": e.URL, "MASH_ENDPOINT": e.Owner + ".dev." + "x", "MASH_ADMIN_CREDS": e.AdminCreds, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION": "1"}
+	keys := t.TempDir()
+	seed, err := os.ReadFile(e.AccountSeed)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(keys, "account.nk"), seed, 0o600)
+	}
+	if err == nil {
+		err = os.Chmod(keys, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": t.TempDir(), "MASH_KEYS_DIR": keys, "MASH_SERVER": e.URL, "MASH_ENDPOINT": e.Owner + ".dev." + "x", "MASH_ADMIN_CREDS": e.AdminCreds, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION": "1"}
 	var out, errb bytes.Buffer
 	code := runEnv(args, func(k string) string { return env[k] }, &out, &errb)
 	return out.String(), errb.String(), code
@@ -26,7 +39,7 @@ func ctlRun(t *testing.T, e *testenv.Env, args ...string) (string, string, int) 
 func provisionAs(t *testing.T, e *testenv.Env, instance string, meta admin.Meta) string {
 	t.Helper()
 	_, u := e.Mint(t, ad(instance))
-	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +96,18 @@ func TestMashctlUsageAndErrors(t *testing.T) {
 	}
 	// config errors fail the verbs that need config
 	var out, errb bytes.Buffer
-	env := map[string]string{"HOME": t.TempDir(), "MASH_SERVER": e.URL} // no owner
+	keys := t.TempDir()
+	seed, err := os.ReadFile(e.AccountSeed)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(keys, "account.nk"), seed, 0o600)
+	}
+	if err == nil {
+		err = os.Chmod(keys, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": t.TempDir(), "MASH_KEYS_DIR": keys, "MASH_SERVER": e.URL} // no owner
 	if code := runEnv([]string{"endpoint", "suspend", "o.g.c"}, func(k string) string { return env[k] }, &out, &errb); code != 1 || errb.String() != "error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or\n       \"owner\" in config.json; nothing was changed\nhint: mashctl doctor\n" {
 		t.Fatalf("no owner: %d %q", code, errb.String())
 	}

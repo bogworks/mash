@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // revokeStub records the keys revoked and whether the endpoint's record still existed at that moment.
@@ -30,7 +31,7 @@ type revokeStub struct {
 	seen  [][]string
 }
 
-func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func() time.Time) (int, error) {
+func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func(string) time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, users...)
@@ -181,7 +182,7 @@ func (h *fleetEnv) shortUser(instance, user string) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		h.t.Fatal(err)
 	}

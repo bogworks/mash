@@ -15,6 +15,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // dirTraffic counts the requests on the directory stream, seen by a core subscription of the test's admin connection.
@@ -225,7 +226,7 @@ func TestDirectoryPollSeesRecreatedStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +246,10 @@ func TestDirectoryPollSeesRecreatedStream(t *testing.T) {
 	if err := js.DeleteKeyValue(ctx, store.DirectoryBucket); err != nil {
 		t.Fatal(err)
 	}
-	kv, err = js.CreateKeyValue(ctx, store.DirectoryConfig())
-	if err != nil {
+	if _, err = js.CreateKeyValue(ctx, store.DirectoryConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if kv, err = testenv.Directory(ctx, js); err != nil {
 		t.Fatal(err)
 	}
 	// b is put back with a changed description, so that seeing it proves the recreated stream's records were
@@ -432,7 +435,7 @@ func TestUnparseableDirectoryRecordIsSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, err := testenv.Directory(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,5 +465,77 @@ func TestUnparseableDirectoryRecordIsSkipped(t *testing.T) {
 			t.Errorf("%s: listing %v, want %s", opener, got, want)
 		}
 		ep.Close()
+	}
+}
+
+// A message at a directory key that no KV client wrote (it was stored with a server's header, or with a status) is
+// skipped like a record that cannot be read: a change to another key is still seen, the state is recorded so the polls
+// do not go on reloading, and the key is read again once a record is written to it.
+func TestDirectoryPollSkipsMessageThatIsNoEntry(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		hdr  nats.Header
+		body bool // the record itself, else an empty body
+	}{
+		{"server header", nats.Header{"Nats-Stream": {"other"}, "Nats-Subject": {"other"}, "Nats-Sequence": {"9999"}, "Nats-Time-Stamp": {"2026-01-01T00:00:00Z"}}, true},
+		{"batch header", nats.Header{"Nats-Num-Pending": {"0"}}, true},
+		{"status 404", nats.Header{"Status": {"404"}}, false},
+		{"status 408", nats.Header{"Status": {"408"}}, false},
+		{"status 503", nats.Header{"Status": {"503"}}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			setPoll(t, 100*time.Millisecond, time.Hour)
+			f := newFixture(t, "a", "b", "c")
+			d := f.watchDirTraffic(t)
+			a, _ := f.run(t, "a")
+			waitFor(t, "b known", 3*time.Second, func() bool { return hasName(a.Who(), "b") })
+			time.Sleep(500 * time.Millisecond) // the first poll has recorded the state
+
+			nc := f.e.Conn(t, f.e.AdminCreds)
+			js, err := jetstream.New(nc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, err := testenv.Directory(ctx, js)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := kv.Get(ctx, tkey("b"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &nats.Msg{Subject: "$KV." + store.DirectoryBucket + "." + tkey("b"), Header: c.hdr}
+			if c.body {
+				m.Data = rec.Value()
+			}
+			if _, err := js.PublishMsg(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "b skipped", 3*time.Second, func() bool { return !hasName(a.Who(), "b") })
+
+			role := "reviewer"
+			if _, err := f.adm.SetMeta(ctx, taddr("c"), admin.MetaUpdate{Role: &role}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "a later change to c seen", 3*time.Second, func() bool {
+				for _, p := range a.Who() {
+					if p.Record.Instance == "c" {
+						return p.Record.Role == role
+					}
+				}
+				return false
+			})
+			time.Sleep(300 * time.Millisecond)
+			g := d.gets.Load()
+			time.Sleep(600 * time.Millisecond)
+			if d.gets.Load() != g {
+				t.Fatalf("the skipped key caused reloads: %d -> %d", g, d.gets.Load())
+			}
+			if _, err := kv.Put(ctx, tkey("b"), rec.Value()); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "b back once its record is written", 3*time.Second, func() bool { return hasName(a.Who(), "b") })
+		})
 	}
 }

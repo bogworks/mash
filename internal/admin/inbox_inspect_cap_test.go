@@ -4,12 +4,14 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // seedCapInbox provisions o.dev.box and stores n messages; the sequences in bad carry an unparseable sender header
@@ -214,6 +216,37 @@ func TestInspectLargeGapReadsOnlyStoredMessages(t *testing.T) {
 		}
 		if in.Stream.Messages != 3 || len(in.Messages) != 1 || in.Refused != min(limit, 3) || reads.Load() != int64(min(limit, 3)) {
 			t.Fatalf("cap %d: %d stored, %d rows, refused %d, %d reads, want 3 1 %d %d", limit, in.Stream.Messages, len(in.Messages), in.Refused, reads.Load(), min(limit, 3), min(limit, 3))
+		}
+	}
+}
+
+// A message that hides headers is one refused row, with the server's number, time and size, and the listing goes on.
+func TestInspectHiddenHeaders(t *testing.T) {
+	e, a, _ := setup(t)
+	ctx, box := context.Background(), ep(t, "box")
+	creds, user := e.Mint(t, box)
+	if _, err := a.Provision(ctx, box, user, e.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	nc := e.RawHeaderConn(t, creds, box.Flat())
+	four := "\r\nNats-Stream: " + box.InboxStream() + "\r\nNats-Subject: " + box.MailSubject() + "\r\nNats-Sequence: 777\r\nNats-Time-Stamp: 2020-01-01T00:00:00Z"
+	tails := []string{"\r\n\r\nZz: y", "\r\nnocolon", four + "\r\n\r\nZz: y", "\r\nZz: y"}
+	for _, tail := range tails {
+		m := &nats.Msg{Subject: box.MailSubject(), Data: []byte("12345"), Header: nats.Header{"X": {"y" + testenv.RawHeader(tail)}}}
+		if _, err := nc.RequestMsg(m, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in, err := a.InspectInbox(ctx, box, admin.InspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Messages) != len(tails) || in.Malformed != len(tails)-1 || in.Refused != len(tails) {
+		t.Fatalf("%d rows, malformed %d, refused %d", len(in.Messages), in.Malformed, in.Refused)
+	}
+	for i, m := range in.Messages {
+		if m.Seq != uint64(i+1) || time.Since(m.StoredAt) > time.Minute || m.Size != 5 || (m.Trust == "malformed") != (i < len(tails)-1) || m.Sender != "?" {
+			t.Errorf("row %d: %+v", i, m)
 		}
 	}
 }

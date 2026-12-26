@@ -103,7 +103,7 @@ func TestS5PresenceRechecksTheRecordAfterVerify(t *testing.T) {
 	e := rkEndpoint()
 	e.learn(map[string]recordResult{"acme_ops_bob": {rec: rkRecord(k1.User)}})
 	base := s5On()
-	h := &s5Hooks{secretPresence: true, promptDirectory: true,
+	h := &s5Hooks{promptDirectory: true,
 		verify: func(reg registration, d *dirView) (string, bool) {
 			name, ok := base.verify(reg, d)
 			e.learn(map[string]recordResult{"acme_ops_bob": {rec: rkRecord(k2.User)}}) // replaced mid-verify
@@ -136,7 +136,7 @@ func rkRechecksField(t *testing.T, alter func(*store.Record)) {
 	e := rkEndpoint()
 	e.learn(map[string]recordResult{"acme_ops_bob": {rec: rkRecord(k1.User)}})
 	base := s5On()
-	h := &s5Hooks{secretPresence: true, promptDirectory: true,
+	h := &s5Hooks{promptDirectory: true,
 		verify: func(reg registration, d *dirView) (string, bool) {
 			name, ok := base.verify(reg, d)
 			changed := rkRecord(k1.User)
@@ -172,7 +172,7 @@ func rkPromptRechecks(t *testing.T, replace func(k1, k2 testID) store.Record) {
 	e := rkEndpoint()
 	e.learn(map[string]recordResult{"acme_ops_bob": {rec: rkRecord(k1.User)}})
 	base := s5On()
-	h := &s5Hooks{secretPresence: true, promptDirectory: true,
+	h := &s5Hooks{promptDirectory: true,
 		verify: func(reg registration, d *dirView) (string, bool) {
 			name, ok := base.verify(reg, d)
 			e.learn(map[string]recordResult{"acme_ops_bob": {rec: replace(k1, k2)}}) // changed mid-verify

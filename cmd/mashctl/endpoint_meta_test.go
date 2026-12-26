@@ -14,7 +14,7 @@ import (
 // recordOf reads a directory record from the server.
 func (h *fleetEnv) recordOf(name string) store.Record {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

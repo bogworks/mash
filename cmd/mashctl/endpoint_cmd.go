@@ -248,7 +248,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 		return cliframe.ReportFold(stdout, stderr, e, in.json)
 	}
 	announceTarget(cfg, env, stderr, g.Detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		note := ""
 		if s.writes && !in.flags["--dry-run"] {
@@ -334,6 +334,20 @@ func (in *epInput) inboxFail(a sap.Address, err error) error {
 	return failErr(err)
 }
 
+// damagedIn is the failure of an address whose directory entry is among bad, the entries that are no record, or nil.
+func damagedIn(bad []admin.BadRecord, a sap.Address) error {
+	for _, b := range bad {
+		if b.Key == a.Flat() {
+			return damagedRecord(a)
+		}
+	}
+	return nil
+}
+
+func damagedRecord(a sap.Address) error {
+	return cliframe.Failf("the directory record of %s is damaged; nothing was changed", a)
+}
+
 // loadRecord is the directory record of a, with the warnings of the records that could not be read.
 func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 	recs, bad, err := rt.adm.List(rt.ctx)
@@ -345,6 +359,9 @@ func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 	}
 	r, ok := findRecord(recs, a)
 	if !ok {
+		if err := damagedIn(bad, a); err != nil {
+			return store.Record{}, err
+		}
 		return store.Record{}, rt.in.notFound(a)
 	}
 	return r, nil

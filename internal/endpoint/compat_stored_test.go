@@ -135,7 +135,8 @@ func TestCompatForgedAndMalformedAreDropped(t *testing.T) {
 
 	a := f.client(t, "a")
 	for seq, want := range map[uint64]sap.Trust{2: sap.TrustForged, 3: sap.TrustMalformed} {
-		raw, err := mustStream(t, a).GetMsg(ctx, seq)
+		st := mustStream(t, a)
+		raw, err := a.getFrom(st)(ctx, seq)
 		if err != nil {
 			t.Fatal(err)
 		}

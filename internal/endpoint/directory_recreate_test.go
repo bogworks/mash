@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // installAt installs a snapshot of a directory stream created at created, with the guard in force unless the stream
@@ -218,7 +219,7 @@ func TestDirectoryRecreatedBucketIsNotShadowedByTheOldRevisions(t *testing.T) {
 	if err := f.adm.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +287,7 @@ func TestDirectoryLoadAcrossARecreateInstallsNothing(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+			kv, err := testenv.Directory(ctx, js)
 			if err != nil {
 				t.Error(err)
 				return
