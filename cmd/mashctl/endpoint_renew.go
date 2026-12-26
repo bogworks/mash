@@ -399,9 +399,14 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, renew leaves the last one free, and none of them carries the newest issue time (an older mashctl wrote them); a reissue gives the endpoint a new key", addr, times.Limit).WithHint(r.hint("reissue"))
 	}
 	if s.pendingIat == 0 && times.NextUnprovable {
-		return s, r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", addr).WithHint(r.hint("reissue"))
+		return s, r.noRoom()
 	}
 	return s, nil
+}
+
+// noRoom is the refusal of a renewal whose entry has no room in the key's issue record.
+func (r *renewRun) noRoom() error {
+	return r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", r.addr).WithHint(r.hint("reissue"))
 }
 
 func slicesHas(l []string, v string) bool {
@@ -550,7 +555,10 @@ func (r *renewRun) signAndSend(pub string) (*jwt.UserClaims, error) {
 			return epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; the credential was not sent")
 		}
 		if err := r.adm.RecordIssuedChecked(ctx, rec); err != nil {
+			var full *admin.NoRoomError
 			switch {
+			case errors.As(err, &full): // another run took the last room since look asked
+				return r.noRoom()
 			case errors.Is(err, store.ErrKeyRevoked):
 				return r.refuse("the key of %s was revoked", addr)
 			case errors.Is(err, store.ErrKeyBoundElsewhere):
