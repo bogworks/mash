@@ -599,6 +599,7 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 // and so does the output.
 func TestEndpointPublicCreatePendingThatAppearsKeepsTheOutput(t *testing.T) {
 	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
 	a := ad("late-public")
 	dir := t.TempDir()
 	p := filepath.Join(dir, "l.join")
