@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -321,9 +322,9 @@ func writeJSONAtomic(path string, v any) error {
 }
 
 // relayCountersPath is where serve keeps its counters for the status command; "" without a state directory.
-// relayCountersPath is this endpoint's counters file, under its state location (StateLocation).
+// relayCountersPath is this endpoint's counters file, under its state location (delivery.StateLocation).
 func (e *Endpoint) relayCountersPath() string {
-	o, n, err := StateLocation(e.cfg)
+	o, n, err := delivery.StateLocation(e.cfg)
 	if err != nil {
 		return ""
 	}

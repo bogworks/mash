@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -209,7 +210,7 @@ func TestMarksChangeNeitherTrustKindNorWake(t *testing.T) {
 	}
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	e := waiting(t, sp)[0]
-	got := MailOf(e)
+	got := delivery.MailOf(e)
 	if got.ReplyTo != 4 || got.Via != tkey("c")+" #1" || got.Trust != sap.TrustVerified || got.Urgent || got.Kind != kind.FYI {
 		t.Fatalf("%+v", got)
 	}

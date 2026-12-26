@@ -274,27 +274,6 @@ func liveChild(t *testing.T) (string, string) {
 	return fmt.Sprint(cmd.Process.Pid), start
 }
 
-func TestHolderGone(t *testing.T) {
-	if !holderGoneOS(deadPID(t), "") {
-		t.Error("an exited child must be gone")
-	}
-	pid, start := liveChild(t)
-	if holderGoneOS(pid, start) {
-		t.Error("a live process with the recorded start, whatever its name, must not be gone")
-	}
-	if !holderGoneOS(pid, start+"1") {
-		t.Error("a live pid with a different start is a reused pid, so gone")
-	}
-	if holderGoneOS(pid, "") {
-		t.Error("a lease with no start and a live pid must not be gone")
-	}
-	for _, bad := range []string{"", "abc", "0", "1", "-5"} {
-		if holderGoneOS(bad, "x") {
-			t.Errorf("pid %q must not be gone", bad)
-		}
-	}
-}
-
 func openOver(t *testing.T, lv leaseValue) (jetstream.KeyValue, error) {
 	f := newFixture(t, "a")
 	host, _ := os.Hostname()
@@ -350,25 +329,6 @@ func TestLeaseRecordsStart(t *testing.T) {
 	var lv leaseValue
 	if err := json.Unmarshal(ep.lease(), &lv); err != nil || lv.Start == "" || lv.Start != want {
 		t.Fatalf("lease start %q, want %q (%v)", lv.Start, want, err)
-	}
-}
-
-func TestProcStart(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		if _, err := procStart(os.Getpid()); err == nil {
-			t.Error("want an error where the start time is unknown")
-		}
-		return
-	}
-	a, err := procStart(os.Getpid())
-	if err != nil || a == "" {
-		t.Fatalf("procStart: %q %v", a, err)
-	}
-	if b, _ := procStart(os.Getpid()); a != b {
-		t.Errorf("unstable: %q then %q", a, b)
-	}
-	if _, err := procStart(1 << 30); err == nil {
-		t.Error("want an error for a missing pid")
 	}
 }
 

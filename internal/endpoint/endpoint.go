@@ -16,11 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+
+	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/natsauth"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
@@ -476,24 +478,8 @@ func subjectsOf(id sap.Address) (sap.Subjects, error) {
 	return subj, nil
 }
 
-// StateLocation is where an endpoint's state (spool, relay counters) lives under the state directory: its owner and its
-// flat key, so two endpoints that share an instance token never share a directory. An invalid address is an error.
-func StateLocation(cfg config.Config) (owner, name string, err error) {
-	id, err := cfg.Identity()
-	if err != nil {
-		return "", "", err
-	}
-	return id.Owner, id.Flat(), nil
-}
-
-// SpoolDir is the spool directory of the endpoint cfg configures (see StateLocation).
-func SpoolDir(cfg config.Config) (string, error) {
-	o, n, err := StateLocation(cfg)
-	if err != nil {
-		return "", err
-	}
-	return spool.Dir(cfg.StateDir, o, n), nil
-}
+// SpoolDir is delivery.SpoolDir.
+func SpoolDir(cfg config.Config) (string, error) { return delivery.SpoolDir(cfg) }
 
 // EndpointTLS is the extra connection options an endpoint connection under cfg needs, or the refusal: a plain URL is
 // refused here, before anything is connected, unless MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 is set (natsauth.RequireTLS, REQ-014). It prints

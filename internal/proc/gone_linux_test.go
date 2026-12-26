@@ -1,4 +1,4 @@
-package endpoint
+package proc
 
 import (
 	"os/exec"
@@ -16,20 +16,20 @@ func TestHolderGoneForAZombie(t *testing.T) {
 	}
 	pid := cmd.Process.Pid
 	defer cmd.Wait() // reaped only at the end: until then the killed child is a zombie
-	if holderGoneOS(strconv.Itoa(pid), "") {
+	if Gone(strconv.Itoa(pid), "") {
 		t.Fatal("a running process was judged gone")
 	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !procZombie(pid) && time.Now().Before(deadline) {
+	for !zombie(pid) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !procZombie(pid) {
+	if !zombie(pid) {
 		t.Fatal("the killed child never became a zombie")
 	}
-	if !holderGoneOS(strconv.Itoa(pid), "") {
+	if !Gone(strconv.Itoa(pid), "") {
 		t.Fatal("a zombie was judged a live holder")
 	}
 }

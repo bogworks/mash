@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
@@ -27,9 +28,8 @@ import (
 	"github.com/bogworks/mash/internal/storedmsg"
 )
 
-// Deliverer writes one channel event to the Claude session. A nil error
-// means it was written; only then is the mail acked.
-type Deliverer func(text string, meta map[string]string) error
+// Deliverer is delivery.Deliverer.
+type Deliverer = delivery.Deliverer
 
 // UrgentHeader marks a message urgent: a signature by the sender's key over the message (sap.SignUrgent). Only a
 // verified sender's mark that verifies counts; urgent mail wakes a hooked session at once.

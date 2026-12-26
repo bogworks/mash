@@ -10,9 +10,8 @@ import (
 	"time"
 
 	cmdrender "github.com/bogworks/mash/internal/cmdcore/render"
-	"github.com/bogworks/mash/internal/kind"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
-	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -246,7 +245,7 @@ func (e *Endpoint) putEntry(p pending) (held bool, err error) {
 	if e.leaseGone.Load() { // the own lease is gone (flag only): nothing is written
 		return false, nil
 	}
-	return true, e.delivery.spool.Put(EntryOf(p.mail))
+	return true, e.delivery.spool.Put(delivery.EntryOf(p.mail))
 }
 
 // testSettleSeam is a test seam: called in settleHeld after the per-entry loop, before the drain is acted on. Nil in
@@ -829,23 +828,11 @@ func (e *Endpoint) healHeld(h *held) {
 		if e.delivery.spool.IsDrained(seq) || e.delivery.spool.Has(seq) {
 			continue
 		}
-		ent := EntryOf(h.msgs[seq].mail)
+		ent := delivery.EntryOf(h.msgs[seq].mail)
 		if err := e.delivery.spool.Put(ent); err != nil {
 			e.log.Printf("spool #%s: rewrite: %v", FormatMsgRef(seq), err)
 		}
 	}
-}
-
-// EntryOf is a message as the spool keeps it.
-func EntryOf(m render.Mail) spool.Entry {
-	return spool.Entry{Seq: m.Seq, Stream: m.Stream, From: m.From, Trust: string(m.Trust), Instance: m.Instance, Owner: m.Owner, At: m.At, Body: m.Body,
-		Urgent: m.Urgent, Kind: string(m.Kind.Norm()), ReplyTo: m.ReplyTo, Via: m.Via}
-}
-
-// MailOf is a spooled message as render shows it.
-func MailOf(e spool.Entry) render.Mail {
-	return render.Mail{Seq: e.Seq, Stream: e.Stream, From: e.From, Trust: sap.Trust(e.Trust), Instance: e.Instance, Owner: e.Owner, At: e.At, Body: e.Body,
-		Urgent: e.Urgent, Kind: kind.Of(e.Kind), ReplyTo: e.ReplyTo, Via: e.Via, Redelivered: e.Redelivered}
 }
 
 // wakeMax caps the re-wake backoff.
