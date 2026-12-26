@@ -81,7 +81,7 @@ Then do these steps on each machine that has endpoints:
 
    On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
-3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.6 program comes out shortly after the release.
+3. Update the plugin in Claude Code: `claude plugin marketplace update mash`, then `claude plugin update mash@mash`. Without the first command, Claude Code can say that mash is "already at the latest version" although there is a newer one. The plugin that runs the 0.6.6 program comes out shortly after the release.
 4. Restart each Claude Code session, and each `mash serve` you run yourself. An open session keeps running the old version, with its mail, until you restart it. Do not leave one on 0.6.5: it still uses records that nobody signed. Then ask a restarted session "which mash version is this?": it says `mash v0.6.6`. If it still says 0.6.5, you do not have the 0.6.6 plugin yet: do step 3 again later, and restart the session again. It keeps its mail meanwhile.
 5. Check again: `mash version` says `mash v0.6.6`, and `mash doctor` ends with no problem. If it says that the endpoint records are not signed yet, the first part of this section was not done.
 
