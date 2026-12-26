@@ -6,7 +6,7 @@ decision-makers: mash lead
 
 # A checked issue record is refused when the key's history has no room, also for a key with no revocation
 
-Amends: ADR-0267
+Amends: ADR-0267, ADR-0296
 
 ## Context and Problem Statement
 
@@ -48,6 +48,11 @@ It is not refused:
 
 This replaces "a key with no revocation is handled as before" in ADR 0267. The rest of that decision stands.
 
+[ADR 0296](0296-a-replaced-creds-or-join-file-is-backed-up-and-said-as-a-note.md) does not back up a file beside
+`PATH.pending`. One case is taken out. A run can be stopped before it records the key again: the marker says `restore`,
+and the key has no issue record that holds. When the next run finds a join file for the same key at `PATH`, that file is
+from before the stopped run. It is backed up and said like any other replaced file, then the new one is written.
+
 ### Consequences
 
 * Good, because a run repeated with the same key can no longer make the key impossible to cancel.
@@ -61,6 +66,8 @@ This replaces "a key with no revocation is handled as before" in ADR 0267. The r
 `internal/admin/issued_marker_test.go` (the refusal, and two writers racing for the last room),
 `cmd/mashctl/endpoint_rerun_test.go` (`create` and `reissue` refuse before anything is changed, and what the hint says
 works) and `cmd/mashctl/endpoint_reissue_policy_test.go` (the same under a policy).
+`TestEndpointReissueStoppedRestoreRecordsTheKey` in `cmd/mashctl/endpoint_rerun_test.go` covers the backup after a
+stopped restore.
 
 ## Pros and Cons of the Options
 
