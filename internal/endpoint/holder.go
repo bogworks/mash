@@ -7,6 +7,3 @@ var holderGone = proc.Gone
 
 // procStart is proc.Start: the start time a lease records.
 var procStart = proc.Start
-
-// PIDGone is proc.PIDGone.
-func PIDGone(pid int) bool { return proc.PIDGone(pid) }
