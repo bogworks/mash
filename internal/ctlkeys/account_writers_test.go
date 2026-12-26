@@ -79,8 +79,8 @@ func accountCall(c *ast.CallExpr) string {
 		if strings.HasSuffix(recv, ".Acct") {
 			return "Acct.Write"
 		}
-	case "Revoke": // Revoke(ctx, keys) is a Revoker; a jwt revocation list takes no context
-		if len(c.Args) == 2 && types.ExprString(c.Args[0]) == "ctx" {
+	case "Revoke": // Revoke(ctx, keys) is a Revoker, enroll's takes the name lock too; a jwt revocation list takes no context
+		if len(c.Args) >= 2 && types.ExprString(c.Args[0]) == "ctx" {
 			return name
 		}
 	}

@@ -186,9 +186,10 @@ func latestFor(users []string, at func(user string) time.Time) time.Time {
 }
 
 // revokeChecked cancels users in one call after revocationCovers has passed them. One refusal refuses
-// all, and then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure. push, when not nil,
-// revokes in place of revokeUsers, each key at the time that at gives for it.
-func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
+// all, and then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure, or that of the last
+// check of the name lock l, right before the push. push, when not nil, revokes in place of revokeUsers, each key at the
+// time that at gives for it.
+func revokeChecked(ctx context.Context, l admin.NameLock, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
 	push func(ctx context.Context, at func(user string) time.Time) error) (checkErr, revokeErr error) {
 	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
 	times, err := revocationCovers(ctx, adm, cfg, env, servers, name, credsPath, users, at, stderr)
@@ -197,7 +198,7 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 	}
 	if push == nil {
 		push = func(ctx context.Context, at func(string) time.Time) error {
-			_, err := revokeUsers(ctx, cfg, env, servers, users, out, at)
+			_, err := revokeUsers(ctx, cfg, env, servers, users, out, at, l.Check)
 			return err
 		}
 	}
