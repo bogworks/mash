@@ -95,11 +95,11 @@ var module = map[string]string{
 
 const (
 	parts    = "go run ./scripts/ci-test-parts -split ./"
-	inFour   = " -parts 4 -timeout 20m "
+	inFour   = " -parts 4 -timeout 30m "
 	quick    = parts + "cmd/mashctl" + inFour + "-skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
 	quickTag = parts + "cmd/mashctl" + inFour + "-tags policy -skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
-	plainCmd = "go test -count=1 -race -timeout 20m "
-	tagCmd   = "go test -count=1 -race -timeout 20m -tags policy "
+	plainCmd = "go test -count=1 -race -timeout 30m "
+	tagCmd   = "go test -count=1 -race -timeout 30m -tags policy "
 	without  = " (without ^(TestEndpoint|TestStrict|TestConformance$))"
 )
 

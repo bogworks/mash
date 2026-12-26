@@ -220,7 +220,9 @@ inside the 2-minute duplicate window stores nothing new ([ADR-0031][0031]).
 ![Receive and wake data flow: serve pulls and spools mail; a busy session gets it via the hook, an idle one via a channel event and a new turn; the hook marks it drained and serve acknowledges.](images/012-receive-and-wake.svg)
 
 Mail of kind `result` or `fyi` takes only the busy path. It never triggers the idle wake unless the backlog nears the
-inbox limits ([ADR-0027][0027], [ADR-0028][0028]). Urgent mail from a verified sender wakes at once
+inbox limits ([ADR-0027][0027], [ADR-0028][0028]). The exception is a verified `result` that answers a `question`,
+`task` or `blocker` this endpoint sent: it wakes like a `task`
+([ADR-0294](decisions/0294-a-result-wakes-the-agent-that-asked-for-it.md)). Urgent mail from a verified sender wakes at once
 ([ADR-0029][0029]).
 
 ### 6.3 Live prompt
