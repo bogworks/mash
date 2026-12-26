@@ -10,6 +10,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // This file sorts the server snapshot into what `mashctl doctor` judges: the directory records against the inbox
@@ -95,7 +96,7 @@ type auditRetiredMarker struct {
 	Group     string `json:"group"`
 	Instance  string `json:"instance"`
 	User      string `json:"user,omitempty"`
-	State     string `json:"state"`      // pending or final (a marker with no state counts as final)
+	State     string `json:"state"`      // pending, final (a marker with no state counts as final) or unsigned
 	RetiredAt string `json:"retired_at"` // as the marker holds it, RFC 3339 UTC
 }
 
@@ -104,6 +105,7 @@ type auditRetired struct {
 	Present     bool                 `json:"present"` // false: no bucket, so no retirement ever happened
 	Final       int                  `json:"final"`
 	Pending     int                  `json:"pending"`
+	Unsigned    int                  `json:"unsigned"`     // entries the administrator did not sign: the name stays refused
 	Bytes       uint64               `json:"bytes"`        // bytes the bucket stores
 	MaxBytes    int64                `json:"max_bytes"`    // the bucket's cap (store.RetiredMaxBytes for a bucket mash made)
 	PercentUsed float64              `json:"percent_used"` // bytes / max_bytes, 0 to 100, two decimals
@@ -143,6 +145,15 @@ func buildRetired(snap admin.AuditRetired) (auditRetired, []auditProblem) {
 	for _, m := range snap.Markers {
 		if m.Error != "" {
 			probs = append(probs, auditProblem{What: "retired", Item: m.Key, Error: m.Error})
+			continue
+		}
+		if m.Unsigned { // it blocks the name and proves nothing: retired before the entries were signed, or not at all
+			ar.Unsigned++
+			mk := auditRetiredMarker{Key: m.Key, State: admin.RetireUnsigned}
+			if addr, err := sap.AddressFromFlat(m.Key); err == nil {
+				mk.Address, mk.Owner, mk.Group, mk.Instance = addr.String(), addr.Owner, addr.Group, addr.Instance
+			}
+			ar.Markers = append(ar.Markers, mk)
 			continue
 		}
 		state := store.RetiredFinal
@@ -249,6 +260,7 @@ type auditReport struct {
 	Retired     *auditRetired
 	Problems    []auditProblem
 	Notes       []string // sorted; inboxes near full
+	NoNames     int      // entries of the directory whose name no endpoint can have: they are harmless and stay
 }
 
 // buildAudit sorts the server snapshot into records with their inboxes, orphans, retired-name findings and problems.
@@ -268,6 +280,10 @@ func buildAudit(snap admin.AuditSnapshot) auditReport {
 	claimedStream, claimedLease := map[string]bool{}, map[string]bool{}
 
 	for _, b := range snap.BadRecords {
+		if !storedmsg.Name(b.Key) {
+			rep.NoNames++
+			continue
+		}
 		rep.Problems = append(rep.Problems, auditProblem{What: "record", Item: b.Key, Error: b.Error})
 		// the entry still exists: what it names is not an orphan, though the entry itself is not trusted
 		claimedStream[sap.InboxStream(b.Key)], claimedLease[b.Key] = true, true

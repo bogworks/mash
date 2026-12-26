@@ -116,6 +116,12 @@ exit 1
 stderr:
 error: o.g.a was deleted and its address cannot be used again
 stdout:
+== create_key_unknown
+exit 1
+stderr:
+error: the public key <KEY> may have been used or revoked before: its issue record is full of entries that are not signed; make a new key
+hint: mash key create --out NAME.seed
+stdout:
 == create_public_key_issued
 exit 1
 stderr:
@@ -245,13 +251,19 @@ stdout:
 == reissue_superseded
 exit 1
 stderr:
-error: another reissue changed o.g.a's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed the .pending file was kept: <TMP>/o.g.a.creds.pending
+error: another reissue changed o.g.a's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed
 hint: mashctl endpoint reissue o.g.a
 stdout:
 == reissue_public_key_issued
 exit 1
 stderr:
 error: the public key <KEY> was already issued to another address
+hint: mash key create --out NAME.seed
+stdout:
+== reissue_key_unknown
+exit 1
+stderr:
+error: the public key <KEY> may have been used or revoked before: its issue record is full of entries that are not signed; make a new key
 hint: mash key create --out NAME.seed
 stdout:
 == reissue_key_unchanged

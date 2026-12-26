@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // ErrInboxTakesNoMail is what PublishMail returns when no stream takes the mail subject of the endpoint: its inbox is
@@ -54,8 +55,8 @@ const mailScanSlack = 5 * time.Minute
 // HasMail reports whether the inbox of addr holds a message on its mail subject with header hdr set and Nats-Msg-Id
 // msgID, stored since since, whose body match accepts (nil accepts any). Anyone who may publish to the inbox can use an
 // id first, so a message match refuses is skipped and the scan goes on. It reads the stream from the newest message
-// back and stops at the first one stored before since (less 5 minutes), so it reads only the mail of that window. It
-// writes nothing. A missing inbox stream holds no mail.
+// back and stops at the first one the server stored before since (less 5 minutes), so it reads only the mail of that
+// window. A message that is no mail (storedmsg.IsMail) or whose headers cannot be shown is passed over. It writes nothing. A missing inbox stream holds no mail.
 func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string, since time.Time, match func(body []byte) bool) (bool, error) {
 	if err := addr.Validate(); err != nil {
 		return false, fmt.Errorf("mash: has mail: %w", err)
@@ -73,9 +74,9 @@ func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string
 	}
 	st := info.State
 	for seq := st.LastSeq; st.Msgs > 0 && seq >= st.FirstSeq && seq > 0; seq-- {
-		m, err := s.GetMsg(ctx, seq)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			continue // gone: expired or deleted
+		m, err := storedmsg.GetFrom(ctx, a.nc, info.Config, seq, "")
+		if errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, storedmsg.ErrHidden) {
+			continue // gone: expired or deleted; or not one that mash sent
 		}
 		if err != nil {
 			return false, fmt.Errorf("mash: inbox stream of %s message %d: %w", addr, seq, err)
@@ -83,7 +84,7 @@ func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string
 		if m.Time.Before(since.Add(-mailScanSlack)) {
 			return false, nil
 		}
-		if m.Subject == addr.MailSubject() && m.Header.Get(hdr) != "" && m.Header.Get(jetstream.MsgIDHeader) == msgID && (match == nil || match(m.Data)) {
+		if storedmsg.IsMail(addr.MailSubject(), m.Subject, m.Header) && m.Header.Get(hdr) != "" && m.Header.Get(jetstream.MsgIDHeader) == msgID && (match == nil || match(m.Data)) {
 			return true, nil
 		}
 	}

@@ -76,7 +76,7 @@ func (f *auditFixture) capInbox(t *testing.T, a sap.Address, maxBytes int64) {
 // provision creates the directory record of a for user u through the admin API.
 func (f *auditFixture) provision(t *testing.T, a sap.Address, u string) {
 	t.Helper()
-	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner)
+	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner, f.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

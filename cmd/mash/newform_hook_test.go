@@ -39,7 +39,7 @@ func provisionNewForm(t *testing.T, e *testenv.Env, owner, group, instance strin
 	if _, err := s.CreateOrUpdateConsumer(ctx, store.ConsumerConfig()); err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func cliAsQuiet(env map[string]string, args ...string) string {
 func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
 	t.Parallel()
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func putIssued(t *testing.T, kv jetstream.KeyValue, key, tag string) {
 
 func issuedBucket(t *testing.T, js jetstream.JetStream) jetstream.KeyValue {
 	t.Helper()
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,15 +68,15 @@ func adminAt(t *testing.T, e *testenv.Env, url string) (*admin.Admin, *nats.Conn
 		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
-	a, err := admin.New(nc, e.Owner)
+	a, err := admin.New(nc, e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a, nc
 }
 
-// Hundreds of entries are read with a few requests, not one for each entry, and the result is that of single gets.
-func TestIssuedReadableManyEntriesFewRequests(t *testing.T) {
+// Hundreds of entries are read many at a time, with one request for each, and the result is that of single gets.
+func TestIssuedReadableManyEntriesAtATime(t *testing.T) {
 	const n = 300
 	e, _, js := setup(t)
 	ctx := context.Background()
@@ -98,17 +97,17 @@ func TestIssuedReadableManyEntriesFewRequests(t *testing.T) {
 		want = append(want, r)
 	}
 
-	p := testenv.NewRTTProxy(t, e.URL, 5*time.Millisecond) // a round trip of 10 ms
-	a, nc := adminAt(t, e, p.URL())
+	const trip = 40 * time.Millisecond
+	p := testenv.NewRTTProxy(t, e.URL, trip/2)
+	a, _ := adminAt(t, e, p.URL())
 	watch := e.Conn(t, e.AdminCreds)
-	sub, err := watch.SubscribeSync("$JS.API.>")
+	sub, err := watch.SubscribeSync("$JS.API.STREAM.MSG.GET." + store.IssuedStreamName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := watch.Flush(); err != nil {
 		t.Fatal(err)
 	}
-
 	start := time.Now()
 	recs, present, damaged, err := a.IssuedReadable(ctx)
 	took := time.Since(start)
@@ -118,32 +117,45 @@ func TestIssuedReadableManyEntriesFewRequests(t *testing.T) {
 	if !reflect.DeepEqual(recs, want) {
 		t.Errorf("%d records, not the %d that single gets return", len(recs), len(want))
 	}
-
-	if err := nc.Flush(); err != nil {
-		t.Fatal(err)
+	if took > n*trip/4 {
+		t.Errorf("%d entries took %v, one after the other would take %v", n, took, n*trip)
 	}
-	if err := watch.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	count := map[string]int{}
 	total := 0
 	for {
-		m, err := sub.NextMsg(100 * time.Millisecond)
-		if errors.Is(err, nats.ErrTimeout) {
+		if _, err := sub.NextMsg(200 * time.Millisecond); err != nil {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(m.Subject, store.IssuedStreamName) {
-			before, _, _ := strings.Cut(m.Subject, store.IssuedStreamName)
-			count[before]++
-			total++
+		total++
+	}
+	if total != n {
+		t.Errorf("%d requests for %d entries", total, n)
+	}
+}
+
+// A stored message that looks like the server's word to a consumer, and an entry whose name stands for others, hide no
+// other entry.
+func TestIssuedReadableBesideFalseEntries(t *testing.T) {
+	_, a, js := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	kv := issuedBucket(t, js)
+	keys := fillIssued(t, kv, 20)
+	odd := []string{"*", ">", "a.*", "a.>"}
+	for i, h := range []nats.Header{{"Status": {"100"}}, {"Status": {"400"}}, {"Status": {"409"}, "Description": {"Consumer Deleted"}}, {"Status": {"408"}}, {"Nats-Pin-Id": {"x"}}} {
+		for _, k := range []string{userKey(t), keys[i]} { // one alone, one over a record
+			if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + store.IssuedBucket + "." + k, Header: h}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	t.Logf("%d entries: %d requests %v in %v", n, total, count, took.Round(time.Millisecond))
-	if total == 0 || total > 5 { // the bucket, the stream's start and its end
-		t.Errorf("%d requests for %d entries, want at most 5: %v", total, n, count)
+	for _, k := range odd {
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + store.IssuedBucket + "." + k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, unsigned, _, err := a.IssuedUnsignedKeys(ctx)
+	if err != nil || len(recs) != len(keys) || len(unsigned) != 5+len(odd) {
+		t.Errorf("%d records, want %d; %d keys without one, want %d; err %v", len(recs), len(keys), len(unsigned), 5+len(odd), err)
 	}
 }
 
@@ -221,11 +233,10 @@ type entryAct int
 
 const (
 	passEntry entryAct = iota
-	dropEntry          // this one frame is lost
 	muteFrom           // this frame and everything the server sends after it is lost
 )
 
-// entryProxy is a TCP proxy that asks on, for the n-th consumer delivery (from 1) the server sends, what to do with it.
+// entryProxy is a TCP proxy that asks on, for the n-th answer (from 1) the server sends, what to do with it.
 func entryProxy(t *testing.T, natsURL string, on func(n int) entryAct) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -262,14 +273,14 @@ func entryProxy(t *testing.T, natsURL string, on func(n int) entryAct) string {
 				if _, err := io.ReadFull(r, body); err != nil {
 					return
 				}
-				if strings.HasPrefix(f[3], "$JS.ACK.") {
+				if strings.HasPrefix(f[1], "_INBOX.") {
 					n++
 					act = on(n)
 				}
 				frame = append(frame, body...)
 			}
 			mute = mute || act == muteFrom
-			if mute || act == dropEntry {
+			if mute {
 				continue
 			}
 			if _, err := cl.Write(frame); err != nil {
@@ -314,58 +325,13 @@ func TestIssuedReadableCutShortIsAnError(t *testing.T) {
 			if err == nil || recs != nil || damaged != nil || !present {
 				t.Fatalf("%d records, present %v, damaged %v, err %v", len(recs), present, damaged, err)
 			}
-			if !strings.HasPrefix(err.Error(), "mash: issue record bucket: ") || (c.is != nil && !errors.Is(err, c.is)) {
+			if !strings.HasPrefix(err.Error(), "mash: issue record ") || (c.is != nil && !errors.Is(err, c.is)) {
 				t.Errorf("err %v", err)
 			}
 			if c.is == nil && ctx.Err() != nil {
 				t.Error("the read noticed the closed connection only when its context ended")
 			}
 		})
-	}
-}
-
-// A delivery lost on the way makes the client start its consumer again from there, now with every old revision. The
-// client counts those as current entries and gives its end mark too early; the read goes on to the real end.
-func TestIssuedReadableLostDeliveryIsComplete(t *testing.T) {
-	e, _, js := setup(t)
-	kv := issuedBucket(t, js)
-	var keys []string
-	add := func(revisions int) {
-		k := userKey(t)
-		keys = append(keys, k)
-		for i := range revisions {
-			putIssued(t, kv, k, fmt.Sprint(i+1))
-		}
-	}
-	add(1)
-	add(1)
-	add(40) // its last revision, the third delivery, is the lost one
-	for range 7 {
-		add(1)
-	}
-	var sent atomic.Int64
-	a, _ := adminAt(t, e, entryProxy(t, e.URL, func(n int) entryAct {
-		sent.Store(int64(n))
-		if n == 3 {
-			return dropEntry
-		}
-		return passEntry
-	}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	recs, _, _, err := a.IssuedReadable(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sent.Load() < 40 {
-		t.Fatalf("%d deliveries: the consumer was not started again over the old revisions", sent.Load())
-	}
-	got := map[string]string{}
-	for _, r := range recs {
-		got[r.PublicKey] = r.Tags[0]
-	}
-	if len(recs) != len(keys) || len(got) != len(keys) || got[keys[2]] != "40" {
-		t.Errorf("%d records of %d keys, want %d; the key with 40 revisions reads %q", len(recs), len(got), len(keys), got[keys[2]])
 	}
 }
 
@@ -412,101 +378,4 @@ func TestIssuedReadableWhileKeysAreWritten(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
-}
-
-// fakeEntry, fakeWatcher and fakeKV give IssuedEntries a stream made by the test.
-type fakeEntry struct {
-	jetstream.KeyValueEntry
-	key        string
-	rev, delta uint64
-	op         jetstream.KeyValueOp
-}
-
-func (e fakeEntry) Key() string                     { return e.key }
-func (e fakeEntry) Revision() uint64                { return e.rev }
-func (e fakeEntry) Delta() uint64                   { return e.delta }
-func (e fakeEntry) Operation() jetstream.KeyValueOp { return e.op }
-
-type fakeWatcher struct {
-	updates chan jetstream.KeyValueEntry
-	stopped atomic.Bool
-}
-
-func (w *fakeWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
-func (w *fakeWatcher) Stop() error                             { w.stopped.Store(true); return nil }
-
-type fakeKV struct {
-	jetstream.KeyValue
-	w *fakeWatcher
-}
-
-func (k fakeKV) WatchAll(context.Context, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	return k.w, nil
-}
-
-func TestIssuedEntriesEndOfStream(t *testing.T) {
-	put := func(key string, rev, delta uint64) jetstream.KeyValueEntry {
-		return fakeEntry{key: key, rev: rev, delta: delta, op: jetstream.KeyValuePut}
-	}
-	del := func(key string, rev, delta uint64) jetstream.KeyValueEntry {
-		return fakeEntry{key: key, rev: rev, delta: delta, op: jetstream.KeyValueDelete}
-	}
-	for _, c := range []struct {
-		name   string
-		stream []jetstream.KeyValueEntry // nil is the end mark
-		closed bool                      // the stream closes after the last one; otherwise it goes silent
-		want   string                    // key:revision of each entry; "" with fail
-		fail   bool
-	}{
-		{"whole", []jetstream.KeyValueEntry{put("b", 1, 1), put("a", 2, 0), nil}, false, "a:2 b:1", false},
-		{"empty", []jetstream.KeyValueEntry{nil}, false, "", false},
-		{"closed at once", nil, true, "", true},
-		{"closed before the mark", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1)}, true, "", true},
-		{"closed after the last entry, before the mark", []jetstream.KeyValueEntry{put("a", 1, 0)}, true, "", true},
-		{"silent before the mark", []jetstream.KeyValueEntry{put("a", 1, 1)}, false, "", true},
-		{"updated meanwhile", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1), put("a", 3, 0), nil}, false, "a:3 b:2", false},
-		{"deleted meanwhile", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1), del("a", 3, 0), nil}, false, "b:2", false},
-		{"an older revision again", []jetstream.KeyValueEntry{put("a", 3, 1), put("a", 1, 0), nil}, false, "a:3", false},
-		{"mark too early", []jetstream.KeyValueEntry{put("a", 1, 2), nil, put("b", 2, 1), put("c", 3, 0)}, false, "a:1 b:2 c:3", false},
-		{"mark too early, then closed", []jetstream.KeyValueEntry{put("a", 1, 2), nil, put("b", 2, 1)}, true, "", true},
-		{"mark too early, then silent", []jetstream.KeyValueEntry{put("a", 1, 2), nil}, false, "", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := &fakeWatcher{updates: make(chan jetstream.KeyValueEntry, len(c.stream))}
-			for _, e := range c.stream {
-				w.updates <- e
-			}
-			if c.closed {
-				close(w.updates)
-			} else { // the read goes on taking entries until the channel closes
-				t.Cleanup(func() { close(w.updates) })
-			}
-			limit := 10 * time.Second
-			if c.fail && !c.closed {
-				limit = 100 * time.Millisecond
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			entries, err := admin.IssuedEntries(ctx, fakeKV{w: w})
-			if c.fail {
-				if err == nil || entries != nil {
-					t.Fatalf("%d entries, err %v", len(entries), err)
-				}
-				if c.closed == errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("err %v", err)
-				}
-				return
-			}
-			var got []string
-			for _, e := range entries {
-				got = append(got, fmt.Sprintf("%s:%d", e.Key(), e.Revision()))
-			}
-			if err != nil || strings.Join(got, " ") != c.want {
-				t.Errorf("%v, err %v, want %s", got, err, c.want)
-			}
-			if !w.stopped.Load() {
-				t.Error("the watcher was not stopped")
-			}
-		})
-	}
 }

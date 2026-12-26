@@ -230,7 +230,7 @@ func TestServerDownListenerThatCloses(t *testing.T) {
 func TestServerRefusedCredentials(t *testing.T) {
 	h := newFleetEnv(t)
 	foreign := filepath.Join(t.TempDir(), "foreign.creds")
-	writeForeignCreds(t, foreign)
+	writeForeignCreds(t, foreign, h.accountPub())
 	h.env["MASH_ADMIN_CREDS"] = foreign
 	want := "error: the server refused the admin credentials\nhint: mashctl doctor\n"
 	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "show", "acme.demo.bob"}, {"endpoint", "create", "acme.demo.bob"}} {
@@ -298,7 +298,7 @@ func downLast(server string) []string {
 func TestServerRefusedWithAnotherDown(t *testing.T) {
 	h := newFleetEnv(t)
 	foreign := filepath.Join(t.TempDir(), "foreign.creds")
-	writeForeignCreds(t, foreign)
+	writeForeignCreds(t, foreign, h.accountPub())
 	raw, err := os.ReadFile(foreign)
 	if err != nil {
 		t.Fatal(err)

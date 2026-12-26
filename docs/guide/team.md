@@ -35,16 +35,16 @@ and come up with a plan.
 
 Mail that needs an answer is a `question`, a `blocker` or a `task`. With a
 channel (above), each wakes an idle session about 45 seconds after it arrives;
-without one, it waits for the next prompt. A `result` or an `fyi` waits for the
-receiver's next turn, so a note that ends "please reply" belongs in a
-`question`:
+without one, it waits for the next prompt. An `fyi` waits for the receiver's
+next turn, and so does a `result` that answers nothing the receiver sent, so a
+note that ends "please reply" belongs in a `question`:
 
 ```sh
 mash send acme.demo.alice --kind question "Which cases should the tests cover?"
 ```
 
-If your session will be idle until the answer comes, ask for the answer as kind
-`task`: a `result` does not wake it.
+A `result` wakes you only when it is a reply (`--reply-to`) to a `blocker`,
+`question` or `task` you sent, so ask for the answer to be sent that way.
 
 `--urgent` is for what cannot wait. With a channel, it wakes the receiver at
 once when the sender is verified.

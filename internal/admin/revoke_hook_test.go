@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // hookRec is a RevokeHook that records its calls and what the world looked like at the moment of each.
@@ -256,7 +257,7 @@ func TestDeprovisionDrainedRevokesAfterEveryGuard(t *testing.T) {
 // corruptRecord overwrites name's directory record with bytes ParseRecord rejects.
 func corruptRecord(t *testing.T, js jetstream.JetStream, name string) {
 	t.Helper()
-	kv, _ := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, _ := testenv.Directory(context.Background(), js)
 	if _, err := kv.Put(context.Background(), ep(t, name).Flat(), []byte("not json {")); err != nil {
 		t.Fatal(err)
 	}

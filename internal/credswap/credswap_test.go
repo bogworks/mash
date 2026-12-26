@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -403,7 +404,7 @@ func TestLockFileStaysAndABusyLockReplacesNothing(t *testing.T) {
 	if fi := stat(t)(os.Stat(p + ".lock")); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("lock mode %v", fi.Mode().Perm())
 	}
-	unlock, err := lockFile(context.Background(), p)
+	_, unlock, err := lockFile(context.Background(), p)
 	fatal(t, err)
 	old := lockWait
 	lockWait = 50 * time.Millisecond
@@ -446,7 +447,7 @@ func TestSwapContextEndsTheLockWaitWhenTheContextIsDone(t *testing.T) {
 		hold func(t *testing.T, p string) string // returns the path to swap through
 	}{
 		{"plain path", func(t *testing.T, p string) string {
-			unlock, err := lockFile(context.Background(), p)
+			_, unlock, err := lockFile(context.Background(), p)
 			fatal(t, err)
 			t.Cleanup(unlock)
 			return p
@@ -454,7 +455,7 @@ func TestSwapContextEndsTheLockWaitWhenTheContextIsDone(t *testing.T) {
 		{"symlink, resolved lock held", func(t *testing.T, p string) string {
 			link := filepath.Join(t.TempDir(), "link.creds")
 			fatal(t, os.Symlink(p, link))
-			unlock, err := lockFile(context.Background(), p)
+			_, unlock, err := lockFile(context.Background(), p)
 			fatal(t, err)
 			t.Cleanup(unlock)
 			return link
@@ -478,5 +479,30 @@ func TestSwapContextEndsTheLockWaitWhenTheContextIsDone(t *testing.T) {
 				t.Fatal("a refused swap changed the file")
 			}
 		})
+	}
+}
+
+// A symlinked folder on the way gives the lock file two names: Swap must not wait for its own lock.
+func TestSwapThroughASymlinkedFolderTakesTheLockOnce(t *testing.T) {
+	defer SetLockWaitForTest(200 * time.Millisecond)()
+	defer func() { afterCheck = func() {} }()
+	w := newWorld(t)
+	target := w.file(t)
+	dir := filepath.Join(t.TempDir(), "dir")
+	fatal(t, os.Symlink(filepath.Dir(target), dir))
+	held := false
+	afterCheck = func() {
+		f, err := os.Open(target + ".lock")
+		fatal(t, err)
+		defer f.Close()
+		held = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == syscall.EWOULDBLOCK
+	}
+	nj := w.newJWT(t, addr, 2000)
+	fatal(t, Swap(filepath.Join(dir, filepath.Base(target)), nj, Want{Address: addr}))
+	if !held {
+		t.Fatal("the lock was not held during the swap")
+	}
+	if tok := str(t)(nkeys.ParseDecoratedJWT(raw(t)(os.ReadFile(target)))); tok != nj {
+		t.Fatal("the file does not hold the delivered JWT")
 	}
 }

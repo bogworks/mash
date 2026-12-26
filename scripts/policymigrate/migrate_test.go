@@ -27,6 +27,7 @@ import (
 type fakeIssues struct {
 	recs           map[string][]store.Issued // key -> history
 	truncated      bool
+	pushedOut      bool
 	nextUnprovable string // the key whose history has no room for another entry
 	records        int
 }
@@ -58,7 +59,7 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 			}
 		}
 	}
-	t.Revisions, t.Truncated, t.NextUnprovable = len(h), f.truncated, k == f.nextUnprovable
+	t.Revisions, t.Truncated, t.PushedOut, t.NextUnprovable = len(h), f.truncated, f.pushedOut, k == f.nextUnprovable
 	return t, true, nil
 }
 
@@ -458,11 +459,12 @@ func TestCredentialsIssuedAfterCurrentAndAfterRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Second)
-	// the current credential of the laptop was issued this second; the phone's key was revoked this second
-	lk := f.oldKey(addrs[0])
+	// the current credentials were issued this second; the phone's key also has the revocation that a finished renewal
+	// leaves, a second earlier
+	lk, pk := f.oldKey(addrs[0]), f.oldKey(addrs[1])
 	f.issues.recs[lk][0].IssuedAt = now.UTC().Format(time.RFC3339)
-	pk := f.oldKey(addrs[1])
-	f.acct.revoke(map[string]time.Time{pk: now})
+	f.issues.recs[pk][0].IssuedAt = now.UTC().Format(time.RFC3339)
+	f.acct.revoke(map[string]time.Time{pk: now.Add(-time.Second)})
 
 	if err := f.credStep(); err != nil {
 		t.Fatal(err)
@@ -501,6 +503,30 @@ func TestCredentialsIssuedAfterCurrentAndAfterRevocation(t *testing.T) {
 	}
 }
 
+// A key revoked at or after its newest recorded credential was given up: no new credential brings it back, as renew
+// refuses it.
+func TestCredentialsRefuseARevokedKey(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	pk := f.oldKey(addrs[len(addrs)-1]) // the last one checked: the first passes
+	f.issues.recs[pk][0].IssuedAt = now.UTC().Format(time.RFC3339)
+	f.acct.revoke(map[string]time.Time{pk: now})
+	err := f.credStep()
+	var r *refusal
+	if !errors.As(err, &r) || !strings.Contains(r.msg, "was revoked") || !strings.Contains(r.msg, "nothing was changed") {
+		t.Fatalf("%v", err)
+	}
+	if f.issues.records != 0 {
+		t.Error("a credential was recorded")
+	}
+	if es, _ := os.ReadDir(f.state); len(es) > 0 {
+		t.Error("a credential file was made before the checks passed")
+	}
+}
+
 func TestCredentialsRerunIssuesNothing(t *testing.T) {
 	f := newFixture(t)
 	if err := f.keyStep(); err != nil {
@@ -536,6 +562,11 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	err = f.credStep()
 	if !errors.As(err, &r) || !strings.Contains(r.msg, "cap") {
 		t.Fatalf("truncated: %v", err)
+	}
+	f.issues.truncated, f.issues.pushedOut = false, true
+	err = f.credStep()
+	if !errors.As(err, &r) || !strings.Contains(r.msg, "holds entries the administrator did not") {
+		t.Fatalf("pushed out: %v", err)
 	}
 	if f.issues.records != 0 {
 		t.Error("a credential was recorded")

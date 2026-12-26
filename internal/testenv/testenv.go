@@ -5,6 +5,7 @@
 package testenv
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -201,6 +202,7 @@ func (e *Env) start() error {
 	}
 	e.srv = s
 	e.URL = s.ClientURL()
+	envs.Store(e.URL, e)
 	e.port = s.Addr().(*net.TCPAddr).Port
 	return nil
 }
@@ -226,6 +228,20 @@ func (e *Env) Revoke(t *testing.T, userPub string) {
 // and drops a connection signed in with one, and accepts one issued after it.
 func (e *Env) RevokeAt(t *testing.T, userPub string, at time.Time) {
 	t.Helper()
+	e.updateAccount(t, func(ac *jwt.AccountClaims) { ac.RevokeAt(userPub, at) })
+}
+
+// AddSigningKey adds a signing key to the MASH account, beside SigningKey.
+func (e *Env) AddSigningKey(t *testing.T) nkeys.KeyPair {
+	t.Helper()
+	kp := must(nkeys.CreateAccount())
+	pub := must(kp.PublicKey())
+	e.updateAccount(t, func(ac *jwt.AccountClaims) { ac.SigningKeys.Add(pub) })
+	return kp
+}
+
+func (e *Env) updateAccount(t *testing.T, change func(*jwt.AccountClaims)) {
+	t.Helper()
 	cur, err := e.resolver.Fetch(e.Account)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +250,7 @@ func (e *Env) RevokeAt(t *testing.T, userPub string, at time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ac.RevokeAt(userPub, at)
+	change(ac)
 	tok, err := ac.Encode(e.opKP)
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +263,17 @@ func (e *Env) RevokeAt(t *testing.T, userPub string, at time.Time) {
 		t.Fatal(err)
 	}
 	e.srv.UpdateAccountClaims(acc, ac)
+}
+
+// AccountKey is the MASH account's identity key, which signs the directory's entries.
+func (e *Env) AccountKey() admin.AccountKey {
+	return admin.AccountKey{Public: e.Account, Open: func() (nkeys.KeyPair, error) {
+		seed, err := os.ReadFile(e.AccountSeed)
+		if err != nil {
+			return nil, err
+		}
+		return nkeys.FromSeed(bytes.TrimSpace(seed))
+	}}
 }
 
 // SigningKey is the MASH account's signing key, which issues the endpoint users. A test uses it to forge a credential
@@ -310,6 +337,7 @@ func (e *Env) SetIssuedAtBy(t *testing.T, signer nkeys.KeyPair, tok string, iat 
 
 // Shutdown stops the server without restarting it.
 func (e *Env) Shutdown() {
+	envs.CompareAndDelete(e.URL, e)
 	e.srv.Shutdown()
 	e.srv.WaitForShutdown()
 }

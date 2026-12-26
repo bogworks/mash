@@ -30,9 +30,12 @@ type Admin struct {
 	nc     *nats.Conn
 	js     jetstream.JetStream
 	owner  string
+	key    AccountKey // signs and checks the directory's entries
 	limits store.Limits
 	revoke RevokeHook     // nil: the removal methods revoke nothing (see WithRevoker)
 	rule   *namerule.Rule // nil: no name rule (see WithNameRule)
+
+	trustedKey bool // see WithTrustedKey
 
 	accountWait time.Duration // 0: AccountLockWait (see WithAccountLockWait)
 
@@ -92,16 +95,29 @@ func (a *Admin) WithRevoker(h RevokeHook) *Admin {
 	return &c
 }
 
+// WithTrustedKey returns a copy of a whose DeprovisionIfUser also removes a record that is damaged, and finishes a removal
+// whose retired marker the administrator did not sign. The caller has the user key from something the administrator can
+// trust, never from the record: an endpoint that damages its own record does not keep its access by it.
+func (a *Admin) WithTrustedKey() *Admin {
+	c := *a
+	c.trustedKey = true
+	return &c
+}
+
 // revokeLocked runs the revoke hook for user, if both are set, and re-checks the lock afterwards (the hook may take
 // seconds). A hook error is a refusal (nothing was removed), though the revocation may be in force on some servers
 // (apply.ErrNotConfirmed). done reports that the hook returned nil: from then on the user is revoked, and a failure of
-// the lock check, like every later failure of the call, is a partialError (see partialIf).
-func (a *Admin) revokeLocked(ctx context.Context, lk *streamLock, name, user string) (done bool, err error) {
+// the lock check, like every later failure of the call, is a partialError (see partialIf). So is a marker pm that had no
+// room: nothing may be removed without it.
+func (a *Admin) revokeLocked(ctx context.Context, lk *streamLock, pm *retireMark, name, user string) (done bool, err error) {
 	if a.revoke == nil || user == "" {
 		return false, nil
 	}
 	if err := a.revoke(ctx, user); err != nil {
 		return false, &refusedError{name: name, why: err, text: "could not confirm the revocation of " + shortKey(user) + ": " + err.Error() + "; it may already be in force on some servers; nothing was removed; run the same command again (revoking again is safe)"}
+	}
+	if pm != nil && pm.full != nil {
+		return true, partialIf(true, name, user, withCause(causeRetiredFull, pm.full))
 	}
 	return true, partialIf(true, name, user, lk.check(ctx))
 }
@@ -120,6 +136,7 @@ const (
 	causeNotClosed     = "its address was not closed"
 	causeInboxThere    = "its inbox is still there"
 	causeEarlierStuck  = "an earlier removal is stuck"
+	causeRetiredFull   = "the retired names are full"
 	causeUnknown       = "it could not be finished"
 
 	// For mashctl: the cause of the leftovers of an earlier removal, and the fallback.
@@ -206,8 +223,9 @@ func (a *Admin) SetLimits(l store.Limits) error {
 	return nil
 }
 
-// New returns an Admin for owner, the owner token its issue records carry when they name none.
-func New(nc *nats.Conn, owner string) (*Admin, error) {
+// New returns an Admin for owner, the owner token its issue records carry when they name none. key is the account's
+// identity key: without its public half no directory record can be read, and without Open none can be written.
+func New(nc *nats.Conn, owner string, key AccountKey) (*Admin, error) {
 	if _, err := sap.NewAddress(owner, "g", "i"); err != nil {
 		return nil, errors.New("mash: the owner is not a valid owner token (lower-case letters, digits and single dashes, 1-32 characters; the value is not shown)")
 	}
@@ -215,7 +233,7 @@ func New(nc *nats.Conn, owner string) (*Admin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Admin{nc: nc, js: js, owner: owner, limits: store.DefaultLimits()}, nil
+	return &Admin{nc: nc, js: js, owner: owner, key: key, limits: store.DefaultLimits()}, nil
 }
 
 // Conn is the connection the Admin was made with. The caller owns it.
@@ -816,23 +834,19 @@ func (a *Admin) SetMeta(ctx context.Context, addr sap.Address, u MetaUpdate) (st
 			return store.Record{}, err
 		}
 	}
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return store.Record{}, err
 	}
 	for try := 0; try < setMetaTries; try++ {
-		e, err := kv.Get(ctx, name)
+		cur, err := a.readRecord(ctx, name)
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			return store.Record{}, fmt.Errorf("mash: endpoint %s is not provisioned", name)
 		}
 		if err != nil {
-			return store.Record{}, fmt.Errorf("mash: directory %s: %w", name, err)
-		}
-		if _, err := store.ParseRecord(name, e.Value()); err != nil {
-			return store.Record{}, err
+			return store.Record{}, readFailed(name, err)
 		}
 		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(e.Value(), &obj); err != nil {
+		if err := json.Unmarshal(cur.value, &obj); err != nil {
 			return store.Record{}, fmt.Errorf("mash: directory %s: %w", name, err)
 		}
 		for f, v := range fields {
@@ -910,7 +924,7 @@ func (a *Admin) SetMeta(ctx context.Context, addr sap.Address, u MetaUpdate) (st
 		if afterMetaGet != nil {
 			afterMetaGet()
 		}
-		if _, err := kv.Update(ctx, name, val, e.Revision()); err != nil {
+		if err := a.putRecord(ctx, name, val, cur.revision); err != nil {
 			if isRevisionConflict(err) {
 				continue
 			}
@@ -931,7 +945,8 @@ type NameLock struct {
 // the lock protects that Admin does not make itself, such as a file.
 func (n NameLock) Check(ctx context.Context) error { return n.l.check(ctx) }
 
-// WithNameLock takes name's lock, runs fn with a context that ends before the lock expires and releases the lock. fn
+// WithNameLock takes name's lock, extends it while fn runs and releases it. The context of fn ends before the lock expires,
+// when it could not be extended. fn
 // does its reads and writes through UserOfLocked and SetUserLocked (the lock is not reentrant: SetUser or UserOf inside
 // fn would wait for it) and re-checks the lock with Check before any write of its own. An error from fn that is the
 // context ending because the lock was about to expire is worded to say so.
@@ -939,7 +954,7 @@ func (a *Admin) WithNameLock(ctx context.Context, addr sap.Address, fn func(ctx 
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("mash: name lock: %w", err)
 	}
-	lk, err := a.lockStream(ctx, addr.Flat())
+	lk, err := a.lockRefreshed(ctx, addr.Flat())
 	if err != nil {
 		return err
 	}
@@ -949,27 +964,23 @@ func (a *Admin) WithNameLock(ctx context.Context, addr sap.Address, fn func(ctx 
 	return fn(bctx, NameLock{l: lk})
 }
 
-// UserOf reads name's directory record and returns its user key and account. It returns ErrNoRecord when there is none.
+// UserOf reads name's directory record and returns its user key and account. It returns ErrNoRecord when there is none
+// and an error that is ErrDamaged for an entry that is no record.
 // It does not take the name's lock; inside WithNameLock use UserOfLocked (the read is the same).
 func (a *Admin) UserOf(ctx context.Context, addr sap.Address) (user, account string, err error) {
 	if err := addr.Validate(); err != nil {
 		return "", "", fmt.Errorf("mash: user of: %w", err)
 	}
 	name := addr.Flat()
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return "", "", err
 	}
-	e, err := kv.Get(ctx, name)
-	if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
+	rec, err := a.readRecord(ctx, name)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return "", "", ErrNoRecord
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("mash: directory %s: %w", name, err)
-	}
-	rec, err := store.ParseRecord(name, e.Value())
-	if err != nil {
-		return "", "", err
+		return "", "", readFailed(name, err)
 	}
 	return rec.User, rec.Account, nil
 }
@@ -1030,22 +1041,18 @@ func validSetUser(addr sap.Address, oldUser, user string) error {
 
 // setUser is SetUser's body, run with name's lock lk held.
 func (a *Admin) setUser(ctx context.Context, lk *streamLock, name, account, oldUser, user string) (store.Record, error) {
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return store.Record{}, err
 	}
 	for try := 0; try < setMetaTries; try++ {
-		e, err := kv.Get(ctx, name)
-		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
+		cur, err := a.readRecord(ctx, name)
+		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			return store.Record{}, fmt.Errorf("mash: endpoint %s is not provisioned", name)
 		}
 		if err != nil {
-			return store.Record{}, fmt.Errorf("mash: directory %s: %w", name, err)
+			return store.Record{}, readFailed(name, err)
 		}
-		rec, err := store.ParseRecord(name, e.Value())
-		if err != nil {
-			return store.Record{}, err
-		}
+		rec := cur.Record
 		if rec.Account != account {
 			return store.Record{}, fmt.Errorf("mash: the record of %s belongs to account %s, not %s; left in place", name, rec.Account, account)
 		}
@@ -1056,7 +1063,7 @@ func (a *Admin) setUser(ctx context.Context, lk *streamLock, name, account, oldU
 			return store.Record{}, fmt.Errorf("mash: the record of %s names user key %s..., not %s...; left in place", name, shortKey(rec.User), shortKey(oldUser))
 		}
 		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(e.Value(), &obj); err != nil {
+		if err := json.Unmarshal(cur.value, &obj); err != nil {
 			return store.Record{}, fmt.Errorf("mash: directory %s: %w", name, err)
 		}
 		ub, _ := json.Marshal(user)
@@ -1068,7 +1075,7 @@ func (a *Admin) setUser(ctx context.Context, lk *streamLock, name, account, oldU
 		if err := lk.check(ctx); err != nil {
 			return store.Record{}, err
 		}
-		if _, err := kv.Update(ctx, name, val, e.Revision()); err != nil {
+		if err := a.putRecord(ctx, name, val, cur.revision); err != nil {
 			if isRevisionConflict(err) {
 				continue
 			}
@@ -1094,7 +1101,7 @@ func (a *Admin) Deprovision(ctx context.Context, addr sap.Address) (err error) {
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("mash: deprovision: %w", err)
 	}
-	lk, err := a.lockStream(ctx, addr.Flat())
+	lk, err := a.lockRefreshed(ctx, addr.Flat())
 	if err != nil {
 		return err
 	}
@@ -1125,22 +1132,21 @@ func (a *Admin) deprovisionLocked(ctx context.Context, lk *streamLock, addr sap.
 	// parsed hides its user key, so a removal that must revoke fails closed.
 	var ruser string
 	have := false
-	e, err := kv.Get(ctx, name)
+	rec, err := a.readRecord(ctx, name)
 	switch {
 	case err == nil:
 		have = true
-		rec, perr := store.ParseRecord(name, e.Value())
-		switch {
-		case perr == nil:
-			ruser = rec.User
-		case a.revoke != nil:
-			return &refusedError{name: name, why: perr, text: "its record cannot be read, so its user key is unknown (nothing was removed): " + perr.Error()}
+		ruser = rec.User
+	case errors.Is(err, ErrDamaged):
+		have = true
+		if a.revoke != nil {
+			return &refusedError{name: name, why: err, text: "its record cannot be read, so its user key is unknown (nothing was removed): " + err.Error()}
 		}
-	case !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted):
+	case !errors.Is(err, jetstream.ErrKeyNotFound):
 		return fmt.Errorf("mash: directory %s: %w; nothing was removed", name, err)
 	}
-	// First phase, before anything is revoked or purged: the address's marker is written pending (a full or
-	// failing bucket stops the call here). An address with no record is never burned, but a pending marker left by an
+	// First phase, before anything is revoked or purged: the address's marker is written pending (a failing bucket
+	// stops the call here, a full one after the revoke). An address with no record is never burned, but a pending marker left by an
 	// earlier run is picked up and finished.
 	var pm *retireMark
 	if have {
@@ -1154,7 +1160,7 @@ func (a *Admin) deprovisionLocked(ctx context.Context, lk *streamLock, addr sap.
 	var revoked, purgeTried bool
 	err = func() error {
 		if have && a.revoke != nil {
-			done, err := a.revokeLocked(ctx, lk, name, ruser)
+			done, err := a.revokeLocked(ctx, lk, pm, name, ruser)
 			revoked = done
 			if err != nil {
 				return err
@@ -1280,8 +1286,8 @@ func (a *Admin) DeprovisionDrained(ctx context.Context, addr sap.Address, id str
 		return fmt.Errorf("mash: lease bucket: %w", err)
 	}
 	savedUser := info.Config.Metadata[store.MetaSuspendedUser]
-	e, err := kv.Get(ctx, name)
-	if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
+	rec, err := a.readRecord(ctx, name)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		if savedUser != "" {
 			// A removal that stopped after the purge: its retired marker, if any, is finished (see
 			// finishAfterPurge); with none this refuses and changes nothing.
@@ -1291,12 +1297,10 @@ func (a *Admin) DeprovisionDrained(ctx context.Context, addr sap.Address, id str
 			return nil
 		}
 		return fmt.Errorf("mash: endpoint %s has no directory record, so nothing proves it is the endpoint that was drained; run plain `deprovision` if it is a leftover", name)
+	} else if errors.Is(err, ErrDamaged) {
+		return fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves it is the endpoint that was drained (left in place): %w", name, err)
 	} else if err != nil {
 		return fmt.Errorf("mash: directory %s: %w", name, err)
-	}
-	rec, err := store.ParseRecord(name, e.Value())
-	if err != nil {
-		return fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves it is the endpoint that was drained (left in place): %w", name, err)
 	}
 	switch {
 	case savedUser == "":
@@ -1315,12 +1319,12 @@ func (a *Admin) DeprovisionDrained(ctx context.Context, addr sap.Address, id str
 	if err != nil {
 		return err
 	}
-	revoked, err := a.revokeLocked(ctx, lk, name, rec.User)
+	revoked, err := a.revokeLocked(ctx, lk, pm, name, rec.User)
 	if err != nil {
 		// Nothing was purged: the marker this call wrote goes.
 		return a.abortRetire(ctx, lk, pm, partialIf(revoked, name, rec.User, err), false)
 	}
-	if err := purgeDirectory(ctx, kv, name, jetstream.LastRevision(e.Revision())); err != nil {
+	if err := purgeDirectory(ctx, kv, name, jetstream.LastRevision(rec.revision)); err != nil {
 		if isRevisionConflict(err) {
 			// The server refused the guarded purge: the retirement did not happen, so the pending marker goes.
 			err = partialIf(revoked, name, rec.User, withCause(causeRecordChanged, fmt.Errorf("mash: refusing to deprovision %s: the record changed; left in place", name)))
@@ -1372,6 +1376,9 @@ var afterDeprovisionPurge func()
 // between the two steps leaves a record-less name with an inbox and no fence; re-running `deprovision` (without
 // --user) finishes it.
 //
+// A damaged record refuses too, unless user was revoked by this call before the record was damaged, or the caller vouches
+// for user (WithTrustedKey).
+//
 // With no record nothing proves ownership, so it refuses even when the inbox stream exists (a provision that failed
 // before writing its record): remove that stream with a plain deprovision. The one exception is a key with a
 // retired marker, the remains of an interrupted removal, which it finishes; with no marker it changes nothing.
@@ -1390,7 +1397,7 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 	}
 	// The name's lock covers the read, the record delete, the fence and the inbox delete: a Provision of the same
 	// name waits for all of it, so it can never be fenced or have its inbox deleted by this call (ADR-0047).
-	lk, err := a.lockStream(ctx, name)
+	lk, err := a.lockRefreshed(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -1406,8 +1413,8 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 	var keep, refused bool
 	err = func() error {
 		for try := 0; try < setMetaTries && !purged; try++ {
-			e, err := kv.Get(ctx, name)
-			if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
+			rec, err := a.readRecord(ctx, name)
+			if errors.Is(err, jetstream.ErrKeyNotFound) {
 				if try > 0 {
 					keep = true
 					return partialIf(revoked, name, user, changed) // it vanished after we read it: nothing proves ownership now
@@ -1416,12 +1423,15 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 				// ErrNoRecord, nothing changed).
 				return a.finishAfterPurge(ctx, lk, lease, addr, user)
 			}
-			if err != nil {
-				return partialIf(revoked, name, user, withCause(causeRecordRead, fmt.Errorf("mash: directory %s: %w", name, err)))
+			// Once user is revoked the removal does not depend on the record any more: whoever overwrites it does not stop it.
+			damaged := errors.Is(err, ErrDamaged)
+			if damaged && !a.trustedKey && !revoked {
+				return withCause(causeRecordRead, fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves the key owns it (left in place): %w", name, err))
 			}
-			rec, err := store.ParseRecord(name, e.Value())
-			if err != nil {
-				return partialIf(revoked, name, user, withCause(causeRecordRead, fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves the key owns it (left in place): %w", name, err)))
+			if damaged {
+				rec.User = user
+			} else if err != nil {
+				return partialIf(revoked, name, user, withCause(causeRecordRead, fmt.Errorf("mash: directory %s: %w", name, err)))
 			}
 			if rec.User != user {
 				if try > 0 {
@@ -1444,13 +1454,19 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 			}
 			if !revoked {
 				// rec.User == user here; once per call, since a retry only repeats for the same user.
-				done, err := a.revokeLocked(ctx, lk, name, rec.User)
+				done, err := a.revokeLocked(ctx, lk, pm, name, rec.User)
 				revoked = done
 				if err != nil {
 					return err
 				}
 			}
-			err = purgeDirectory(ctx, kv, name, jetstream.LastRevision(e.Revision()))
+			// A damaged entry goes at whatever revision it is: the lock keeps other administrators away, and nobody else's
+			// entry is a record.
+			var guard []jetstream.KVDeleteOpt
+			if !damaged {
+				guard = append(guard, jetstream.LastRevision(rec.revision))
+			}
+			err = purgeDirectory(ctx, kv, name, guard...)
 			switch {
 			case err == nil:
 				purged = true
@@ -1494,23 +1510,31 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 // written pending before anything is revoked or purged), so with no marker it refuses with ErrNoRecord and changes
 // nothing: a never-provisioned name, or a partial provision's inbox stream, is neither burned nor deleted. A pending
 // marker becomes final (it keeps its first time); a final one is left as it is; a marker for another user than the
-// caller's refuses. Then the lease is fenced and the inbox deleted. The caller holds name's lock.
+// caller's refuses, and one the administrator did not sign proves nothing (but see WithTrustedKey). A pending marker does
+// not prove that the key was cancelled, so the revoke hook runs first. Then the lease is fenced and the inbox deleted.
+// The caller holds name's lock.
 func (a *Admin) finishAfterPurge(ctx context.Context, lk *streamLock, lease jetstream.KeyValue, addr sap.Address, user string) error {
 	name := addr.Flat()
 	pm, err := a.loadRetire(ctx, addr)
 	if err != nil {
 		return err
 	}
-	if pm == nil {
+	if pm == nil || pm.unsigned && !a.trustedKey {
 		return refusal(name, ErrNoRecord)
 	}
 	if pm.m.User != "" && pm.m.User != user {
 		return refusal(name, ErrRecordOtherUser)
 	}
-	if err := a.finalizeRetire(ctx, lk, pm, user); err != nil {
-		return err
+	revoked := false
+	if pm.m.IsPending() {
+		if revoked, err = a.revokeLocked(ctx, lk, nil, name, user); err != nil {
+			return err
+		}
 	}
-	return a.fenceAndDeleteInbox(ctx, lk, lease, name)
+	if err := a.finalizeRetire(ctx, lk, pm, user); err != nil {
+		return partialIf(revoked, name, user, err)
+	}
+	return partialIf(revoked, name, user, a.fenceAndDeleteInbox(ctx, lk, lease, name))
 }
 
 // IsRefusal reports whether err is a refusal of DeprovisionIfUser: the call touched nothing. Any other error from it
@@ -1583,10 +1607,19 @@ func (a *Admin) deleteInbox(ctx context.Context, name string) error {
 	return nil
 }
 
-// BadRecord is a directory key whose value fails store.ParseRecord: the readers skip it, with a warning that names it.
+// readFailed words an error of readRecord: a damaged entry says so itself.
+func readFailed(name string, err error) error {
+	if errors.Is(err, ErrDamaged) {
+		return fmt.Errorf("mash: %w", err)
+	}
+	return fmt.Errorf("mash: directory %s: %w", name, err)
+}
+
+// BadRecord is a directory key whose entry is no record: the readers skip it, with a warning that names it.
 type BadRecord struct {
 	Key   string `json:"key"`
 	Error string `json:"error"`
+	Err   error  `json:"-"` // Error's error: why the entry is no record
 }
 
 // Warn writes the warning a reader owes for a skipped record: its key and why, on one line.
@@ -1594,38 +1627,34 @@ func (b BadRecord) Warn(w io.Writer, prog string) {
 	fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("%s: warning: skipping directory record %s: %s", prog, config.Clean(b.Key), config.Clean(b.Error))))
 }
 
-// List returns every directory record that parses, sorted by name, and the records that do not. A record that fails
-// store.ParseRecord is skipped, never fatal: the caller must report each BadRecord (the key and the error), never
+// List returns every directory record that parses, sorted by name, and the entries that are no record. Such an entry
+// is skipped, never fatal: the caller must report each BadRecord (the key and the error), never
 // silently.
 func (a *Admin) List(ctx context.Context) ([]store.Record, []BadRecord, error) {
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return nil, nil, err
 	}
-	keys, err := kv.Keys(ctx)
-	if errors.Is(err, jetstream.ErrNoKeysFound) {
-		return nil, nil, nil
-	}
+	keys, err := a.entryKeys(ctx, store.DirectoryBucket)
 	if err != nil {
 		return nil, nil, wordUnavailable(err)
 	}
-	slices.Sort(keys)
 	var out []store.Record
 	var bad []BadRecord
-	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
+	read, errs := readEach(ctx, keys, a.readRecord)
+	for i, k := range keys {
+		r, err := read[i], errs[i]
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue // deleted since the listing
+			continue // deleted
+		}
+		var damaged *DamagedError
+		if errors.As(err, &damaged) {
+			bad = append(bad, BadRecord{Key: k, Error: damaged.Err.Error(), Err: damaged.Err})
+			continue
 		}
 		if err != nil {
 			return nil, nil, wordUnavailable(fmt.Errorf("directory %s: %w", k, err))
 		}
-		r, err := store.ParseRecord(k, e.Value())
-		if err != nil {
-			bad = append(bad, BadRecord{Key: k, Error: err.Error()})
-			continue
-		}
-		out = append(out, r)
+		out = append(out, r.Record)
 	}
 	return out, bad, nil
 }
@@ -1639,13 +1668,13 @@ func (a *Admin) Exists(ctx context.Context, addr sap.Address) (bool, error) {
 		return false, fmt.Errorf("mash: exists: %w", err)
 	}
 	name := addr.Flat()
-	kv, err := a.js.KeyValue(ctx, store.DirectoryBucket)
+	_, err := a.js.KeyValue(ctx, store.DirectoryBucket)
 	switch {
 	case errors.Is(err, jetstream.ErrBucketNotFound):
 	case err != nil:
 		return false, wordUnavailable(fmt.Errorf("mash: directory: %w", err))
 	default:
-		if _, err := kv.Get(ctx, name); err == nil {
+		if _, err := a.readRecord(ctx, name); err == nil || errors.Is(err, ErrDamaged) {
 			return true, nil
 		} else if !errors.Is(err, jetstream.ErrKeyNotFound) {
 			return false, wordUnavailable(fmt.Errorf("mash: directory %s: %w", name, err))
@@ -1656,10 +1685,10 @@ func (a *Admin) Exists(ctx context.Context, addr sap.Address) (bool, error) {
 	} else if !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return false, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	}
-	if lease, err := a.js.KeyValue(ctx, store.LeaseBucket); err == nil {
-		switch e, err := lease.Get(ctx, name); {
+	if _, err := a.js.KeyValue(ctx, store.LeaseBucket); err == nil {
+		switch lease, err := a.readLease(ctx, name); {
 		case err == nil:
-			return !isTombstone(e.Value()), nil
+			return !isTombstone(lease), nil
 		case !errors.Is(err, jetstream.ErrKeyNotFound):
 			return false, fmt.Errorf("mash: lease %s: %w", name, err)
 		}

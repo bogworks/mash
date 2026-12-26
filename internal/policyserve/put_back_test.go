@@ -66,8 +66,8 @@ func TestRevokingWritesPutBackLostRevocations(t *testing.T) {
 	}
 }
 
-// #3029: a rerun of a finished delete asks nothing of the current key's date but that it is no earlier than the record in
-// force has it. A server that applies or stores an earlier one gets that date back.
+// #3029: a rerun of a finished delete is done when the current key's date reaches the time asked for and is no earlier than
+// the record in force has it. A run dated later raises it. A server that applies or stores an earlier one gets that date back.
 func TestRemoveEndpointRerunPutsBackALoweredDate(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(2 * time.Hour).Truncate(time.Second)
@@ -97,11 +97,11 @@ func TestRemoveEndpointRerunPutsBackALoweredDate(t *testing.T) {
 				t.Fatal(err)
 			}
 			tok, done, err := remove(tc.cl, when, owed)
-			if err != nil || done != tc.done {
+			if err != nil || done != (tc.done && !when.After(at)) {
 				t.Fatalf("%s, %s: done %v, err %v", name, run, done, err)
 			}
-			if got := decode(t, tok).Revocations[user]; got < at.Unix() {
-				t.Errorf("%s, %s: revoked at %d, before %d", name, run, got, at.Unix())
+			if got, want := decode(t, tok).Revocations[user], max(at.Unix(), when.Unix()); got != want {
+				t.Errorf("%s, %s: revoked at %d, want %d", name, run, got, want)
 			}
 		}
 	}
@@ -125,7 +125,7 @@ func TestRemoveEndpointFindsAPostQuantumKeysRevocation(t *testing.T) {
 	if err != nil || done {
 		t.Fatalf("done %v, err %v", done, err)
 	}
-	if again, done, err := remove(tok, at.Add(time.Hour)); err != nil || !done || again != tok {
+	if again, done, err := remove(tok, at); err != nil || !done || again != tok {
 		t.Errorf("rerun: done %v, err %v", done, err)
 	}
 	// Revoked later, with the scoped key still there.

@@ -118,11 +118,11 @@ func TestCollectTopsUpAfterGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone := map[uint64]bool{8: true, 7: true, 5: true}
-	get := func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	get := func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
 		if gone[seq] {
 			return nil, jetstream.ErrMsgNotFound
 		}
-		return s.GetMsg(ctx, seq, opts...)
+		return a.getFrom(s)(ctx, seq)
 	}
 	ms, err := a.collect(ctx, get, seqsDown(8, 1), 4)
 	if err != nil {
@@ -142,7 +142,7 @@ func TestCollectBoundsItsConcurrency(t *testing.T) {
 	f := newFixture(t, "a")
 	a := f.client(t, "a")
 	var inflight, peak atomic.Int32
-	get := func(ctx context.Context, seq uint64, _ ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	get := func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
 		n := inflight.Add(1)
 		defer inflight.Add(-1)
 		for {
@@ -219,12 +219,12 @@ func TestAfterBoundedReadsBoundedSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
-	get := func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	get := func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
 		reads.Add(1)
 		if seq <= goneUpTo {
 			return nil, jetstream.ErrMsgNotFound
 		}
-		return s.GetMsg(ctx, seq, opts...)
+		return a.getFrom(s)(ctx, seq)
 	}
 	var got []uint64
 	cur := uint64(0)

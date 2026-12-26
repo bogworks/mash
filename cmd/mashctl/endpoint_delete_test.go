@@ -205,7 +205,7 @@ func TestEndpointDeleteRetryKeepsConfigDir(t *testing.T) {
 	fakeRevoke(t, nil)
 	// A folder put where the creds file was while the key is revoked, past the delete's checks: it stops partway.
 	revoke := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func(string) time.Time) (int, error) {
 		if err := os.Remove(h.creds(ad("b"))); err != nil && !os.IsNotExist(err) {
 			t.Error(err)
 		}
@@ -247,7 +247,7 @@ func TestEndpointDeleteRefusalIsOneErrorLine(t *testing.T) {
 	h := newFleetEnv(t)
 	first := h.provisionDeclared("b")
 	afterRetireRead = func() {
-		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner)
+		adm, _ := admin.New(h.e.Conn(t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 		_, other := h.e.Mint(t, ad("b2"))
 		adm.SetUser(context.Background(), ad("b"), h.e.Account, first, other)
 	}

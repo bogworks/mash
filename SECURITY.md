@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-mash is pre-1.0. Only the newest version is supported, currently v0.6.5. Fixes go into the next release; older releases are not patched.
+mash is pre-1.0. Only the newest version is supported, currently v0.6.6. Fixes go into the next release; older releases are not patched.
 
 ## Reporting a vulnerability
 
@@ -33,10 +33,10 @@ In short, mash aims to provide:
 - **A directory.** A directory maps each NATS user to an endpoint name. A sender is only `verified` if the signature is valid and the directory agrees.
 - **Trust labels.** Every message is labelled `verified`, `unknown-signer`, `claimed`, `absent` or `stale`. Only `verified` mail is treated as a delegated request; the others are information, not instructions.
 - **Only verified mail is delivered by default.** Mail with any other label is dropped and counted, and `mash doctor` shows the count. Setting `accept_unverified` delivers it with its label instead. See [Configuration](docs/install.md#4-configuration).
-- **Endpoint permissions.** Each endpoint's NATS user can send mail to endpoints of its own owner, read its own inbox, read (not write) the directory, and hold its own lease. It cannot read another endpoint's inbox, take another endpoint's name, write the directory, or delete or purge streams. The tests assert these denials against a real server.
+- **Endpoint permissions.** Each endpoint's NATS user can send mail to endpoints of its own owner, read its own inbox, read the directory, and hold its own lease. The permissions are meant to stop it from reading another endpoint's inbox, taking another endpoint's name, writing the directory, and deleting or purging streams. The tests assert these denials against a real server. An endpoint can still overwrite or delete another's record ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)). mash refuses a record that another endpoint wrote, because the administrator's key did not sign it.
 - **Leases.** A lease allows one live session per endpoint name.
 - **Control-plane keys.** `mashctl` is the control plane. It holds the operator, account and system signing keys and the admin and system creds, and it mints and revokes NATS users. mash keeps them in a key store of `0600` files in a `0700` directory, and does not put seed text in errors or logs. That stops other users, not other processes of the same UID, so a session running as the same user can read the keys. Keep the key store under a separate UID or on a separate host from agent sessions, as [docs/operations.md](docs/operations.md#where-the-key-store-lives) describes.
-- **An issue record.** `mashctl` records every user it issues in the `mash-issued` bucket, which only the control plane writes and no endpoint can read or write. `mashctl doctor` compares it with the keys connected to your servers and reports a connected key that is not in the record, or a revoked key that is still connected. See [docs/doctor.md](docs/doctor.md).
+- **An issue record.** `mashctl` records every user it issues in the `mash-issued` bucket, which only the control plane has permission to read or write. An entry that an endpoint wrote all the same is ignored, because the administrator's key did not sign it ([known issue](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)). `mashctl doctor` compares it with the keys connected to your servers and reports a connected key that is not in the record, or a revoked key that is still connected. See [docs/doctor.md](docs/doctor.md).
 
 Reports that a promise above does not hold (forged or replayed mail shown as verified, an endpoint exceeding its permissions, a second live session taking a held name) are in scope. So are flaws in the release pipeline that let an unverified binary pass the gate.
 
@@ -49,7 +49,7 @@ Out of scope, because mash does not try to defend against them:
 
 ## Known limits
 
-These are known and not yet fixed. They are not vulnerabilities to report privately. The full list for this release is the GitHub issues labelled [known-0.6.5](https://github.com/bogworks/mash/issues?q=label%3Aknown-0.6.5). The main ones:
+These are known and not yet fixed. They are not vulnerabilities to report privately. The full list for this release is the GitHub issues labelled [known-0.6.6](https://github.com/bogworks/mash/issues?q=label%3Aknown-0.6.6). The main ones:
 
 - **An endpoint of the same owner can fill another endpoint's inbox.** An endpoint's NATS user may send mail to any endpoint of its owner, and each inbox stream holds 16 MiB. The stream discards the oldest messages when full, and deleting and purging are denied. So a flood evicts older mail, including mail not yet read, and no endpoint can purge the stream. `mashctl doctor` reports an inbox that lost mail unread as a problem and a nearly full inbox (90% or more) as a warning. `mashctl endpoint suspend` stops new mail to an inbox. `mashctl endpoint delete` removes the inbox and the name for good.
 - **One administrator at a time is mash's stated limit.** `mashctl` does not coordinate two administrators (two operators, or two machines holding the keys) who write the account or reissue one endpoint at the same moment, and there is no lock. Known under it: [#199](https://github.com/bogworks/mash/issues/199), [#627](https://github.com/bogworks/mash/issues/627), [#767](https://github.com/bogworks/mash/issues/767) and [#872](https://github.com/bogworks/mash/issues/872). See [docs/operations.md](docs/operations.md#one-administrator-at-a-time).

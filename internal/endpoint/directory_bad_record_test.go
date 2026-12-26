@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // One directory record that fails store.ParseRecord among good ones: the client lists the good ones, the load is not
@@ -21,7 +21,7 @@ func TestDirectoryListingSkipsBadRecordWithWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policyserve"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // The errors Apply returns, as policyapply defines them (use errors.Is and errors.As).
@@ -122,7 +123,7 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	adm, _, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", c)
+	adm, _, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", c, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -159,7 +160,7 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	anc, err := nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(admRaw), "mashctl-policy-admin")...)
+	anc, err := nats.Connect(c.URL, append(s.connOpts(natsauth.UserCredentialBytes(admRaw), "mashctl-policy-admin"), storedmsg.PrivateInboxes("_INBOX"))...)
 	if err != nil {
 		return fmt.Errorf("policy: connect the administrator: %w", config.RedactErr(err, c.URL))
 	}

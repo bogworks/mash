@@ -95,9 +95,14 @@ func RefusedCountsOnDisk(cfg config.Config) RefusedCounts {
 	return countRefused(out)
 }
 
-// refusedMail is the entry a view lists for a refused message: no sender, no body, no marks.
-func refusedMail(raw *jetstream.RawStreamMsg, class string) render.Mail {
-	return render.Mail{Seq: raw.Sequence, From: "?", Trust: TrustRefused, At: raw.Time, Refused: class}
+// refusedMail is the entry a view lists for the refused message seq: no sender, no body, no marks. raw is nil when the
+// message hides headers: then its time is not known.
+func refusedMail(seq uint64, raw *jetstream.RawStreamMsg, class string) render.Mail {
+	m := render.Mail{Seq: seq, From: "?", Trust: TrustRefused, Refused: class}
+	if raw != nil {
+		m.At = raw.Time
+	}
+	return m
 }
 
 // refusedClassOf is the class of seq when it is a refused message the stream still holds.

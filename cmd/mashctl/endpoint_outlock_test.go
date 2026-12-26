@@ -180,6 +180,35 @@ func TestEndpointSharedOutputSecondRunWaits(t *testing.T) {
 	}
 }
 
+// A create --public-key, which stages no key, does not replace the output while another run that holds its lock has a
+// key staged beside it.
+func TestEndpointPublicCreateWaitsForTheOutput(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "s.join")
+	mustWrite(t, out, []byte("an old file\n"))
+	_, pubFile, _ := epKey(t, dir, "k")
+	ran := false
+	epAfterStage = func() {
+		epAfterStage = nil
+		ran = true
+		staged := mustRead(t, out+".pending")
+		_, se, code := h.run("endpoint", "create", ad("pw2").String(), "--out", out, "--public-key", pubFile)
+		if code != 1 || !strings.Contains(squeezed(se), "anotherruniswriting") {
+			t.Errorf("second: %d %q", code, se)
+		}
+		if !bytes.Equal(mustRead(t, out+".pending"), staged) || string(mustRead(t, out)) != "an old file\n" || len(bakFiles(t, out)) != 0 {
+			t.Error("the second run changed a file")
+		}
+	}
+	t.Cleanup(func() { epAfterStage = nil })
+	if _, se, code := h.run("endpoint", "create", ad("pw1").String(), "--out", out); code != 0 || !ran {
+		t.Fatalf("first: %v %d %q", ran, code, se)
+	}
+}
+
 // A run that is refused and leaves nothing to finish removes the .pending file it made. It keeps it after an
 // unclear failure, and a run keeps the file an earlier run left, refused or not.
 func TestEndpointRefusedRunRemovesOnlyWhatItMade(t *testing.T) {

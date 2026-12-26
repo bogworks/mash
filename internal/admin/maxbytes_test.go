@@ -28,7 +28,7 @@ func bucketBytes(t *testing.T, js jetstream.JetStream, bucket string) int64 {
 func initOn(t *testing.T, e *testenv.Env) (*admin.Admin, jetstream.JetStream) {
 	t.Helper()
 	nc := e.Conn(t, e.AdminCreds)
-	a, err := admin.New(nc, e.Owner)
+	a, err := admin.New(nc, e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

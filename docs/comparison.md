@@ -186,7 +186,7 @@ In v0.5.6 the NATS server enforces one fixed rule, not a per-sender policy:
 - **Enforcement.** NATS permissions on each endpoint's user. Every endpoint's permissions are the owner-line set that
   `mashctl endpoint permissions` prints for its address, and every credential is open to the whole owner, so the server, not the receiving session, decides what a credential may publish and subscribe to.
 - **The owner is the fence.** Mail has one five-token subject, `agents.mail.<owner>.<group>.<name>`, and a credential publishes mail, prompts and status only under its own owner. Two things still cross owners: any endpoint can read every owner's directory entries and use the NATS service subjects. Scoping them to the owner is planned for 0.6.0 (see [Planned for 0.6.0](../CHANGELOG.md#planned-for-060)).
-- **Record of issue.** Every credential `mashctl` issues is recorded in a bucket only the admin connection writes, and
+- **Record of issue.** Every credential `mashctl` issues is recorded in a bucket only the admin connection has permission to write, and
   `mashctl doctor` reports a connected key mash did not issue.
 
 What this does not do: it does not encrypt mail, it has no per-sender allow or deny list, and whoever holds the account's

@@ -26,6 +26,7 @@ import (
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // LeaseRefresh is how often a held lease is renewed (it expires after store.LeaseTTL).
@@ -202,6 +203,10 @@ type Endpoint struct {
 	// bindInfo is the inbox stream's info as the startup read it (refuse.go bindRefusals, hook.go SetSpool): the scan
 	// reads the stream's range from it, so it costs startup no round trip of its own.
 	bindInfo atomic.Pointer[jetstream.StreamInfo]
+	// askedPruned is when the notes of what was asked were last cleaned (asked.go); the lease refresh alone uses it.
+	askedPruned time.Time
+	// askedPruning is true while such a cleaning runs.
+	askedPruning atomic.Bool
 	// scanStep, when set, is called before each message of the scan is read (tests): an error stands for a kill.
 	scanStep func(seq uint64) error
 
@@ -521,7 +526,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	nc, err := connect(ctx, cfg.URL, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentials(cfg.Creds),
 		nats.Name("mash "+ident.String()),
-		nats.CustomInboxPrefix(ident.InboxPrefix()),
+		storedmsg.PrivateInboxes(ident.InboxPrefix()), // what peers receive takes secretInbox
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectJitter(5*time.Second, 5*time.Second),
@@ -599,7 +604,7 @@ func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
 	}
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
 	// online for an endpoint that no longer exists. Read it again now that the name is held.
-	if _, err := store.GetRecord(ctx, e.dirKV, e.key); err != nil {
+	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
 		e.Close() // gives the lease back
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return nil, fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
@@ -885,6 +890,7 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 // name (ours expired); that is fatal. Transport errors are retried next tick.
 func (e *Endpoint) refreshLease(ctx context.Context) error {
 	e.waking.reconcile(ctx)
+	e.startPruneAsked(time.Now())
 	return e.refreshKey(ctx, e.key, &e.leaseRev)
 }
 

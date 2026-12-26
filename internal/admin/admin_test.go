@@ -21,7 +21,7 @@ func setup(t *testing.T) (*testenv.Env, *admin.Admin, jetstream.JetStream) {
 	t.Helper()
 	e := testenv.Start(t)
 	nc := e.Conn(t, e.AdminCreds)
-	a, err := admin.New(nc, e.Owner)
+	a, err := admin.New(nc, e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestListSkipsBadRecordAndReportsIt(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), user, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	if _, err := kv.Put(ctx, "aaa_junk", []byte(`{"owner":"x"}`)); err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ import (
 func newFixtureWith(t *testing.T, o testenv.Options, names ...string) *fixture {
 	t.Helper()
 	e := testenv.StartWith(t, o)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

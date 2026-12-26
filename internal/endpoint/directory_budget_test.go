@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 const (
@@ -107,7 +108,7 @@ func budgetRun(t *testing.T) ([]*Endpoint, *dirTraffic, jetstream.KeyValue) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, err := testenv.Directory(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestDirectoryRemovedRecordNotKeptByNewKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func TestDirectoryPurgedStreamThenOnePutDropsAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +265,7 @@ func putFillerRecords(t *testing.T, f *fixture, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, err := testenv.Directory(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}

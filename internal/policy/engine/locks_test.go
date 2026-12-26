@@ -77,7 +77,10 @@ func newLiveWorld(t *testing.T) *liveWorld {
 		return nc
 	}
 	anc := connect(pl.Creds)
-	adm, err := admin.New(anc, "acme")
+	adm, err := admin.New(anc, "acme", admin.AccountKey{Public: pl.Account, Open: func() (nkeys.KeyPair, error) {
+		kp, _, err := ks.Account()
+		return kp, err
+	}})
 	must(t, err)
 	must(t, adm.Init(ctx))
 	raw, err := config.ReadCredsFile(pl.Creds)

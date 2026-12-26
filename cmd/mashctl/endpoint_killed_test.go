@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // credsPub is the user public key of the creds file of a.
@@ -33,7 +34,7 @@ func (h *fleetEnv) deleteIssued(pub string) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		h.t.Fatal(err)
 	}

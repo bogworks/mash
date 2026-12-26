@@ -2,11 +2,9 @@ package endpoint
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // fetchConcurrency bounds the requests a client has in flight at once when it reads many records or messages. Over a
@@ -146,7 +145,8 @@ func (e *Endpoint) apiRequest(ctx context.Context, subj string, body []byte) (*n
 	return e.nc.RequestWithContext(ctx, subj, body)
 }
 
-// directGetKV reads one key of a KV bucket with a direct get: one request, no bucket bind before it. It fails like a
+// directGetKV reads one key of a KV bucket, but not of the directory (directoryEntry), with a direct get: one request, no
+// bucket bind before it. It fails like a
 // KV Get does for a key that is absent (jetstream.ErrKeyNotFound) or deleted (jetstream.ErrKeyDeleted).
 func (e *Endpoint) directGetKV(ctx context.Context, bucket, key string) ([]byte, error) {
 	v, _, err := e.directGetKVAt(ctx, bucket, key)
@@ -161,49 +161,90 @@ func (e *Endpoint) directGetKVRev(ctx context.Context, bucket, key string) (uint
 }
 
 func (e *Endpoint) directGetKVAt(ctx context.Context, bucket, key string) ([]byte, uint64, error) {
-	m, err := e.apiRequest(ctx, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, nil)
+	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	if st := m.Header.Get("Status"); st != "" {
-		if st == "404" {
-			return nil, 0, jetstream.ErrKeyNotFound
+	data, _, rev, op, err := storedmsg.ParseKV(m)
+	if errors.Is(err, storedmsg.ErrNotEntry) {
+		switch st := m.Header.Get("Status"); st {
+		case "":
+			rev, _ = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
+			data, op, err = m.Data, m.Header.Get("KV-Operation"), nil
+		case "404":
+			rev, err = 0, jetstream.ErrKeyNotFound
+		default:
+			rev, err = 0, fmt.Errorf("direct get %s: status %s %s", key, st, m.Header.Get("Description"))
 		}
-		return nil, 0, fmt.Errorf("direct get %s: status %s %s", key, st, m.Header.Get("Description"))
 	}
-	rev, _ := strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
-	switch m.Header.Get("KV-Operation") {
+	if err != nil {
+		return nil, rev, err
+	}
+	switch op {
 	case "DEL", "PURGE":
 		return nil, rev, jetstream.ErrKeyDeleted
 	}
-	return m.Data, rev, nil
+	return data, rev, nil
 }
 
-// directGetNewest reads the newest message of a KV bucket with one last-by-subject direct get on the whole bucket (a
-// wildcard subject and an empty body). It returns the key, the message's sequence, its KV-Operation ("" for a put,
-// DEL or PURGE for a marker) and its value. It fails on an error status (a 404 is jetstream.ErrKeyNotFound), a request
-// error, or a reply whose subject is not a key of the bucket.
-func (e *Endpoint) directGetNewest(ctx context.Context, bucket string) (key string, seq uint64, op string, val []byte, err error) {
-	m, err := e.apiRequest(ctx, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".>", nil)
-	if err != nil {
-		return "", 0, "", nil, err
+// directoryEntry reads the directory entry key, or the directory's newest entry when key is "": an entry signed by the
+// account that the endpoint's own credentials name (storedmsg.ReadEntry). It is the only read of a directory value.
+func (e *Endpoint) directoryEntry(ctx context.Context, key string) (storedmsg.Entry, error) {
+	last := key
+	if key == "" {
+		last = ">"
 	}
-	if st := m.Header.Get("Status"); st != "" {
-		if st == "404" {
-			return "", 0, "", nil, jetstream.ErrKeyNotFound
+	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+last, nil)
+	if err != nil {
+		return storedmsg.Entry{}, err
+	}
+	return storedmsg.ReadEntry(m, store.DirectoryBucket, key, e.id.Account)
+}
+
+// readRecord reads the directory record key and says what became of it.
+func (e *Endpoint) readRecord(ctx context.Context, key string) recordResult {
+	v, err := e.directoryEntry(ctx, key)
+	return recordOf(key, v, err)
+}
+
+// recordOf is the result of a read of key that gave v and err. An entry that is not the administrator's counts as a value
+// that is no usable record: it is skipped, and is no failed read that would make every poll read the whole directory again.
+func recordOf(key string, v storedmsg.Entry, err error) recordResult {
+	if err == nil && v.Deleted {
+		err = jetstream.ErrKeyDeleted
+	}
+	if err != nil {
+		bad := errors.Is(err, storedmsg.ErrNotEntry)
+		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: v.Revision, bad: bad,
+			gone: bad || errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
+	}
+	rec, err := store.ParseRecord(key, v.Value)
+	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: v.Revision}
+}
+
+// getRecordChecked reads one directory record.
+func (e *Endpoint) getRecordChecked(ctx context.Context, name string) (store.Record, error) {
+	r := e.readRecord(ctx, name)
+	return r.rec, r.err
+}
+
+// noneUsable reads the whole directory and is storedmsg.NoneUsable's line when it has entries and none is usable, else
+// "". It is asked only once the endpoint's own record is known to be unusable.
+func (e *Endpoint) noneUsable(ctx context.Context) string {
+	keys, _, _, err := e.directoryKeys(ctx)
+	if err != nil {
+		return ""
+	}
+	var errs []error
+	for _, r := range e.fetchRecords(ctx, keys) {
+		switch {
+		case r.bad:
+			errs = append(errs, r.err)
+		case r.err == nil || !r.gone: // a usable record, or one that could not be read
+			return ""
 		}
-		return "", 0, "", nil, fmt.Errorf("direct get %s: status %s %s", bucket, st, m.Header.Get("Description"))
 	}
-	prefix := "$KV." + bucket + "."
-	subj := m.Header.Get("Nats-Subject")
-	if !strings.HasPrefix(subj, prefix) {
-		return "", 0, "", nil, fmt.Errorf("direct get %s: reply subject %q is not a key", bucket, subj)
-	}
-	seq, err = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
-	if err != nil {
-		return "", 0, "", nil, fmt.Errorf("direct get %s: no sequence in the reply", bucket)
-	}
-	return strings.TrimPrefix(subj, prefix), seq, m.Header.Get("KV-Operation"), m.Data, nil
+	return storedmsg.NoneUsable(errs, e.nc.ConnectedServerVersion())
 }
 
 // recordResult is one directory record as read: the record, or why there is none. gone is a key that is absent,
@@ -229,14 +270,8 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 				gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 		}
 	}
-	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
-	if err != nil { // rev is the delete marker's revision for a deleted key, 0 for one that is absent
-		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
-			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
-	}
-	rec, err := store.ParseRecord(key, v)
-	r := recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
-	if hp := afterFetchRecordHook.Load(); hp != nil {
+	r := e.readRecord(ctx, key) // rev is the delete marker's revision for a deleted key, 0 for one that is absent
+	if hp := afterFetchRecordHook.Load(); hp != nil && (r.err == nil || r.bad) {
 		(*hp)(key)
 	}
 	return r
@@ -261,17 +296,11 @@ func (e *Endpoint) warnBad(key string, r recordResult) {
 	}
 }
 
-// recordKey reports whether key is safe to put in a subject: a directory key is an endpoint name, but the keys of a
-// stream's subjects are whatever was written.
-func recordKey(key string) bool {
-	return key != "" && !strings.ContainsAny(key, " \t\r\n*>")
-}
-
 // fetchRecords reads the records for keys, many at a time.
 func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]recordResult {
 	out := make([]recordResult, len(keys))
 	parallel(len(keys), fetchConcurrency, func(i int) {
-		if !recordKey(keys[i]) {
+		if !storedmsg.Name(keys[i]) {
 			out[i] = recordResult{err: errors.New("not a directory key"), gone: true}
 			return
 		}
@@ -284,47 +313,13 @@ func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]r
 	return got
 }
 
-// directoryKeys lists the directory's keys: the subjects of a filtered stream info (a consumer or a multi-subject
-// get would be denied to an endpoint). It also returns the stream's last sequence and creation time as that info saw
-// them: the revisions of the records are sequences of that stream, and installDirectoryAt tells from these whether the
-// stream is the one they were read from.
+// directoryKeys lists the directory's keys with a stream info (a consumer or a multi-subject get would be denied to an
+// endpoint). It also returns the stream's last sequence and creation time as that info saw them: the revisions of the
+// records are sequences of that stream, and installDirectoryAt tells from these whether the stream is the one they were
+// read from.
 func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, uint64, time.Time, error) {
-	prefix := "$KV." + store.DirectoryBucket + "."
-	subj := "$JS.API.STREAM.INFO.KV_" + store.DirectoryBucket
-	var keys []string
-	var lastSeq uint64
-	var created time.Time
-	for {
-		body, _ := json.Marshal(map[string]any{"offset": len(keys), "subjects_filter": prefix + ">"})
-		m, err := e.apiRequest(ctx, subj, body)
-		if err != nil {
-			return nil, 0, time.Time{}, err
-		}
-		var resp struct {
-			Error *struct {
-				Description string `json:"description"`
-			} `json:"error"`
-			Created time.Time `json:"created"`
-			Total   int       `json:"total"`
-			State   struct {
-				LastSeq  uint64            `json:"last_seq"`
-				Subjects map[string]uint64 `json:"subjects"`
-			} `json:"state"`
-		}
-		if err := json.Unmarshal(m.Data, &resp); err != nil {
-			return nil, 0, time.Time{}, err
-		}
-		if resp.Error != nil {
-			return nil, 0, time.Time{}, errors.New(resp.Error.Description)
-		}
-		lastSeq, created = resp.State.LastSeq, resp.Created
-		for s := range resp.State.Subjects {
-			keys = append(keys, strings.TrimPrefix(s, prefix))
-		}
-		if len(resp.State.Subjects) == 0 || len(keys) >= resp.Total {
-			return keys, lastSeq, created, nil
-		}
-	}
+	l, err := storedmsg.List(ctx, store.DirectoryBucket, e.apiRequest)
+	return l.Keys, l.LastSeq, l.Created, err
 }
 
 // directoryState reads the directory stream's state with an unfiltered stream info: a few hundred bytes whatever the
@@ -402,6 +397,12 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		return fmt.Errorf("mash: directory: %w", kvErr)
 	}
 	selfRes := got[e.key]
+	if selfRes.bad {
+		if why := e.noneUsable(ctx); why != "" {
+			return &sentinelError{kind: ErrDirectoryUnusable, err: errors.New("mash: " + why)}
+		}
+		return &sentinelError{kind: ErrRecordDamaged, err: fmt.Errorf("mash: the directory record of %s is damaged; the administrator can repair it: %w", e.Display(), selfRes.err)}
+	}
 	if selfRes.err != nil {
 		return &sentinelError{kind: ErrNotProvisioned, err: fmt.Errorf("mash: endpoint %s is not provisioned: %w", e.Display(), selfRes.err)}
 	}
@@ -494,6 +495,9 @@ func (e *Endpoint) loadSenders(ctx context.Context, raws []*jetstream.RawStreamM
 	}
 	need := map[string]bool{}
 	for _, raw := range raws {
+		if !e.isMail(raw) {
+			continue // refused, whoever it names
+		}
 		h, trust := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
 		switch trust {
 		case sap.TrustForged, sap.TrustMalformed, sap.TrustAbsent, sap.TrustClaimed:
@@ -554,7 +558,7 @@ type presenceProbe struct {
 // next, and the answers are held until awaitPresence.
 func (e *Endpoint) startPresence() *presenceProbe {
 	p := &presenceProbe{start: time.Now(), kick: make(chan struct{}, 1)}
-	inbox := e.presenceInbox()
+	inbox := secretInbox(e.nc)
 	sub, err := e.nc.Subscribe(inbox, func(m *nats.Msg) {
 		p.mu.Lock()
 		p.msgs = append(p.msgs, m)
@@ -631,11 +635,14 @@ func validDirectoryKey(name string) bool {
 	return err == nil
 }
 
-// The two ways signing in finds the endpoint wrong once the server has accepted the connection, for errors.Is: the
-// endpoint's directory record is gone (absent, deleted or unusable), and the creds are another endpoint's.
+// The ways signing in finds the endpoint wrong once the server has accepted the connection, for errors.Is: its directory
+// record is gone (absent or deleted), its record is there and not usable, no record of the directory is usable, and the
+// creds are another endpoint's.
 var (
-	ErrNotProvisioned = errors.New("the endpoint has no directory record")
-	ErrCredsMismatch  = errors.New("the creds belong to another endpoint")
+	ErrNotProvisioned    = errors.New("the endpoint has no directory record")
+	ErrRecordDamaged     = errors.New("the endpoint's directory record is damaged")
+	ErrDirectoryUnusable = errors.New("no directory record is usable")
+	ErrCredsMismatch     = errors.New("the creds belong to another endpoint")
 )
 
 // sentinelError is err, which also is kind to errors.Is; its text is err's.

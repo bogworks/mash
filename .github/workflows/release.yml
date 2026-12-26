@@ -114,7 +114,7 @@ jobs:
     # needs it, so the tag and the draft are made whatever it does; a macOS runner outage holds only the publish. Not on a workflow_dispatch dry run: with the Mac
     # runner offline the job would queue for up to 24 h and the next dry run would wait behind it (concurrency release-<ref>, no cancel).
     if: ${{ github.event_name == 'push' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     # Pinned to Apple silicon so the required macOS test provably runs on darwin/arm64. darwin/amd64 is not built at all (ADR 0256).
     runs-on: [self-hosted, rh-macos, ARM64]
     env:
@@ -141,18 +141,19 @@ jobs:
           set -euo pipefail
           go mod verify
       - run: go vet ./...
-      # -timeout 20m: under -race, scripts/releasecheck takes about 4x as long on the macOS runner (2 vCPU, Apple silicon) as
-      # on Linux, past go test's default 10 m (run 41292329623). A real hang still fails.
+      # scripts/ci-test-parts is go test -count=1 -race with the tests of each -split package run as four processes side by side,
+      # as in .github/actions/go-test (ADR 0275): under -race, cmd/mashctl run in one process takes too long on the macOS runner.
+      # It fails unless every test of a split package is in exactly one part. A real hang still fails (-timeout, and the job's limit).
       - name: go test
         env:
           MASH_FORBIDDEN_WORDS: ${{ vars.MASH_FORBIDDEN_WORDS }}
         run: |
           set -eu
           # scripts/releasecheck builds release binaries and takes about 440 s even without -race, a third of the
-          # job's wall time on the 2-vCPU macOS runner (#275); Linux runs it, with -race, on every event.
+          # job's wall time on the macOS runner (#275); Linux runs it, with -race, on every event.
           # shellcheck disable=SC2046 # the package list is meant to split into one argument per import path
           # -count=1: never replay a cached pass; tests read files Go's test cache does not track (#1387).
-          go test -count=1 -race -timeout 20m $(go list ./... | grep -v '/scripts/releasecheck$')
+          go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 30m $(go list ./... | grep -v '/scripts/releasecheck$')
       # #2163: a mash serve built by a test ran for 21 days under this job's temporary folder. t.Cleanup does not run
       # when the test binary itself dies (go test -timeout panic, job cancel), and the tests start it with a scrubbed
       # environment, so the runner's own orphan cleanup may not find it. This only detects: it never stops anything,

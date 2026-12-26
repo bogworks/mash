@@ -16,7 +16,7 @@ mash send <address> [message] [options]
 
 | Option | Argument | Description |
 | --- | --- | --- |
-| `--kind` | `<kind>`: blocker, question, task, result, fyi | What sort of message this is. blocker, question and task wake an idle recipient that has mash's wake channel on; otherwise, and for result and fyi, the message arrives with its next turn. If you will be idle until the answer comes, ask for it as kind task: a result does not wake you. Default: task. One exception: a reply (--reply-to) marked question whose text has no question mark and is at most 280 characters asks nothing, so it is sent as fyi and the output says so. |
+| `--kind` | `<kind>`: blocker, question, task, result, fyi | What sort of message this is. blocker, question and task wake an idle recipient that has mash's wake channel on; a result does so only when it is a reply (--reply-to) to one of those from the recipient; otherwise, and for fyi, the message arrives with its next turn. Default: task. One exception: a reply (--reply-to) marked question whose text has no question mark and is at most 280 characters asks nothing, so it is sent as fyi and the output says so. |
 | `--urgent` |  | Deliver at once, into a running turn where the agent host allows it. |
 | `--reply-to` | `<number>` | The number of the message in your inbox that this answers. Signed, so the recipient can trust the link. |
 | `--relay` | `<number>` | The number of a message in your inbox that this passes on. Signed, so the recipient can trust the link. Only the link travels, not that message's text: put what the recipient needs in your own message. |
@@ -196,13 +196,13 @@ Arguments:
 Options:
   --kind <kind>         What sort of message this is. blocker, question and task
                         wake an idle recipient that has mash's wake channel on;
-                        otherwise, and for result and fyi, the message arrives
-                        with its next turn. If you will be idle until the answer
-                        comes, ask for it as kind task: a result does not wake
-                        you. Default: task. One exception: a reply (--reply-to)
-                        marked question whose text has no question mark and is
-                        at most 280 characters asks nothing, so it is sent as
-                        fyi and the output says so.
+                        a result does so only when it is a reply (--reply-to) to
+                        one of those from the recipient; otherwise, and for fyi,
+                        the message arrives with its next turn. Default: task.
+                        One exception: a reply (--reply-to) marked question
+                        whose text has no question mark and is at most 280
+                        characters asks nothing, so it is sent as fyi and the
+                        output says so.
   --urgent              Deliver at once, into a running turn where the agent
                         host allows it.
   --reply-to <number>   The number of the message in your inbox that this

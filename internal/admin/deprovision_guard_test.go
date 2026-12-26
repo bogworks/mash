@@ -28,7 +28,7 @@ func provisionAt(t *testing.T, e *testenv.Env, a *admin.Admin, addr sap.Address)
 // putFinalMarker writes a retired marker for addr in the given state, as a finished or interrupted removal leaves it.
 func putFinalMarker(t *testing.T, js jetstream.JetStream, addr sap.Address, user, state string) {
 	t.Helper()
-	rk, _ := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, _ := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	val, _ := json.Marshal(store.Retired{Owner: addr.Owner, Group: addr.Group, Instance: addr.Instance, User: user,
 		RetiredAt: "2026-11-10T00:00:00Z", State: state})
 	if _, err := rk.Put(context.Background(), addr.Flat(), val); err != nil {
@@ -38,7 +38,7 @@ func putFinalMarker(t *testing.T, js jetstream.JetStream, addr sap.Address, user
 
 func markerPresent(t *testing.T, js jetstream.JetStream, key string) bool {
 	t.Helper()
-	rk, err := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, err := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

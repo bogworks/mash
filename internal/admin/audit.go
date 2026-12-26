@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // AuditConsumer is the drain state of an inbox stream's durable consumer (store.Consumer).
@@ -50,11 +51,21 @@ type AuditStream struct {
 	Deliver   *AuditConsumer // nil when the stream has no deliver consumer
 }
 
-// AuditBadRecord is a directory key whose value does not parse as a record.
+// AuditBadRecord is a directory key whose entry is no record.
 type AuditBadRecord struct {
 	Key   string
 	Error string
-	User  string // the raw value's "user" field if it still yields one; used only to claim the creds, never trusted
+	Err   error // Error's error: why the entry is no record
+}
+
+// NoneUsable is the one line that says why the directory has entries and none is usable, "" when one is or it is empty.
+// server is the server's version.
+func (s AuditSnapshot) NoneUsable(server string) string {
+	errs := make([]error, len(s.BadRecords))
+	for i, b := range s.BadRecords {
+		errs[i] = b.Err
+	}
+	return noneUsable(len(s.Records), errs, server)
 }
 
 // AuditLease is one lease key. Tombstone is the fence a deprovision leaves until it expires.
@@ -71,8 +82,28 @@ type AuditSnapshot struct {
 	Leases     []AuditLease  // every lease key except the admin locks, sorted by key
 	Retired    AuditRetired  // the retired-name bucket
 
+	IssuedBytes    uint64 // bytes the issue record's stream stores; 0 when there is none
+	IssuedMaxBytes int64  // its configured cap; 0 when it reports none
+
 	LeaseRollup bool   // the lease bucket exists and its stream still allows rollup writes (it has not been hardened)
 	LeaseError  string // the lease bucket exists and its stream configuration could not be read; empty otherwise
+}
+
+// NoneUsable is AuditSnapshot.NoneUsable for what List returned: the number of its records, and its bad records.
+func NoneUsable(records int, bad []BadRecord, server string) string {
+	errs := make([]error, len(bad))
+	for i, b := range bad {
+		errs[i] = b.Err
+	}
+	return noneUsable(records, errs, server)
+}
+
+func noneUsable(records int, errs []error, server string) string {
+	if records > 0 {
+		return ""
+	}
+	errs = slices.DeleteFunc(errs, func(err error) bool { return errors.Is(err, errNoName) })
+	return storedmsg.NoneUsable(errs, server)
 }
 
 // AuditRetiredMarker is one key of the retired-name bucket: the marker, or why its value could not be read.
@@ -80,6 +111,8 @@ type AuditRetiredMarker struct {
 	Key    string
 	Marker store.Retired
 	Error  string // set when the value does not parse; Marker is then empty
+	// Unsigned: the administrator did not sign it, so Marker is empty. The name is blocked all the same.
+	Unsigned bool
 }
 
 // AuditRetired is the retired-name bucket as the server holds it. Present is false when there is no bucket (no
@@ -97,37 +130,39 @@ type AuditRetired struct {
 // disappears while it is read is skipped.
 func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	var snap AuditSnapshot
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return snap, err
 	}
-	keys, err := kv.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	keys, err := a.entryKeys(ctx, store.DirectoryBucket)
+	if err != nil {
 		return snap, fmt.Errorf("mash: directory: %w", err)
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
+	read, errs := readEach(ctx, keys, a.readRecord)
+	for i, k := range keys {
+		r, err := read[i], errs[i]
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
+			continue
+		}
+		var damaged *DamagedError
+		if errors.As(err, &damaged) {
+			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: damaged.Err.Error(), Err: damaged.Err})
 			continue
 		}
 		if err != nil {
 			return snap, fmt.Errorf("mash: directory %s: %w", k, err)
 		}
-		r, err := store.ParseRecord(k, e.Value())
-		if err != nil {
-			var raw struct {
-				User string `json:"user"`
-			}
-			_ = json.Unmarshal(e.Value(), &raw)
-			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: err.Error(), User: raw.User})
-			continue
-		}
-		snap.Records = append(snap.Records, r)
+		snap.Records = append(snap.Records, r.Record)
 	}
 
 	if snap.Retired, err = a.auditRetired(ctx); err != nil {
 		return snap, err
+	}
+	switch s, err := a.js.Stream(ctx, store.IssuedStreamName); {
+	case err == nil:
+		i := s.CachedInfo()
+		snap.IssuedBytes, snap.IssuedMaxBytes = i.State.Bytes, max(i.Config.MaxBytes, 0)
+	case !errors.Is(err, jetstream.ErrStreamNotFound):
+		return snap, fmt.Errorf("mash: stream %s: %w", store.IssuedStreamName, err)
 	}
 
 	names := a.js.StreamNames(ctx)
@@ -185,7 +220,7 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 		snap.Streams = append(snap.Streams, st)
 	}
 
-	lease, err := a.js.KeyValue(ctx, store.LeaseBucket)
+	_, err = a.js.KeyValue(ctx, store.LeaseBucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
 		return snap, nil
 	}
@@ -199,26 +234,26 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	default:
 		snap.LeaseError = verr.Error()
 	}
-	lkeys, err := lease.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	lkeys, err := a.entryKeys(ctx, store.LeaseBucket)
+	if err != nil {
 		return snap, fmt.Errorf("mash: lease bucket: %w", err)
 	}
-	slices.Sort(lkeys)
-	for _, k := range lkeys {
-		if strings.HasPrefix(k, lockKeyPrefix) { // an admin operation's lock, not an endpoint's lease
+	// Neither an administrator's lock nor a key that is no name is an endpoint's lease. Both expire.
+	lkeys = slices.DeleteFunc(lkeys, func(k string) bool {
+		return strings.HasPrefix(k, lockKeyPrefix) || !storedmsg.Name(k)
+	})
+	values, errs := readEach(ctx, lkeys, a.readLease)
+	for i, k := range lkeys {
+		if errors.Is(errs[i], jetstream.ErrKeyNotFound) {
 			continue
 		}
-		e, err := lease.Get(ctx, k)
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return snap, fmt.Errorf("mash: lease %s: %w", k, err)
+		if errs[i] != nil {
+			return snap, fmt.Errorf("mash: lease %s: %w", k, errs[i])
 		}
 		var lv struct {
 			Deprovisioned bool `json:"deprovisioned"`
 		}
-		_ = json.Unmarshal(e.Value(), &lv)
+		_ = json.Unmarshal(values[i], &lv)
 		snap.Leases = append(snap.Leases, AuditLease{Key: k, Tombstone: lv.Deprovisioned})
 	}
 	return snap, nil
@@ -265,25 +300,27 @@ func (a *Admin) auditRetired(ctx context.Context) (AuditRetired, error) {
 	if err := store.VerifyRetiredStatus(st); err != nil {
 		out.ConfigError = err.Error()
 	}
-	keys, err := kv.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	keys, err := a.entryKeys(ctx, store.RetiredBucket)
+	if err != nil {
 		return out, fmt.Errorf("mash: retired-name bucket %s: %w", store.RetiredBucket, err)
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
+	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*retireMark, error) {
+		if !storedmsg.Name(k) { // no endpoint's name, so it blocks none
+			return &retireMark{key: k, unsigned: true}, nil
 		}
-		if err != nil {
-			return out, fmt.Errorf("mash: retired marker %s: %w", k, err)
-		}
-		m, err := parseMarker(k, e.Value())
-		if err != nil {
+		pm, _, err := a.readMarker(ctx, k)
+		return pm, err
+	})
+	for i, k := range keys {
+		pm, err := read[i], errs[i]
+		switch {
+		case errors.Is(err, errMarkerValue):
 			out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Error: err.Error()})
-			continue
+		case err != nil:
+			return out, err
+		case pm != nil:
+			out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Marker: pm.m, Unsigned: pm.unsigned})
 		}
-		out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Marker: m})
 	}
 	return out, nil
 }

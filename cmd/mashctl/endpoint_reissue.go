@@ -154,16 +154,16 @@ func epStagedRevoked(pending string) error {
 }
 
 // epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
-// pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock, in
-// two cases: refused is true when a run that is refused and leaves nothing to finish removes the .pending file it made
-// (ADR 0297); else the run made or resumes the file, and it goes once the output, read back, holds the key.
-// Every other run keeps it.
-func epRemovePending(outPath string, addr sap.Address, join bool, pub string, refused bool) {
+// pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
+// true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
+// superseded run, whose key is dead, the file of its key. Else the run made or resumes the file, and it goes once the
+// output, read back, holds the key. Every other run keeps it.
+func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) {
 	pending := outPath + ".pending"
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
 		return
 	}
-	if refused || epOutHolds(outPath, addr, join, pub) {
+	if drop || epOutHolds(outPath, addr, join, pub) {
 		os.Remove(pending)
 	}
 }
@@ -251,7 +251,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		return refuse(&epRefusal{"no_account_key", err.Error()})
 	}
 	announceTarget(cfg, env, stderr, in.detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
 			return t, epResult{}, f
@@ -722,7 +722,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	if k.rotating {
 		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
 		// that credential. Refused here, nothing has been changed.
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, k.revokeAt, warn); err != nil {
+		if _, err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, k.revokeAt, warn); err != nil {
 			return k, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -755,7 +755,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		for i, key := range k.lost {
 			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: key}
 		}
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, k.revokeAt, warn); err != nil {
+		if _, err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, k.revokeAt, warn); err != nil {
 			return k, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -912,22 +912,24 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
 	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
 	// this is the check that counts. A refusal revokes nothing.
-	checkRevoke := func(ctx context.Context, users []string) error {
+	checkRevoke := func(ctx context.Context, users []string) (map[string]time.Time, error) {
 		targets := make([]ctl.RevokeTarget, len(users))
 		for i, k := range users {
 			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
 		}
-		if err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
-			return &epFutureIssuedError{err}
+		times, err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr)
+		if err != nil {
+			return nil, &epFutureIssuedError{err}
 		}
-		return nil
+		return times, nil
 	}
 	revoke := func(ctx context.Context, users, again []string) error {
-		if err := checkRevoke(ctx, users); err != nil {
+		times, err := checkRevoke(ctx, users)
+		if err != nil {
 			return err
 		}
 		var out proofBuffer
-		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func(u string) time.Time { return times[u] })
 		printWarnings(out.String(), r.stderr)
 		acked = n
 		*r.proof = out.proof
@@ -1023,12 +1025,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				// The old key and the lost ones go in one write, before the credential is published: a failure leaves the
 				// staged key or the marker, and the same command does the write again.
 				write := func(ctx context.Context, users, again []string, record func(context.Context) error) error {
-					if err := checkRevoke(ctx, users); err != nil {
+					times, err := checkRevoke(ctx, users)
+					if err != nil {
 						return err
 					}
 					together = len(again)
 					var recorded error
-					err := push(ctx, users, revokeAt, func(ctx context.Context) error {
+					err = push(ctx, users, latestFor(users, func(u string) time.Time { return times[u] }), func(ctx context.Context) error {
 						recorded = record(ctx)
 						return recorded
 					})
@@ -1188,14 +1191,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written%s, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, old, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
-		// Another run may have written the path since: it is removed only while it holds this run's key. The staged seed or
-		// marker is kept.
+		// Another run may have written the path since: it is removed only while it holds this run's key.
 		fate := "they were removed"
 		if epOutHolds(outPath, addr, r.join, res.PublicKey) {
 			os.Remove(outPath)
 		} else {
 			fate = fmt.Sprintf("%s does not hold them now and was left", outPath)
 		}
+		// This run's key is dead: the file that holds it goes, so that the next reissue does not find it.
+		epRemovePending(outPath, addr, r.join, res.PublicKey, true)
 		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; %s%s", addr, fate, oldFileNote(bak)), again: true}
 	}
 	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run

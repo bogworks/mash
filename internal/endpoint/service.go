@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // Version is the mash version, reported as the SAP service version. A release build stamps it by ldflag; everything
@@ -669,16 +669,11 @@ func tokenSource() io.Reader {
 	return rand.Reader
 }
 
-// secretInbox is a reply subject under the connection's inbox prefix with 128 random bits. nc.NewInbox ends in a NUID,
-// whose next value a peer that saw one (every endpoint reads the $SRV discovery requests and may publish to the inboxes of its own owner, _INBOX.<owner>.>)
-// can predict, and so answer a prompt in the target's place.
+// secretInbox is a reply subject that no peer can guess, for a request that peers receive: _INBOX.<owner>.<flat> and a
+// token of its own. The connection's prefix has one more token, which it must not show (storedmsg.PrivateInboxes).
 func secretInbox(nc *nats.Conn) string {
-	in := nc.NewInbox()
-	var b [16]byte
-	if _, err := io.ReadFull(tokenSource(), b[:]); err != nil {
-		panic(err) // crypto/rand does not fail on supported platforms
-	}
-	return in[:strings.LastIndex(in, ".")+1] + hex.EncodeToString(b[:])
+	t := strings.Split(storedmsg.Inbox(nc, tokenSource()), ".")
+	return strings.Join(append(t[:min(len(t)-1, 3)], t[len(t)-1]), ".")
 }
 
 // BuildRevision is the commit a binary was built from: the ldflag value, else the VCS revision go build stamped (with

@@ -28,7 +28,7 @@ func addRestricted(t *testing.T, w *world, allowed ...string) {
 	}
 	p.Pub.Allow = pub
 	c, u := w.e.MintRaw(t, tAddr("s").Flat(), *p)
-	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner)
+	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

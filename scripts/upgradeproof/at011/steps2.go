@@ -48,8 +48,18 @@ func (r *runner) upgradeOrder(s *stepCtx) []string {
 		s.note("falling back to the order of docs/release-notes/%s.md: %s", r.cfg.prev, strings.Join(order, "; "))
 		return order
 	}
-	order, unknown := orderFrom(steps)
+	sect, _ := pageSection(string(b), r.cfg.prev, r.cfg.version) // an error was reported above
+	admin, machine := splitAdmin(sect)
+	order, unknown := orderFrom(machine)
 	problem := orderProblem(order, unknown)
+	r.adminFirst = false
+	if admin != nil {
+		if p := adminProblem(admin, r.cfg.version); p != "" {
+			problem = strings.TrimPrefix(problem+"; "+p, "; ")
+		} else {
+			r.adminFirst = true
+		}
+	}
 	if !s.ok(problem == "", "the page gives all five actions (check, install, update the plugins, restart, check again), in that order, and nothing else", "%s", problem) {
 		order := r.fallbackOrder(s)
 		s.note("falling back to the order of docs/release-notes/%s.md: %s", r.cfg.prev, strings.Join(order, "; "))
@@ -63,7 +73,11 @@ func (r *runner) step3(s *stepCtx) {
 	alice, bob := r.personas["alice"], r.personas["bob"]
 	order := r.upgradeOrder(s)
 	r.evid["upgrade-order.json"] = order
-	r.upgrade(s, alice, order, bob, "r01", true)
+	// The administrator's steps come first, and they install the new version where mashctl runs.
+	if r.adminFirst {
+		r.adminUpgrade(s)
+	}
+	r.upgrade(s, alice, order, bob, "r01", !r.adminFirst)
 }
 
 // promptBoth has from ask to's live session a question, answers it as the session, and checks the answer came back.

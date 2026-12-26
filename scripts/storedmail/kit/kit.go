@@ -84,7 +84,7 @@ func NewOwner(dir, bin, tag, owner string, names []Name) (*Kit, error) {
 	}
 	k.Conn = anc
 	ctx := context.Background()
-	if k.Adm, err = admin.New(anc, e.Owner); err != nil {
+	if k.Adm, err = admin.New(anc, e.Owner, e.AccountKey()); err != nil {
 		k.Close()
 		return nil, err
 	}

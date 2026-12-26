@@ -26,7 +26,7 @@ func lockingRevoke(t *testing.T, h *fleetEnv) {
 	t.Helper()
 	old := revokeUsers
 	t.Cleanup(func() { revokeUsers = old })
-	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func() time.Time) (int, error) {
+	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func(string) time.Time) (int, error) {
 		unlock, err := h.keys().Lock(100 * time.Millisecond)
 		if err != nil {
 			return 0, err
@@ -358,7 +358,7 @@ func TestEndpointDeleteAgainHoldsThePolicyLock(t *testing.T) {
 	s := deletedWithALostKey(t)
 	revoke := revokeUsers // lockingRevoke's cleanup restores the original
 	ran, free := false, false
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func(string) time.Time) (int, error) {
 		ran = true
 		lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
@@ -385,7 +385,7 @@ func TestEndpointDeleteAgainWithNoPolicyLock(t *testing.T) {
 	fake.lockErr = errors.New("no answer")
 	fakeRevocations(t, onOneServerOnly)
 	ran := false
-	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func() time.Time) (int, error) {
+	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func(string) time.Time) (int, error) {
 		ran = true
 		return fakeAcked, nil
 	}
@@ -452,7 +452,7 @@ func TestApplyStartedDuringADeleteDoesNotListTheEndpoint(t *testing.T) {
 			} else {
 				lockingRevoke(t, s.fleetEnv)
 				revoke := revokeUsers // lockingRevoke's cleanup restores the original
-				revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
+				revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func(string) time.Time) (int, error) {
 					acked, err := revoke(ctx, cfg, env, n, users, w, at)
 					apply()
 					return acked, err

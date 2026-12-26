@@ -14,11 +14,11 @@ import (
 )
 
 // The S5 checks of discovery (REQ-016, TO-12) sit behind a switch. s5Switch is nil until something sets it, and while
-// it is nil every discovery path is main's own: presence uses the client's NewInbox and counts an answer whose id_sig
-// verifies and whose user_nkey is the directory's for the subject's address; the recipient discovery of prompt returns
-// on the first answer that names the prompt subject; nothing is counted. The shipped mash binary sets the switch once at
-// startup, through EnableVerifiedDiscovery (cmd/mash/s5wire.go); the tests set it themselves. The verify step itself
-// lives in internal/sapsdk/discovery, which this package never imports, so the hook receives it as a function.
+// it is nil every discovery path is main's own: presence counts an answer whose id_sig verifies and whose user_nkey is
+// the directory's for the subject's address; the recipient discovery of prompt returns on the first answer that names
+// the prompt subject; nothing is counted. The shipped mash binary sets the switch once at startup, through
+// EnableVerifiedDiscovery (cmd/mash/s5wire.go); the tests set it themselves. The verify step itself lives in
+// internal/sapsdk/discovery, which this package never imports, so the hook receives it as a function.
 //
 // The hook is an atomic pointer: a poller left over from one test may read it while the next test stores it. Every read
 // loads it once through s5Hook and keeps the value. A discovery that returns early keeps reading its window in the
@@ -29,8 +29,6 @@ type s5Hooks struct {
 	// verify is the one verify step: it returns the address name the registration vouches for and whether it is
 	// verified against the directory's view.
 	verify func(reg registration, d *dirView) (name string, ok bool)
-	// secretPresence makes the presence probe use secretInbox (128 random bits) for its reply subject.
-	secretPresence bool
 	// promptDirectory makes the recipient discovery of prompt verify the answers against the directory record, which
 	// it reads on demand, and count those that fail.
 	promptDirectory bool
@@ -39,17 +37,15 @@ type s5Hooks struct {
 // s5Switch is the switch: nil until EnableVerifiedDiscovery (or a test) sets it. Read it only through s5Hook.
 var s5Switch atomic.Pointer[s5Hooks]
 
-// EnableVerifiedDiscovery turns the S5 checks on for the life of the process: the verify step, the secret presence
-// reply subject, and the directory check in the recipient discovery of prompt. verify is the step of
-// internal/sapsdk/discovery, handed in by the command (this package does not import it): the registration's prompt
-// subject and metadata, and what the directory says about it (whether a record exists, and the record's user key, owner
-// and account). It returns the address name the registration vouches for and whether it is verified.
+// EnableVerifiedDiscovery turns the S5 checks on for the life of the process: the verify step and the directory check in
+// the recipient discovery of prompt. verify is the step of internal/sapsdk/discovery, handed in by the command (this
+// package does not import it): the registration's prompt subject and metadata, and what the directory says about it
+// (whether a record exists, and the record's user key, owner and account). It returns the address name the registration vouches for and whether it is verified.
 func EnableVerifiedDiscovery(verify func(subject string, metadata map[string]string, hasRecord bool, user, owner, account string) (name string, ok bool)) {
 	s5Switch.Store(&s5Hooks{
 		verify: func(reg registration, d *dirView) (string, bool) {
 			return verify(reg.Subject, reg.Metadata, d.hasRec, d.rec.User, d.rec.Owner, d.rec.Account)
 		},
-		secretPresence:  true,
 		promptDirectory: true,
 	})
 }
@@ -81,14 +77,6 @@ type dirView struct {
 // per discovery (TO-12, REQ-016). `mash who` and the MCP who tool show it (the warning line and
 // answers_not_verified). It stays 0 while the S5 switch is off; the shipped binaries turn it on at startup.
 func (e *Endpoint) AnswersNotVerified() int { return int(e.notVerified.Load()) }
-
-// presenceInbox is the reply subject of a presence probe.
-func (e *Endpoint) presenceInbox() string {
-	if h := s5Hook(); h != nil && h.secretPresence {
-		return secretInbox(e.nc)
-	}
-	return e.nc.NewInbox()
-}
 
 // parseAnswer is the prompt registrations a $SRV.INFO answer carries. An answer that is not JSON, or names no prompt
 // endpoint, carries none: it is not a registration to verify, and is not counted.

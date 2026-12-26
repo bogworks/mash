@@ -267,7 +267,7 @@ func (e *applyEnv) admin() (*admin.Admin, context.Context, func()) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	a, err := admin.New(nc, "alice")
+	a, err := admin.New(nc, "alice", keysAccountKey(e.t, e.ks))
 	if err != nil {
 		e.t.Fatal(err)
 	}

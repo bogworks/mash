@@ -111,7 +111,7 @@ var readerLive = func(cfg config.Config, env func(string) string) (policydoc.Rea
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		return nil, nil, nil, err
 	}

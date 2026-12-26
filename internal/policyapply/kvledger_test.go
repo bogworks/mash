@@ -615,6 +615,7 @@ type fakeIssued struct {
 	histErr   map[string]error
 	truncated map[string]bool
 	covered   map[string]bool
+	pushedOut map[string]bool
 }
 
 func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.IssuedTimes, bool, error) {
@@ -625,7 +626,7 @@ func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.Is
 	if len(h) == 0 {
 		return admin.IssuedTimes{}, false, nil
 	}
-	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub], Covered: f.covered[pub]}
+	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub], Covered: f.covered[pub], PushedOut: f.pushedOut[pub]}
 	for _, x := range h {
 		if x.After(t.Max) {
 			t.Max = x
@@ -1324,12 +1325,17 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 			}
 		}
 	})
-	t.Run("truncated cannot be judged", func(t *testing.T) {
-		f := mk()
-		f.truncated = map[string]bool{"UA": true}
-		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
-		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
-			t.Errorf("%v, %+v", err, got)
+	t.Run("truncated or pushed out cannot be judged", func(t *testing.T) {
+		for _, set := range []func(*fakeIssued){
+			func(f *fakeIssued) { f.truncated = map[string]bool{"UA": true} },
+			func(f *fakeIssued) { f.pushedOut = map[string]bool{"UA": true} },
+		} {
+			f := mk()
+			set(f)
+			got, err := NewAdminIssueRecord(f).AllHistory(ctx)
+			if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
+				t.Errorf("%v, %+v", err, got)
+			}
 		}
 	})
 	t.Run("truncated but covered is complete", func(t *testing.T) {

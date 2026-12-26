@@ -9,6 +9,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 func sp(s string) *string { return &s }
@@ -83,7 +84,7 @@ func TestSetMeta(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), u, e.Account, "keep me", admin.Meta{Role: "r1", Host: "h1"}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	// A field only a newer mash knows: set-meta must not drop it.
 	ent, _ := kv.Get(ctx, "o_dev_alpha")
 	var obj map[string]json.RawMessage
@@ -122,7 +123,7 @@ func TestSetMetaRetriesAfterAConflict(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), u, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	race := func(n int) {
 		calls := 0
 		prev := admin.SetAfterMetaGet(func() {
@@ -246,7 +247,7 @@ func TestSetMetaDescriptionAndCaps(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), u, e.Account, "", admin.Meta{Role: "r", Caps: []string{"b"}}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	// Plant a field this mash does not know, as a newer mash would.
 	ent, _ := kv.Get(ctx, "o_dev_alpha")
 	var obj map[string]json.RawMessage

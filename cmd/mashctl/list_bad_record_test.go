@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
-	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -22,7 +21,7 @@ func TestEndpointListSkipsBadRecordWithWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, err := testenv.Directory(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}

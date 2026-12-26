@@ -252,7 +252,7 @@ func TestVersionOutput(t *testing.T) {
 // the endpoint list reads the state through the same admin call as show
 func TestEndpointStateOfMissingInbox(t *testing.T) {
 	e := testenv.Start(t)
-	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

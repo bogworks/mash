@@ -32,7 +32,6 @@ func s5On() *s5Hooks {
 			return discovery.Verify(discovery.Registration{Subject: reg.Subject, Metadata: reg.Metadata},
 				discovery.Directory{HasRecord: d.hasRec, User: d.rec.User, Owner: d.rec.Owner, Account: d.rec.Account})
 		},
-		secretPresence:  true,
 		promptDirectory: true,
 	}
 }

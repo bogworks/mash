@@ -41,7 +41,7 @@ func newRTTWorld(t *testing.T, n int) *rttWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := js.KeyValue(ctx, store.DirectoryBucket)
+	dir, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}

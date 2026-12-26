@@ -23,8 +23,8 @@ import (
 // unread count keeps meaning "not yet seen". A hook runs after every tool call and with every prompt, so a busy session
 // sees its mail with no turn of its own; only mail left unshown for the idle wake (45 s by default) wakes the session,
 // with one channel event that is the summary line alone (its UserPromptSubmit hook then shows the mail). Only mail
-// whose kind wakes (blocker, question, task; or urgent) counts for that: result and fyi mail waits for the next hook
-// run and never wakes the session, but is covered by the summary when a waking message is held; unless a backlog of it
+// whose kind wakes (blocker, question, task; or urgent), or a result that answers one of those this endpoint sent
+// (asked.go, ADR 0294), counts for that: other result and fyi mail waits for the next hook run and never wakes the session, but is covered by the summary when a waking message is held; unless a backlog of it
 // reaches half the consumer's limit (SpoolWakeCount) or a quarter of the inbox's byte limit (SpoolWakeBytes), when it wakes the session to drain. A wake that lands no
 // turn is repeated while a waking message is still held, with backoff (2x the idle wake after the first wake, then 4x,
 // doubling, to 30 minutes); a drain resets it, and with no hook run in the session at all it stops after HooklessWakes
@@ -324,13 +324,13 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 
 // wakeIfIdle sends the summary line of the held mail once some of it has waited the idle wake for a hook, and again while
 // it is still held and no hook has drained: wakeBackoff after the previous wake, doubling each time. A drain resets
-// it. Only mail that wakes (kind.Wakes) counts, and the summary covers all held mail. Urgent mail wakes at once, any
+// it. Only mail that wakes (Endpoint.wakes) counts, and the summary covers all held mail. Urgent mail wakes at once, any
 // kind, each urgent message once. A backlog near capacity (SpoolWakeCount held, SpoolWakeBytes held, or the byte cap
 // having turned mail away) counts as waking and wakes at once, without the idle wait, so it is drained before waking
 // mail behind it cannot be delivered; later wakes keep the backoff. Under SpoolFromStart, until the first hook has run
-// in this serve, mail that wakes (kind.Wakes) rings at once like urgent mail, each message once, with no idle wait: a fresh session has run no hook to drain it, and
+// in this serve, mail that wakes (Endpoint.wakes) rings at once like urgent mail, each message once, with no idle wait: a fresh session has run no hook to drain it, and
 // waiting out the idle wake would delay its first mail. That ring does not start the backoff, so the idle wake still
-// follows if it starts no turn (Claude Code may drop a channel event before its first prompt). Result and fyi mail still waits. Once a hook has run, the rules above apply unchanged.
+// follows if it starts no turn (Claude Code may drop a channel event before its first prompt). Other result and fyi mail still waits. Once a hook has run, the rules above apply unchanged.
 func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	if len(h.msgs) == 0 {
 		return false
@@ -348,10 +348,15 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		if h.listed[seq] {
 			continue
 		}
-		if (p.mail.Urgent || (prehook && p.mail.Kind.Wakes())) && !h.rung[seq] && !e.spool.IsDrained(seq) {
+		// Counted as waking stays so while held: the note that made it so may be cleaned away meanwhile.
+		wakes := e.waking.counted(seq) || e.wakes(p.mail)
+		if wakes {
+			e.waking.promote(seq) // a result whose note was not there yet when it arrived
+		}
+		if (p.mail.Urgent || (prehook && wakes)) && !h.rung[seq] && !e.spool.IsDrained(seq) {
 			ring = append(ring, seq)
 		}
-		if t := h.at[seq]; (crowded || p.mail.Urgent || p.mail.Kind.Wakes()) && (oldest.IsZero() || t.Before(oldest)) {
+		if t := h.at[seq]; (crowded || p.mail.Urgent || wakes) && (oldest.IsZero() || t.Before(oldest)) {
 			oldest = t
 		}
 	}
@@ -359,7 +364,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	// would stay unread unless the model checks.
 	notice := hl == HooklessProven && !e.hl.noticed()
 	if oldest.IsZero() && !notice {
-		return false // only result and fyi mail: it waits for the next hook run
+		return false // only fyi mail and results nobody here asked for: it waits for the next hook run
 	}
 	// due: the normal idle/backoff rule says wake now. urgent: an urgent message rings. A wake that is neither is a
 	// pre-hook ring alone, and it must not start the backoff.

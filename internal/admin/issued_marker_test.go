@@ -3,7 +3,9 @@ package admin_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -116,6 +118,133 @@ func TestIssuedHistoryByKeyMarkerStates(t *testing.T) {
 				t.Fatalf("%+v found=%v err=%v", got, found, err)
 			}
 		})
+	}
+}
+
+// Unsigned entries that filled a history before it was raised may have pushed out signed ones too.
+func TestIssuedHistoryByKeyUnsignedBeforeTheRaise(t *testing.T) {
+	ctx := context.Background()
+	for unsigned, want := range map[int]bool{6: false, 7: true, 8: true} {
+		_, a, js := setup(t)
+		key := userKey(t)
+		setIssuedStream(t, js, 8, "")
+		recordN(t, a, key, 1)
+		for range unsigned {
+			if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setIssuedStream(t, js, store.IssuedHistory, store.IssuedMarkerRaised(8, issuedLastSeq(t, js)))
+		if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found != (unsigned < 8) || h.PushedOut != want {
+			t.Errorf("%d unsigned: %+v %v %v", unsigned, h, found, err)
+		}
+	}
+}
+
+// Unsigned entries that filled a history before it was raised hide what the record said of the key: a key that somebody
+// supplies is refused then, also when the raised history has room again.
+func TestAKeyHiddenBeforeTheRaiseIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for unsigned, want := range map[int]bool{7: false, 8: true} {
+		_, a, js := setup(t)
+		key := userKey(t)
+		setIssuedStream(t, js, 8, "")
+		junk := func(n int) {
+			for range n {
+				if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		junk(unsigned)
+		setIssuedStream(t, js, store.IssuedHistory, store.IssuedMarkerRaised(8, issuedLastSeq(t, js)))
+		junk(3)
+		if full, err := a.IssuedHistoryFull(ctx, key); err != nil || full != want {
+			t.Errorf("%d unsigned: full %v %v", unsigned, full, err)
+		}
+		if _, keys, _, err := a.IssuedUnsignedKeys(ctx); err != nil || len(keys) != 1 || keys[0].Full != want {
+			t.Errorf("%d unsigned: the list %+v %v", unsigned, keys, err)
+		}
+		err := a.RecordIssuedGiven(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint})
+		if errors.Is(err, store.ErrKeyHistoryFull) != want || !want && err != nil {
+			t.Errorf("%d unsigned: the write: %v", unsigned, err)
+		}
+	}
+}
+
+// An entry that comes while a key's entries are read may push out one that was not read yet: the history then counts as
+// pushed out. It is not read again.
+func TestIssuedHistoryUnderAWriter(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	signed, unsigned := userKey(t), userKey(t)
+	recordN(t, a, signed, 1)
+	put := func(key string) {
+		if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+			t.Error(err)
+		}
+	}
+	put(signed)
+	put(unsigned)
+	check := func(want bool) {
+		t.Helper()
+		for _, key := range []string{signed, unsigned} {
+			if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found != (key == signed) || h.PushedOut != want {
+				t.Errorf("history: %+v %v %v, want PushedOut %v", h, found, err, want)
+			}
+		}
+		if _, keys, _, err := a.IssuedUnsignedKeys(ctx); err != nil || len(keys) != 1 || keys[0].Full != want {
+			t.Errorf("the list: %+v %v, want Full %v", keys, err, want)
+		}
+	}
+	check(false)
+	var reads atomic.Int32
+	prev := admin.SetIssuedScanned(func(key string) { reads.Add(1); put(key) })
+	t.Cleanup(func() { admin.SetIssuedScanned(prev) })
+	check(true)
+	if n := reads.Load(); n > 4 {
+		t.Errorf("%d reads", n)
+	}
+	admin.SetIssuedScanned(prev)
+	check(false)
+}
+
+// An older mashctl signed no entry. When its clock stood ahead at an issue, the entry says so, and the signed ones that
+// came later do not: the history counts as pushed out until that time is past. Its ordinary entries change nothing, even
+// when they are later than the signed one, and neither does an entry without a time.
+func TestAnUnsignedIssueDatedAhead(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	for name, c := range map[string]struct {
+		unsigned []string
+		want     bool
+	}{
+		"ahead":              {[]string{now.Add(24 * time.Hour).Format(time.RFC3339), now.Add(-2 * time.Hour).Format(time.RFC3339)}, true},
+		"ordinary":           {[]string{now.Add(-2 * time.Hour).Format(time.RFC3339), now.Add(-time.Hour + 2*time.Second).Format(time.RFC3339)}, false},
+		"no time to be read": {[]string{"", "tomorrow"}, false},
+	} {
+		key := userKey(t)
+		for _, at := range c.unsigned {
+			if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte(`{"public_key":"`+key+`","issued_at":"`+at+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found || h.PushedOut != c.want {
+			t.Errorf("%s, nothing signed: %+v %v %v", name, h, found, err)
+		}
+		if err := a.RecordIssued(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, IssuedAt: now.Add(-time.Hour).Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+		h, found, err := a.IssuedHistoryByKey(ctx, key)
+		if err != nil || !found || h.PushedOut != c.want || !h.Max.Equal(now.Add(-time.Hour)) {
+			t.Errorf("%s: %+v %v %v", name, h, found, err)
+		}
+		a.UseClock(func() time.Time { return now.Add(25 * time.Hour) })
+		if h, _, err := a.IssuedHistoryByKey(ctx, key); err != nil || h.PushedOut {
+			t.Errorf("%s, a day later: %+v %v", name, h, err)
+		}
+		a.UseClock(nil)
 	}
 }
 

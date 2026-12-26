@@ -147,10 +147,10 @@ func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error)
 			e.IssuedAt = time.Time{}
 		case err != nil:
 			return nil, fmt.Errorf("issue history of key %s: %w", e.PublicKey, err)
-		case !found, t.Truncated && !t.Covered:
+		case !found, (t.Truncated || t.PushedOut) && !t.Covered:
 			// A key in the record with no history, or one at the cap that is not covered (no retained entry carries
 			// the key's newest issue time, so an older, later-dated revision may have been dropped), cannot be shown
-			// complete. A covered capped history is complete: its Max counts the carried time.
+			// complete. The same when unsigned entries may have pushed one out. A covered capped history is complete: its Max counts the carried time.
 			e.IssuedAt = time.Time{}
 		case t.Max.After(e.IssuedAt):
 			e.IssuedAt = t.Max.UTC()

@@ -33,13 +33,14 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
    0700) of the config folder, named by a hash of the absolute path of `PATH` with the symlinks of its folder resolved,
    so that no file is made beside `PATH`; with no config folder it is `PATH.lock`. Nothing is written into a lock file.
    When another run holds one, the command is refused with `another run is writing PATH; run this again later`.
-2. One function removes `PATH.pending`, under the lock and only while the file holds the run's key, in two cases: the
+2. One function removes `PATH.pending`, under the lock and only while the file holds the run's key, in three cases: the
    run made or resumes it and `PATH`, read back, holds its key; or a run that is refused and leaves nothing to finish
-   removes the `.pending` file it made. By then something was already recorded, sent or revoked in four places:
-   a reissue with no policy refused at the revoke step (the new key's issue record is written), a reissue refused after
-   the old key was revoked or lost keys were cancelled again, a create that loses the race for the address after its
-   issue record, and a policy create refused after the account write. A file of an earlier run is kept and named, and so
-   is one after an unclear failure.
+   removes the `.pending` file it made; or another reissue changed the key while the run ran, so its key is dead and the
+   file goes, whether the run made or resumed it. A run refused in the second case may already have recorded, sent or
+   revoked something, in four places: a reissue with no policy refused at the revoke step (the new key's issue record is
+   written), a reissue refused after the old key was revoked or lost keys were cancelled again, a create that loses the
+   race for the address after its issue record, and a policy create refused after the account write. In every other case
+   a file of an earlier run is kept and named, and so is one after an unclear failure.
 3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes.
 
 A dry run takes no lock. `renew` takes the creds lock as before.

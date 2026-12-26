@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -219,7 +220,7 @@ func (Claude) Present(p Presentation, waiting []spool.Entry) ([]byte, []spool.En
 			ms[i] = endpoint.MailOf(e)
 			ts[i] = ms[i].Trust
 		}
-		return endpoint.HookFrame(p.Name, ts) + "\n" + render.HookBatch(p.Name, p.Owner, ms, p.BatchMsgs, maxBytes)
+		return delivery.HookFrame(p.Name, ts) + "\n" + render.HookBatch(p.Name, p.Owner, ms, p.BatchMsgs, maxBytes)
 	}
 	text := build(waiting, p.BatchBytes)
 	maxBytes := p.BatchBytes

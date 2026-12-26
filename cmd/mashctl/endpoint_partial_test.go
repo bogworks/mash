@@ -18,6 +18,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // partialCauses are the ten causes of the specification, in its order: the letter, the cause words, and a driver that
@@ -36,11 +37,13 @@ var partialCauses = []struct {
 		})
 	}},
 	{"b", "its record could not be read", func(t *testing.T, w *confWorld) confRan {
-		// the record is replaced by something unreadable meanwhile, so the guarded removal reads it again
+		// the record is replaced meanwhile, so the guarded removal reads it again, and the directory does not answer (a
+		// record that is only damaged does not hold the removal up)
 		return partialInHook(t, w, func() {
 			if _, err := partialKV(t, w, store.DirectoryBucket).Put(w.ctx, "acme_demo_bob", []byte("not json")); err != nil {
 				t.Fatal(err)
 			}
+			partialUpdate(t, w, "KV_"+store.DirectoryBucket, func(c *jetstream.StreamConfig) { c.AllowDirect = false })
 		})
 	}},
 	{"c", "its record changed meanwhile", func(t *testing.T, w *confWorld) confRan {
@@ -77,7 +80,11 @@ var partialCauses = []struct {
 		}
 		m := store.Retired{Owner: "acme", Group: "demo", Instance: "bob", RetiredAt: time.Now().UTC().Format(time.RFC3339), State: store.RetiredPending}
 		val := []byte(`{"owner":"acme","group":"demo","instance":"bob","retired_at":"` + m.RetiredAt + `","state":"pending"}`)
-		if _, err := partialKV(t, w, store.RetiredBucket).Create(w.ctx, "acme_demo_bob", val); err != nil {
+		kp, err := keysAccountKey(t, w.a.src.ks).Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storedmsg.PutEntry(w.ctx, w.js, kp, store.RetiredBucket, "acme_demo_bob", val, 0); err != nil {
 			t.Fatal(err)
 		}
 		partialSeal(t, w, store.LeaseStreamName)
@@ -122,12 +129,17 @@ func partialKV(t *testing.T, w *confWorld, bucket string) jetstream.KeyValue {
 
 func partialSeal(t *testing.T, w *confWorld, stream string) {
 	t.Helper()
+	partialUpdate(t, w, stream, func(c *jetstream.StreamConfig) { c.Sealed = true })
+}
+
+func partialUpdate(t *testing.T, w *confWorld, stream string, change func(*jetstream.StreamConfig)) {
+	t.Helper()
 	s, err := w.js.Stream(w.ctx, stream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := s.CachedInfo().Config
-	cfg.Sealed = true
+	change(&cfg)
 	if _, err := w.js.UpdateStream(w.ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

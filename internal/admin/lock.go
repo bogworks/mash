@@ -28,13 +28,15 @@ import (
 // generous for that. A critical section must never outlast its lock, because another admin could then take the name
 // (a resume, say) while this one carries on (a guarded deprovision deleting the stream after mail resumed). So the
 // holder records a deadline, the local time before it acquired plus lockTTL, and every operation under the lock:
-//   - runs on a context that ends lockSafety before that deadline (bound), so a stalled call fails instead of
-//     running on;
+//   - runs on a context that ends lockSafety before that deadline (bound), so an operation whose lock is not extended
+//     fails instead of running on;
 //   - re-reads the lock key just before each write the lock protects (check), and refuses unless the key is still
 //     its own revision and the deadline minus lockSafety is still ahead.
 //
 // A refused or stopped operation reports that nothing after that point was changed, and the caller may try again.
-// Admin_timeout may therefore be longer than the lock, but an operation that needs longer than the lock fails.
+// The operations whose time grows with the connection or with what is stored, a removal and WithNameLock, extend their
+// lock while they run (lockRefreshed), and admin_timeout limits them. The others fail when they need longer
+// than the lock.
 
 // Lock timing. Variables so tests can shorten them.
 var (
@@ -46,7 +48,7 @@ var (
 	// then, and check refuses from then on.
 	lockSafety = 5 * time.Second
 
-	// lockRefresh is how often a refreshing lock (the account lock) extends its expiry while held. It is below
+	// lockRefresh is how often a refreshing lock (lockRefreshed) extends its expiry while held. It is below
 	// lockTTL minus lockSafety, so a lock that refreshes on time never reaches the point where check refuses it.
 	lockRefresh = 10 * time.Second
 )
@@ -83,7 +85,7 @@ type lockValue struct {
 //
 // A lock taken with refresh also extends its own expiry in the background (lockRefresh) until released, so an
 // operation of any length may hold it; a refresh that finds the key no longer its own revision marks the lock lost
-// for good and check refuses from then on. A lock without refresh (the limits locks) is valid for lockTTL only.
+// for good and check refuses from then on. A lock without refresh (lockStream) is valid for lockTTL only.
 type streamLock struct {
 	kv    jetstream.KeyValue
 	name  string
@@ -93,8 +95,9 @@ type streamLock struct {
 
 	mu       sync.Mutex // guards rev, deadline and lost; held across a refresh write and a check read
 	rev      uint64
-	deadline time.Time // local time before the acquiring call plus lockTTL: when this lock may be taken from us
-	lost     bool      // a refresh found the lock gone or taken
+	deadline time.Time   // local time before the acquiring call plus lockTTL: when this lock may be taken from us
+	lost     bool        // a refresh found the lock gone or taken
+	expire   *time.Timer // ends the context of bound; each refresh moves it. nil without refresh or before bound
 
 	stop chan struct{} // closed by release; nil for a lock without refresh
 	done chan struct{} // closed when the refresh goroutine has ended
@@ -160,6 +163,11 @@ func lockPause() time.Duration {
 // over with a compare-and-set on its revision, so exactly one of several takers wins.
 func (a *Admin) lockStream(ctx context.Context, name string) (*streamLock, error) {
 	return a.lockNamed(ctx, name, lockWait, false)
+}
+
+// lockRefreshed is lockStream for an operation that may need longer than lockTTL: the lock is extended until released.
+func (a *Admin) lockRefreshed(ctx context.Context, name string) (*streamLock, error) {
+	return a.lockNamed(ctx, name, lockWait, true)
 }
 
 // lockNamed is lockStream with its own wait bound, and with background refresh when refresh is set. A lock still
@@ -262,6 +270,9 @@ func (l *streamLock) refreshOnce() {
 	switch {
 	case err == nil:
 		l.rev, l.deadline = rev, start.Add(lockTTL)
+		if l.expire != nil {
+			l.expire.Reset(l.usable())
+		}
 	case isRevisionConflict(err) || errors.Is(err, jetstream.ErrKeyNotFound):
 		l.lost = true
 	}
@@ -285,14 +296,25 @@ func (l *streamLock) release(ctx context.Context) {
 	_ = l.kv.Delete(ctx, l.key, jetstream.LastRevision(rev))
 }
 
-// bound returns ctx cut off lockSafety before the lock's deadline, with cause ErrLockExpiring. A caller's context
-// that ends earlier keeps its own end.
+// usable is the time left until lockSafety before the deadline, read on the holder's own clock, the one the deadline
+// was set on. The caller holds l.mu.
+func (l *streamLock) usable() time.Duration { return l.deadline.Add(-lockSafety).Sub(l.now()) }
+
+// bound returns ctx cut off lockSafety before the lock's deadline, with cause ErrLockExpiring. For a lock with refresh
+// that is the deadline of the last refresh that succeeded. A caller's context that ends earlier keeps its own end.
 func (l *streamLock) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	l.mu.Lock()
-	d := l.deadline
-	l.mu.Unlock()
-	// The remaining time is read on the holder's own clock, the one the deadline was set on.
-	return context.WithTimeoutCause(ctx, d.Add(-lockSafety).Sub(l.now()), ErrLockExpiring)
+	defer l.mu.Unlock()
+	if l.stop == nil {
+		return context.WithTimeoutCause(ctx, l.usable(), ErrLockExpiring)
+	}
+	bctx, cancel := context.WithCancelCause(ctx)
+	t := time.AfterFunc(l.usable(), func() { cancel(ErrLockExpiring) })
+	l.expire = t
+	return bctx, func() {
+		t.Stop()
+		cancel(nil)
+	}
 }
 
 // check refuses unless the lock is still this admin's (the stored revision is the one it wrote) and not within

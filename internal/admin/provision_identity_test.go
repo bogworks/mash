@@ -258,7 +258,7 @@ func TestProvisionIdentityRetiredNameIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	untouched(t, js, nil, nil)
-	rk, err := js.KeyValue(ctx, store.RetiredBucket)
+	rk, err := testenv.Signed(ctx, js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestDeprovisionRetiredMarkerCrashIsRecoverable(t *testing.T) {
 	ctx := context.Background()
 	id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 	// State left by a crash between the marker and the record removal: marker, record and stream all present.
-	rk, _ := js.KeyValue(ctx, store.RetiredBucket)
+	rk, _ := testenv.Signed(ctx, js, store.RetiredBucket)
 	val, _ := json.Marshal(store.Retired{Owner: "acme", Group: "team1", Instance: "ops1", User: user, RetiredAt: "2026-11-10T00:00:00Z"})
 	if _, err := rk.Create(ctx, id.Flat(), val); err != nil {
 		t.Fatal(err)
@@ -418,7 +418,7 @@ func TestDeprovisionWithoutRecordWritesNoMarker(t *testing.T) {
 	if err := a.Deprovision(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	rk, _ := js.KeyValue(ctx, store.RetiredBucket)
+	rk, _ := testenv.Signed(ctx, js, store.RetiredBucket)
 	if _, err := rk.Get(ctx, id.Flat()); !errors.Is(err, jetstream.ErrKeyNotFound) {
 		t.Fatalf("a marker for an address with no record: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestEndpointUserCannotReachRetiredBucket(t *testing.T) {
 	}
 	// The write went nowhere: the bucket holds no marker.
 	js, _ := jetstream.New(a.Conn())
-	rk, err := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, err := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

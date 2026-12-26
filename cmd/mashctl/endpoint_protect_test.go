@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -499,6 +500,42 @@ func TestEndpointPendingThatAppearsKeepsTheOutput(t *testing.T) {
 	}
 }
 
+// A --public-key reissue refuses what is at <out>.pending and is not its own rotation marker, and keeps it: a staged
+// seed, another file, and a marker of this address to another key.
+func TestEndpointPublicReissueRemovesNoOtherPending(t *testing.T) {
+	other := func(t *testing.T) []byte {
+		pub, _, _ := epKey(t, t.TempDir(), "old")
+		return epMarker(pub, ad("marked"), false)
+	}
+	for name, held := range map[string]func(*testing.T) []byte{
+		"staged seed":    func(*testing.T) []byte { return []byte(seedOf(nkeys.CreateUser)) },
+		"another file":   func(*testing.T) []byte { return []byte("notes\n") },
+		"earlier marker": other,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			calls := fakeRevoke(t, nil)
+			a := ad("marked")
+			h.seed(a)
+			dir := t.TempDir()
+			p := filepath.Join(dir, "m.join")
+			_, pubFile, _ := epKey(t, dir, "new")
+			held := held(t)
+			mustWrite(t, p+".pending", held)
+			so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "staged file: it was kept") {
+				t.Errorf("%d %q %q", code, so, se)
+			}
+			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
+				t.Errorf("the file was removed or changed: %v", err)
+			}
+			if len(*calls) != 0 {
+				t.Error("something was revoked")
+			}
+		})
+	}
+}
+
 // A reissue that was stopped leaves a creds file with the old key beside <out>.pending: a create that finds them
 // refuses the creds file and changes neither.
 func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
@@ -525,7 +562,8 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 }
 
 // A reissue that another one overtook removes only its own files: a join file and a staged key that another run has
-// written at the same paths since are left, and the error says so.
+// written at the same paths since are left, and the error says so. The staged key or marker of its own superseded key is
+// removed, also when an earlier, stopped run made it.
 func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -555,6 +593,54 @@ func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s was removed or changed: %v", path, err)
 		}
+	}
+
+	b := ad("overtaken-resumed")
+	h.seed(b)
+	p = filepath.Join(t.TempDir(), "r.join")
+	epBeforeVerify = nil
+	if code := killAt(h, &epAfterStage, "endpoint", "reissue", b.String(), "--out", p); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	mustRead(t, p+".pending")
+	epBeforeVerify = func() {
+		rec, _ := h.record(b)
+		_, other := h.e.Mint(h.t, ad("other-resumed"))
+		if _, err := h.adminOf().SetUser(context.Background(), b, h.e.Account, rec.User, other); err != nil {
+			h.t.Error(err)
+		}
+	}
+	so, se, code = h.run("endpoint", "reissue", b.String(), "--out", p, "--json")
+	if code != 1 || !strings.Contains(so, "another reissue changed") {
+		t.Fatalf("resumed: %d %q %q", code, so, se)
+	}
+	if _, err := os.Lstat(p + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the superseded staged key stayed: %v", err)
+	}
+
+	c := ad("overtaken-marker")
+	h.seed(c)
+	dir := t.TempDir()
+	p = filepath.Join(dir, "m.join")
+	_, pubFile, _ := epKey(t, dir, "new")
+	epBeforeVerify = nil
+	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", c.String(), "--out", p, "--public-key", pubFile); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	mustRead(t, p+".pending")
+	epBeforeVerify = func() {
+		rec, _ := h.record(c)
+		_, other := h.e.Mint(h.t, ad("other-marker"))
+		if _, err := h.adminOf().SetUser(context.Background(), c, h.e.Account, rec.User, other); err != nil {
+			h.t.Error(err)
+		}
+	}
+	so, se, code = h.run("endpoint", "reissue", c.String(), "--out", p, "--public-key", pubFile, "--json")
+	if code != 1 || !strings.Contains(so, "another reissue changed") {
+		t.Fatalf("resumed marker: %d %q %q", code, so, se)
+	}
+	if _, err := os.Lstat(p + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the superseded marker stayed: %v", err)
 	}
 }
 

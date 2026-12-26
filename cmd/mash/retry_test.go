@@ -509,7 +509,7 @@ func TestServeHeldThenNonHeldErrorIsTerminal(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	s.await(t, testWait, isChannel) // the held notice
-	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner)
+	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

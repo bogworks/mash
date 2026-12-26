@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // OnlineWindow is how recently an answer must have been seen to count as online when no presence probe has been
@@ -328,13 +328,7 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 	if e.freshRead != nil {
 		return e.freshRead(ctx, key)
 	}
-	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
-	if err != nil {
-		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
-			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
-	}
-	rec, err := store.ParseRecord(key, v)
-	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
+	return e.readRecord(ctx, key)
 }
 
 // loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
@@ -350,14 +344,15 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // That returns an error in both cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
-	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
-	if err != nil {
+	v, err := e.directoryEntry(ctx, "")
+	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
 		return err
 	}
+	key, got := v.Key, v.Revision // both are empty when the answer hides whose it is: then the full reload finds it
 	if got != seq {
 		return fmt.Errorf("directory: newest message is %d, want %d", got, seq)
 	}
-	if !recordKey(key) {
+	if !storedmsg.Name(key) {
 		return fmt.Errorf("directory: newest message has no usable key")
 	}
 	if hp := fetchRecordHook.Load(); hp != nil { // tests: a read that fails before it is made, as in fetchRecord
@@ -365,19 +360,12 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 			return err
 		}
 	}
-	var r recordResult
-	switch op {
-	case "DEL", "PURGE":
-		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true, rev: got}
-	default:
-		rec, perr := store.ParseRecord(key, val)
-		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil, rev: got}
-	}
+	r := recordOf(key, v, err)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	old, had := e.dir[key]
 	if added {
-		if had || op == "DEL" || op == "PURGE" {
+		if had || v.Deleted {
 			return fmt.Errorf("directory: a new message does not add a new key")
 		}
 	} else if !had {
@@ -541,7 +529,7 @@ const maxFailedLookups = 1024
 // reloadSender reads the directory record of the endpoint a message's sender header names, bypassing the cached
 // directory, and installs it when it is the record of the header's key. It reports whether the cache changed.
 func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
-	if h.Name == "" || h.User == "" || !recordKey(h.Name) {
+	if h.Name == "" || h.User == "" || !storedmsg.Name(h.Name) {
 		return false
 	}
 	// A lookup that found nothing for this (name, key) is not repeated for one directory poll interval, and the memory

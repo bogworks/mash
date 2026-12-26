@@ -146,7 +146,7 @@ func newS5Fix(t *testing.T) *s5Fix {
 	t.Helper()
 	e := testenv.Start(t)
 	e.Owner = "acme"
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

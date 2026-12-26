@@ -541,6 +541,10 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 		if !found {
 			return refuse("", "%s has no issue history; nothing was changed", e.Sender)
 		}
+		if t.PushedOut && !t.Covered {
+			return refuse("", "the issue record of %s holds entries the administrator did not sign, and older ones may be gone, so a new "+
+				"credential could not be shown to be later than every old one; give the endpoint a new key with mashctl endpoint reissue; nothing was changed", e.Sender)
+		}
 		if t.Truncated && !t.Covered {
 			return refuse("", "the issue history of %s is at its cap and no entry in it carries the newest issue time, so a new "+
 				"credential could not be shown to be later than every old one; nothing was changed", e.Sender)
@@ -550,7 +554,13 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 				"one more entry mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
 				"nothing was changed", e.Sender)
 		}
-		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))
+		// As endpoint renew: such a revocation cancels every credential recorded for the key, and a new one would undo it.
+		revoked := revokedAt(claims, e.Key)
+		if revoked > 0 && revoked >= t.Max.Unix() {
+			return refuse("", "the key of %s has a revocation dated %s, at or after its newest recorded credential, so the key was revoked; "+
+				"give the endpoint a new key with mashctl endpoint reissue; nothing was changed", e.Sender, time.Unix(revoked, 0).UTC().Format(time.RFC3339))
+		}
+		floor := max(t.Max.Unix(), revoked)
 		if floor-m.Clock.Now().Unix() > int64(maxWait/time.Second) {
 			return refuse("", "%s has an issue or revocation time more than %s ahead of this clock; check the clock; nothing was changed", e.Sender, maxWait)
 		}
