@@ -226,12 +226,14 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // the next step must still ask for a full load. A key learned during the load stays marked, and so does a key that was
 // marked again during the load (its generation moved), since the load may have read it before that install.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
-	e.mu.RLock()
+	e.mu.Lock()
+	e.loadStarted++
+	load := e.loadStarted
 	marked := make(map[string]uint64, len(e.learnedOutside))
 	for k, g := range e.learnedOutside {
 		marked[k] = g
 	}
-	e.mu.RUnlock()
+	e.mu.Unlock()
 	keys, _, created, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
@@ -241,8 +243,8 @@ func (e *Endpoint) loadDirectory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	failed, err := e.installLoaded(ctx, got, created, st)
-	if err != nil {
+	failed, stale, err := e.installLoad(ctx, load, got, created, st)
+	if err != nil || stale { // stale: what is installed is at least as new, and the markers are left
 		return err
 	}
 	if failed > 0 {
@@ -269,8 +271,8 @@ func (e *Endpoint) markLearnedOutside(name string) {
 	e.learnedOutside[name] = e.learnGen
 }
 
-// errDirectoryRetry: a full load was not installed, and the next load decides (the poller records no state, so it
-// reloads at its next tick).
+// errDirectoryRetry: a load was not installed, and the next load decides (the poller records no state, so it
+// reloads at its next tick; after loadDirectoryNewest it does the full load at once).
 var errDirectoryRetry = errors.New("mash: directory: the stream was recreated during the load; reloading at the next poll")
 
 // rereadKey is a key a full load read again: the fresh result, and the revision the cache held for the key when the
@@ -293,8 +295,16 @@ var rereadHook atomic.Pointer[func()]
 // The fresh read is the stream's current value: it is installed even when its revision is lower than the cached one.
 // A fresh read that fails is a failed read, as a failed fetch is: the cached record is kept and it counts in failed.
 func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResult, listed time.Time, st DirState) (failed int, err error) {
+	failed, _, err = e.installLoad(ctx, 0, got, listed, st)
+	return failed, err
+}
+
+// installLoad is installLoaded for the load numbered load (0: not numbered). stale reports that one that began later
+// was installed already, so this one changed nothing; err is then that one's partialLoadError, if it had one.
+func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]recordResult, listed time.Time,
+	st DirState) (failed int, stale bool, err error) {
 	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
-		return 0, errDirectoryRetry
+		return 0, false, errDirectoryRetry
 	}
 	prevs := map[string]uint64{}
 	e.mu.RLock()
@@ -320,7 +330,25 @@ func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResul
 	if hp := rereadHook.Load(); hp != nil {
 		(*hp)()
 	}
-	return e.installDirectoryAt(got, reread, st.Created), nil
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if load != 0 {
+		if load < e.loadInstalled {
+			if e.loadPartial != nil { // the poller must not take itself for up to date
+				return 0, true, e.loadPartial
+			}
+			return 0, true, nil
+		}
+		e.loadInstalled = load
+	}
+	failed = e.installLocked(got, reread, st.Created)
+	if load != 0 {
+		e.loadPartial = nil
+		if failed > 0 {
+			e.loadPartial = &partialLoadError{failed: failed, total: len(got)}
+		}
+	}
+	return failed, false, nil
 }
 
 // readFresh reads one key again, outside fetchRecord's test hooks. freshRead, set only by tests, replaces the read.
@@ -344,6 +372,10 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // That returns an error in both cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
+	e.mu.Lock()
+	e.loadStarted++
+	load := e.loadStarted
+	e.mu.Unlock()
 	v, err := e.directoryEntry(ctx, "")
 	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
 		return err
@@ -363,6 +395,12 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	r := recordOf(key, v, err)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if load < e.loadInstalled { // a load that began later was installed
+		if e.loadPartial != nil {
+			return errDirectoryRetry // it missed records: the full load follows
+		}
+		return nil
+	}
 	old, had := e.dir[key]
 	if added {
 		if had || v.Deleted {
@@ -376,6 +414,7 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	if had && r.rev < e.dirRev[key] {
 		return nil // the record held was read at a newer revision than this message
 	}
+	e.loadInstalled = load
 	e.warnBad(key, r)
 	if had && e.byUser[old.User] == key {
 		delete(e.byUser, old.User)
@@ -447,6 +486,11 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.installLocked(got, reread, created)
+}
+
+// installLocked is installDirectoryAt with e.mu held.
+func (e *Endpoint) installLocked(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
 	if reset {
 		e.dirRev = nil

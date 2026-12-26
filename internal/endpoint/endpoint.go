@@ -122,6 +122,11 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
+	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed: a
+	// load that began before it installs nothing.
+	loadStarted, loadInstalled uint64
+	// loadPartial is the error of the last installed full load that could not read every record, else nil.
+	loadPartial *partialLoadError
 	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
 	// generation markLearnedOutside gave it (learnGen, which every mark increments). loadDirectory snapshots the keys and
 	// generations before its fetch and, only when it fully succeeded (a load that errors or is partial clears nothing),
