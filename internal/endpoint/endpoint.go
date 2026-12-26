@@ -204,7 +204,7 @@ type deliveryState struct {
 	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
 	noChannel bool
 	// fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
-	fault    spoolFault
+	fault    delivery.SpoolFault
 	faultOn  bool
 	spoolReq chan spoolBind
 
