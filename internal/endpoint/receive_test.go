@@ -1,0 +1,1034 @@
+package endpoint
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/store"
+)
+
+// cutProxy is a TCP proxy whose line can be broken (cut, until heal) or made to lose what the server says (mute).
+type cutProxy struct {
+	ln     net.Listener
+	target string
+	mu     sync.Mutex
+	down   bool
+	muted  map[net.Conn]bool // by client side connection
+}
+
+func newCutProxy(t *testing.T, natsURL string) *cutProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &cutProxy{ln: ln, target: strings.TrimPrefix(natsURL, "nats://"), muted: map[net.Conn]bool{}}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.serve(c)
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close(); p.cut() })
+	return p
+}
+
+func (p *cutProxy) serve(cl net.Conn) {
+	defer cl.Close()
+	p.mu.Lock()
+	if p.down {
+		p.mu.Unlock()
+		return
+	}
+	p.muted[cl] = false
+	p.mu.Unlock()
+	sv, err := net.Dial("tcp", p.target)
+	if err != nil {
+		return
+	}
+	defer sv.Close()
+	go func() {
+		_, _ = io.Copy(sv, cl)
+		_ = sv.Close()
+	}()
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := sv.Read(buf)
+		p.mu.Lock()
+		muted := p.muted[cl]
+		p.mu.Unlock()
+		if n > 0 && !muted {
+			if _, werr := cl.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (p *cutProxy) url() string { return "nats://" + p.ln.Addr().String() }
+
+func (p *cutProxy) mute() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for c := range p.muted {
+		p.muted[c] = true
+	}
+}
+
+func (p *cutProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = true
+	for c := range p.muted {
+		_ = c.Close()
+		delete(p.muted, c)
+	}
+}
+
+func (p *cutProxy) heal() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = false
+}
+
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// rig is the mailbox of "a", received as a program does: with no records, through a line that can be broken.
+type rig struct {
+	t     *testing.T
+	f     *fixture
+	line  *cutProxy
+	js    jetstream.JetStream
+	b     *Endpoint
+	state string
+}
+
+func newRig(t *testing.T, ackWait time.Duration) *rig {
+	t.Helper()
+	f := newFixture(t, "a", "b")
+	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &rig{t: t, f: f, line: newCutProxy(t, f.e.URL), js: js, b: f.client(t, "b"), state: t.TempDir()}
+	if ackWait > 0 {
+		cfg := g.info().Config
+		cfg.AckWait = ackWait
+		if _, err := js.UpdateConsumer(context.Background(), taddr("a").InboxStream(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return g
+}
+
+type program struct {
+	ep  *Endpoint
+	r   *Receiver
+	log *logBuf
+}
+
+// open connects a program's endpoint through url; take takes the name and starts to receive.
+func (g *rig) open(url string) program {
+	g.t.Helper()
+	cfg := g.f.cfg("a")
+	cfg.URL, cfg.AcceptUnverified, cfg.StateDir = url, false, g.state
+	l := &logBuf{}
+	ep, err := OpenClientWith(context.Background(), cfg,
+		ClientOptions{NoRecords: true, IgnoreAuthErrorAbort: true, Log: log.New(l, "", 0)})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(ep.Close)
+	return program{ep: ep, log: l}
+}
+
+func (g *rig) take(p program) program {
+	g.t.Helper()
+	if err := p.ep.TakeName(context.Background()); err != nil {
+		g.t.Fatal(err)
+	}
+	r, err := p.ep.StartReceiving(context.Background())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.t.Cleanup(r.Stop)
+	p.r = r
+	return p
+}
+
+func (g *rig) hold() program { g.t.Helper(); return g.take(g.open(g.line.url())) }
+
+// freeName removes the name's entry, as its expiry would.
+func (g *rig) freeName() {
+	g.t.Helper()
+	if err := putLeaseKV(g.t, g.f).Delete(context.Background(), tkey("a")); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) info() *jetstream.ConsumerInfo {
+	g.t.Helper()
+	c, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return c.CachedInfo()
+}
+
+// unconfirmed is the server's count of mail that nobody has confirmed.
+func (g *rig) unconfirmed() int { ci := g.info(); return ci.NumAckPending + int(ci.NumPending) }
+
+func (g *rig) wantUnconfirmed(n int) {
+	g.t.Helper()
+	untilWithin(g.t, 10*time.Second, "unconfirmed mail", func() bool { return g.unconfirmed() == n }, nil)
+}
+
+func (g *rig) send(body string) uint64 {
+	g.t.Helper()
+	seq, err := g.b.Send(context.Background(), tdot("a"), body, 0)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return seq
+}
+
+// reconnect breaks the line, does meanwhile, and lets the program's connection come back at once.
+func (g *rig) reconnect(p program, meanwhile func()) {
+	g.t.Helper()
+	g.line.cut()
+	untilWithin(g.t, 10*time.Second, "disconnect", func() bool { return !p.ep.nc.IsConnected() }, nil)
+	if meanwhile != nil {
+		meanwhile()
+	}
+	g.line.heal()
+	untilWithin(g.t, 10*time.Second, "reconnect", func() bool {
+		if p.ep.nc.Status() == nats.RECONNECTING {
+			_ = p.ep.nc.ForceReconnect()
+			time.Sleep(100 * time.Millisecond)
+		}
+		return p.ep.nc.IsConnected()
+	}, nil)
+}
+
+func ctxFor(t *testing.T, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func (g *rig) next(p program, seq uint64) *Received {
+	g.t.Helper()
+	m, err := p.r.Next(ctxFor(g.t, 10*time.Second))
+	if err != nil {
+		g.t.Fatalf("Next: %v\nlog:\n%s", err, p.log)
+	}
+	if m.Mail.Seq != seq {
+		g.t.Fatalf("Next gave #%d, want #%d", m.Mail.Seq, seq)
+	}
+	return m
+}
+
+func (g *rig) nothing(p program, d time.Duration) {
+	g.t.Helper()
+	if m, err := p.r.Next(ctxFor(g.t, d)); !errors.Is(err, context.DeadlineExceeded) {
+		g.t.Fatalf("Next gave %+v, %v; want nothing", m, err)
+	}
+}
+
+func (g *rig) confirm(p program, m *Received) {
+	g.t.Helper()
+	if err := p.r.Confirm(ctxFor(g.t, 10*time.Second), m); err != nil {
+		g.t.Fatalf("Confirm #%d: %v\nlog:\n%s", m.Mail.Seq, err, p.log)
+	}
+}
+
+func wantLost(t *testing.T, what string, err error) {
+	t.Helper()
+	var lost *LeaseLostError
+	if !errors.As(err, &lost) {
+		t.Fatalf("%s: %v, want the name lost", what, err)
+	}
+}
+
+func TestReceive(t *testing.T) {
+	setVar(t, &receiveWorking, 200*time.Millisecond)
+	setVar(t, &receiveTry, time.Second)
+	setVar(t, &receiveRetry, 200*time.Millisecond)
+	setVar(t, &LeaseWatchEvery, time.Hour) // only a look at the moment of the act notices a takeover
+
+	// 1 and the end: no nil without the server's answer, and Stop does not wait for a Confirm.
+	t.Run("confirm", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		if _, err := p.ep.StartReceiving(context.Background()); err == nil {
+			t.Fatal("a second Receiver started")
+		}
+		s1, s2 := g.send("one"), g.send("two")
+		m1 := g.next(p, s1)
+		if string(m1.Mail.Body) != "one" || m1.Subject != taddr("a").MailSubject() ||
+			m1.Sender == "" || m1.PublicKey == "" || m1.Nonce == "" {
+			t.Fatalf("received %+v", m1)
+		}
+		var wg sync.WaitGroup
+		for range 2 { // two at once
+			wg.Add(1)
+			go func() { defer wg.Done(); g.confirm(p, m1) }()
+		}
+		wg.Wait()
+		if n := g.unconfirmed(); n != 1 {
+			t.Fatalf("after nil the server counts %d unconfirmed", n)
+		}
+		g.confirm(p, m1)
+		m2 := g.next(p, s2)
+		g.line.cut()
+		if err := p.r.Confirm(ctxFor(t, time.Second), m2); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Confirm on a broken line: %v", err)
+		}
+		done := make(chan error)
+		go func() { done <- p.r.Confirm(context.Background(), m2) }()
+		time.Sleep(300 * time.Millisecond)
+		g.reconnectAfterStop(p)
+		if err := <-done; err == nil {
+			t.Fatal("Confirm returned nil after Stop")
+		}
+		if _, err := p.r.Next(context.Background()); err == nil {
+			t.Fatal("Next after Stop")
+		}
+		if _, err := p.r.Fetch(context.Background(), 1); err == nil {
+			t.Fatal("Fetch after Stop")
+		}
+		g.confirm(p, m1) // confirmed stays confirmed
+		if n := g.unconfirmed(); n != 1 {
+			t.Fatalf("the server counts %d unconfirmed", n)
+		}
+	})
+
+	// 2: the confirm arrives, the answer does not.
+	t.Run("answer lost", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		m := g.next(p, g.send("one"))
+		g.line.mute()
+		done := make(chan error)
+		go func() { done <- p.r.Confirm(ctxFor(t, 12*time.Second), m) }()
+		g.wantUnconfirmed(0)
+		select {
+		case err := <-done:
+			t.Fatalf("Confirm returned without an answer: %v", err)
+		default:
+		}
+		g.reconnect(p, nil)
+		if err := <-done; err != nil {
+			t.Fatalf("Confirm: %v", err)
+		}
+		g.nothing(p, time.Second)
+	})
+
+	// 3: longer at work than the server waits.
+	t.Run("long work", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, time.Second)
+		p := g.hold()
+		m := g.next(p, g.send("one"))
+		g.nothing(p, 3*time.Second)
+		if n := g.info().NumRedelivered; n != 0 {
+			t.Fatalf("the server sent %d again", n)
+		}
+		g.confirm(p, m)
+		g.wantUnconfirmed(0)
+	})
+
+	// 4 and b: the line is down longer than the server waits.
+	t.Run("connection lost", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, time.Second)
+		p := g.hold()
+		late := func() { time.Sleep(1500 * time.Millisecond) }
+		var s1 uint64
+		got := make(chan *Received)
+		go func() {
+			m, err := p.r.Next(ctxFor(t, 12*time.Second))
+			if err != nil {
+				t.Errorf("Next over the cut: %v", err)
+			}
+			got <- m
+		}()
+		g.reconnect(p, func() { s1 = g.send("one"); late() })
+		m1 := <-got
+		if m1 == nil || m1.Mail.Seq != s1 {
+			t.Fatalf("received %+v", m1)
+		}
+		g.reconnect(p, late) // during work
+		g.nothing(p, 1500*time.Millisecond)
+		g.confirm(p, m1)
+		m2 := g.next(p, g.send("two"))
+		done := make(chan error)
+		g.reconnect(p, func() { // in Confirm
+			go func() { done <- p.r.Confirm(ctxFor(t, 12*time.Second), m2) }()
+			late()
+		})
+		if err := <-done; err != nil {
+			t.Fatalf("Confirm over the cut: %v", err)
+		}
+		g.nothing(p, 1500*time.Millisecond)
+		g.wantUnconfirmed(0)
+	})
+
+	// b: after the server sent a mail again, the confirm goes with the newest delivery.
+	t.Run("sent again", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, time.Second)
+		p := g.hold()
+		m := g.next(p, g.send("one"))
+		g.reconnect(p, func() { time.Sleep(1500 * time.Millisecond) })
+		untilWithin(t, 5*time.Second, "sent again", func() bool { return g.info().NumRedelivered == 1 }, nil)
+		g.nothing(p, 500*time.Millisecond)
+		g.confirm(p, m)
+		g.wantUnconfirmed(0)
+	})
+
+	// 7 and Fetch.
+	t.Run("close", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		var seqs []uint64
+		for range 5 {
+			seqs = append(seqs, g.send("mail"))
+		}
+		p := g.hold()
+		first, err := p.r.Fetch(ctxFor(t, 10*time.Second), 3)
+		if err != nil || len(first) != 3 {
+			t.Fatalf("Fetch: %d, %v", len(first), err)
+		}
+		rest, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
+		if err != nil || len(rest) != 2 {
+			t.Fatalf("Fetch: %d, %v", len(rest), err)
+		}
+		for i, m := range append(first, rest...) {
+			if m.Mail.Seq != seqs[i] {
+				t.Fatalf("Fetch gave #%d at %d, want #%d", m.Mail.Seq, i, seqs[i])
+			}
+		}
+		if none, err := p.r.Fetch(ctxFor(t, time.Second), 10); err != nil || len(none) != 0 {
+			t.Fatalf("Fetch: %d, %v", len(none), err)
+		}
+		for _, m := range first {
+			g.confirm(p, m)
+		}
+		p.ep.Close() // stops the Receiver before the name is given back
+		p.r.Stop()
+		start := time.Now()
+		q := g.hold()
+		back := map[uint64]bool{} // the server may send what was handed back in either order
+		for range 2 {
+			m, err := q.r.Next(ctxFor(t, 10*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			back[m.Mail.Seq] = true
+		}
+		if !back[seqs[3]] || !back[seqs[4]] {
+			t.Fatalf("the next holder got %v", back)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("the next holder waited %s", d)
+		}
+	})
+
+	// 8: the most the server has out at once.
+	t.Run("limit", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		max := g.info().Config.MaxAckPending
+		subj := taddr("a").MailSubject()
+		nc, id := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b")), identity(t, g.f.creds["b"])
+		for range max + 1 {
+			h, err := id.Sign(subj, []byte("x"), tkey("b"), time.Now(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishRaw(t, nc, subj, h.Encode(), "x")
+		}
+		p := g.hold()
+		got, err := p.r.Fetch(ctxFor(t, 30*time.Second), 2*max)
+		if err != nil || len(got) != max {
+			t.Fatalf("Fetch: %d, %v", len(got), err)
+		}
+		g.nothing(p, 500*time.Millisecond)
+		start := time.Now()
+		none, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
+		if err != nil || len(none) != 0 || time.Since(start) > 2*time.Second {
+			t.Fatalf("Fetch at the limit: %d, %v after %s", len(none), err, time.Since(start))
+		}
+		g.confirm(p, got[0])
+		g.next(p, uint64(max)+1)
+	})
+
+	// 9: what is refused is only logged.
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		files := func() (n int) {
+			_ = filepath.WalkDir(g.state, func(_ string, d fs.DirEntry, _ error) error {
+				if d != nil && !d.IsDir() {
+					n++
+				}
+				return nil
+			})
+			return n
+		}
+		before := files()
+		refused := len(g.f.publishUnverified(t, "a"))
+		nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+		publishRaw(t, nc, taddr("a").MailSubject(), "not a header", "malformed")
+		g.f.storeHidden(t, "b", "a", hiddenCases("a", 1, time.Now())["a line without a colon"], false) // not mail
+		refused += 2
+		good := g.send("good")
+		m := g.next(p, good)
+		g.wantUnconfirmed(1)
+		g.confirm(p, m)
+		g.wantUnconfirmed(0)
+		g.nothing(p, 300*time.Millisecond)
+		if n := strings.Count(p.log.String(), "refused message "); n != refused {
+			t.Fatalf("%d refusals logged, want %d:\n%s", n, refused, p.log)
+		}
+		if n := files(); n != before {
+			t.Fatalf("%d files written", n-before)
+		}
+	})
+
+	// 10: a copy is dropped only once the first is with the program.
+	t.Run("copy", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		subj := taddr("a").MailSubject()
+		h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+		publishRaw(t, nc, subj, h.Encode(), "twice")
+		publishRaw(t, nc, subj, h.Encode(), "twice")
+		untilWithin(t, 5*time.Second, "both delivered", func() bool { return g.info().Delivered.Stream == 2 }, nil)
+		time.Sleep(500 * time.Millisecond)
+		if n := g.unconfirmed(); n != 2 {
+			t.Fatalf("before anything was taken the server counts %d unconfirmed", n)
+		}
+		g.next(p, 1)
+		g.nothing(p, 500*time.Millisecond)
+		g.wantUnconfirmed(1)
+		p.ep.Close() // the program ends without a confirm
+		g.next(g.hold(), 1)
+	})
+
+	// c: a second program took the name while the first works on a mail.
+	t.Run("still working after a takeover", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 2*time.Second)
+		p := g.hold()
+		seq := g.send("one")
+		g.next(p, seq)
+		g.freeName()
+		g.next(g.hold(), seq)
+	})
+
+	// a: the name was free for a time.
+	t.Run("free, nobody there", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		m1 := g.next(p, g.send("one"))
+		var s2 uint64
+		g.reconnect(p, func() { g.freeName(); s2 = g.send("two") })
+		m2 := g.next(p, s2)
+		g.confirm(p, m1)
+		g.confirm(p, m2)
+		g.nothing(p, 500*time.Millisecond)
+		g.wantUnconfirmed(0)
+		if en := readLease(t, putLeaseKV(t, g.f), tkey("a")); en.Instance != p.ep.instance {
+			t.Fatalf("the name is held by %+v", en)
+		}
+	})
+	wantGone := func(t *testing.T, p program) {
+		t.Helper()
+		_, err := p.r.Next(ctxFor(t, 10*time.Second))
+		wantLost(t, "Next", err)
+		wantLost(t, "KeepName", p.ep.KeepName(ctxFor(t, 5*time.Second)))
+		_, err = p.r.Fetch(context.Background(), 1)
+		wantLost(t, "Fetch", err)
+	}
+	t.Run("free, another received", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		kept := g.send("kept")
+		m := g.next(p, kept)
+		q := g.open(g.f.e.URL) // its line stays up
+		g.reconnect(p, func() {
+			g.freeName()
+			q = g.take(q)
+			g.confirm(q, g.next(q, g.send("theirs")))
+			q.ep.Close()
+		})
+		wantGone(t, p)
+		wantLost(t, "Confirm", p.r.Confirm(ctxFor(t, time.Second), m))
+		g.next(g.hold(), kept) // at once: handed back, and the name is free
+	})
+	t.Run("free, mail on its way", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 3*time.Second)
+		p := g.hold()
+		g.confirm(p, g.next(p, g.send("one")))
+		g.line.mute()
+		seq := g.send("lost on the way")
+		untilWithin(t, 5*time.Second, "delivered", func() bool { return g.info().Delivered.Stream == seq }, nil)
+		g.reconnect(p, g.freeName)
+		wantGone(t, p)
+		g.next(g.hold(), seq)
+	})
+	t.Run("free, consumer made anew", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		g.reconnect(p, func() {
+			g.freeName()
+			cfg := g.info().Config
+			stream := taddr("a").InboxStream()
+			if err := g.js.DeleteConsumer(context.Background(), stream, store.Consumer); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.js.CreateConsumer(context.Background(), stream, cfg); err != nil {
+				t.Fatal(err)
+			}
+		})
+		wantGone(t, p)
+	})
+}
+
+// reconnectAfterStop stops the receiver while its line is down, which must not wait, then mends the line.
+func (g *rig) reconnectAfterStop(p program) {
+	g.t.Helper()
+	start := time.Now()
+	p.r.Stop()
+	p.r.Stop()
+	if d := time.Since(start); d > 3*time.Second {
+		g.t.Fatalf("Stop took %s", d)
+	}
+	g.line.heal()
+}
+
+// stuckLog holds every write from block on, as a terminal that nobody reads does.
+type stuckLog struct {
+	logBuf
+	blocked atomic.Bool
+	stuck   atomic.Int32 // writes held
+	free    chan struct{}
+}
+
+func (l *stuckLog) Write(p []byte) (int, error) {
+	if l.blocked.Load() {
+		l.stuck.Add(1)
+		<-l.free
+	}
+	return l.logBuf.Write(p)
+}
+
+// holdStuck is hold with a log that can be made to block for good (until the test ends).
+func (g *rig) holdStuck() (program, *stuckLog) {
+	g.t.Helper()
+	p := g.open(g.line.url())
+	l := &stuckLog{free: make(chan struct{})}
+	p.ep.log.SetOutput(l)
+	p = g.take(p)
+	g.t.Cleanup(func() { close(l.free) }) // first of the cleanups
+	return p, l
+}
+
+// within runs f, which must be back in d.
+func within(t *testing.T, d time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return in %s", what, d)
+	}
+}
+
+func (g *rig) deleteConsumer() jetstream.ConsumerConfig {
+	g.t.Helper()
+	cfg := g.info().Config
+	if err := g.js.DeleteConsumer(context.Background(), taddr("a").InboxStream(), store.Consumer); err != nil {
+		g.t.Fatal(err)
+	}
+	return cfg
+}
+
+func (g *rig) createConsumer(cfg jetstream.ConsumerConfig) {
+	g.t.Helper()
+	if _, err := g.js.CreateConsumer(context.Background(), taddr("a").InboxStream(), cfg); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// A log that blocks holds up neither Stop nor the other calls.
+func TestReceiveStuckLog(t *testing.T) {
+	setVar(t, &receiveWorking, 100*time.Millisecond)
+	setVar(t, &receiveRetry, 200*time.Millisecond)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+
+	// run finds the name taken and sticks in the line about it.
+	t.Run("in run", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p, l := g.holdStuck()
+		seq := g.send("one")
+		m := g.next(p, seq)
+		l.blocked.Store(true)
+		g.freeName()
+		q := g.open(g.f.e.URL)
+		if err := q.ep.TakeName(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		untilWithin(t, 5*time.Second, "a line held", func() bool { return l.stuck.Load() > 0 }, nil)
+		within(t, 3*time.Second, "Next, Fetch and Confirm", func() {
+			_, err := p.r.Next(ctxFor(t, time.Second))
+			wantLostHere(t, "Next", err)
+			_, err = p.r.Fetch(ctxFor(t, time.Second), 1)
+			wantLostHere(t, "Fetch", err)
+			wantLostHere(t, "Confirm", p.r.Confirm(ctxFor(t, time.Second), m))
+		})
+		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
+		// Handed back: the next holder gets it at once, not after the server's 30 s.
+		r, err := q.ep.StartReceiving(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(r.Stop)
+		q.r = r
+		g.next(q, seq)
+	})
+
+	// The pull loop says that the consumer is gone while it holds its own lock, which Next needs to take mail.
+	t.Run("in the pull loop", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p, l := g.holdStuck()
+		s1, s2 := g.send("one"), g.send("two")
+		untilWithin(t, 5*time.Second, "arrived", func() bool { return g.info().NumAckPending == 2 }, nil)
+		time.Sleep(300 * time.Millisecond)
+		l.blocked.Store(true)
+		g.deleteConsumer()
+		untilWithin(t, 5*time.Second, "a line held", func() bool { return l.stuck.Load() > 0 }, nil)
+		within(t, 4*time.Second, "Next, Fetch and Confirm", func() {
+			m := g.next(p, s1)
+			g.next(p, s2)
+			ctx := ctxFor(t, time.Second)
+			if err := p.r.Confirm(ctx, m); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Confirm: %v", err)
+			}
+			if _, err := p.r.Next(ctxFor(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Next: %v", err)
+			}
+		})
+		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
+	})
+
+	// The line about a copy that is dropped.
+	t.Run("copy", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p, l := g.holdStuck()
+		subj := taddr("a").MailSubject()
+		h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+		publishRaw(t, nc, subj, h.Encode(), "twice")
+		publishRaw(t, nc, subj, h.Encode(), "twice")
+		g.next(p, 1)
+		untilWithin(t, 5*time.Second, "both delivered", func() bool { return g.info().Delivered.Stream == 2 }, nil)
+		time.Sleep(300 * time.Millisecond)
+		l.blocked.Store(true)
+		within(t, 4*time.Second, "Next", func() { g.nothing(p, time.Second) })
+		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
+	})
+}
+
+// Next is the one that finds the name taken: nothing else looks.
+func TestReceiveStuckLogInNext(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p, l := g.holdStuck()
+	g.send("one")
+	untilWithin(t, 5*time.Second, "arrived", func() bool { return g.info().NumAckPending == 1 }, nil)
+	time.Sleep(300 * time.Millisecond)
+	l.blocked.Store(true)
+	g.freeName()
+	q := g.open(g.f.e.URL)
+	if err := q.ep.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * leaseConfirmFor)
+	within(t, 4*time.Second, "Next", func() {
+		m, err := p.r.Next(ctxFor(t, time.Second))
+		if m != nil {
+			t.Errorf("Next gave #%d", m.Mail.Seq)
+		}
+		wantLostHere(t, "Next", err)
+	})
+}
+
+// wantLostHere is wantLost for another goroutine than the test's.
+func wantLostHere(t *testing.T, what string, err error) {
+	var lost *LeaseLostError
+	if !errors.As(err, &lost) {
+		t.Errorf("%s: %v, want the name lost", what, err)
+	}
+}
+
+// The name runs out just after it was read, and another receives and gives it back before the consumer is asked.
+func TestReceiveNameFreeAfterTheRead(t *testing.T) {
+	setVar(t, &receiveRetry, 200*time.Millisecond)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("one")))
+	q := g.open(g.f.e.URL)
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	p.ep.live.mu.Lock()
+	p.ep.live.get = func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+		cur, err := p.ep.leaseKV.Get(ctx, key)
+		if once.CompareAndSwap(false, true) {
+			close(reached)
+			<-release
+		}
+		return cur, err
+	}
+	p.ep.live.mu.Unlock()
+	p.r.freed <- struct{}{} // the loop ends and is started again, with a read of the name
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the name was not read")
+	}
+	g.freeName()
+	q = g.take(q)
+	g.confirm(q, g.next(q, g.send("theirs")))
+	q.ep.Close()
+	close(release)
+	time.Sleep(time.Second)
+	p.r.renewNow() // the refresh that finds the name free, if none has yet
+	_, err := p.r.Next(ctxFor(t, 5*time.Second))
+	wantLost(t, "Next", err)
+}
+
+// What is done holds no message.
+func TestReceiveDoneHoldsNoMessage(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.hold()
+	subj := taddr("a").MailSubject()
+	h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+	publishRaw(t, nc, subj, h.Encode(), "twice")
+	publishRaw(t, nc, subj, h.Encode(), "twice")
+	m := g.next(p, 1)
+	g.nothing(p, 500*time.Millisecond) // the copy is dropped
+	g.confirm(p, m)
+	g.wantUnconfirmed(0)
+	p.r.mu.Lock()
+	defer p.r.mu.Unlock()
+	if len(p.r.list) != 2 {
+		t.Fatalf("%d on the list", len(p.r.list))
+	}
+	for seq, en := range p.r.list {
+		if !en.done || en.msg != nil || en.p.msg != nil || len(en.p.mail.Body) != 0 {
+			t.Errorf("#%d is kept: done %v, message %v", seq, en.done, en.msg != nil || en.p.msg != nil)
+		}
+	}
+}
+
+// The consumer is deleted while receiving: the loop ends by itself, one line, and it is started again.
+func TestReceiveConsumerDeleted(t *testing.T) {
+	setVar(t, &receiveRetry, 100*time.Millisecond)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("one")))
+	cfg := g.deleteConsumer()
+	g.nothing(p, 1500*time.Millisecond) // many retries
+	if n := strings.Count(p.log.String(), "cannot be read"); n != 1 {
+		t.Fatalf("%d lines:\n%s", n, p.log)
+	}
+	g.createConsumer(cfg) // it delivers the confirmed mail again, which is only acknowledged
+	g.confirm(p, g.next(p, g.send("two")))
+	g.wantUnconfirmed(0)
+}
+
+// receiverStacks are the goroutines that run or were started in receive.go or pull.go, by their number.
+func receiverStacks() map[string]string {
+	buf := make([]byte, 1<<22)
+	found := map[string]string{}
+	for _, s := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(s, "/endpoint/receive.go:") || strings.Contains(s, "/endpoint/pull.go:") {
+			id, _, _ := strings.Cut(s, " [")
+			found[id] = s
+		}
+	}
+	return found
+}
+
+// Not parallel: it looks at every goroutine of the program.
+func TestReceiveStopLeavesNoGoroutine(t *testing.T) {
+	setVar(t, &receiveWorking, 100*time.Millisecond)
+	setVar(t, &receiveTry, time.Second)
+	g := newRig(t, 0)
+	before := receiverStacks()
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("one")))
+	m := g.next(p, g.send("two"))
+	if len(receiverStacks()) <= len(before) {
+		t.Fatal("no goroutine of the receiver is seen while it runs")
+	}
+	g.line.cut()
+	done := make(chan error)
+	go func() { done <- p.r.Confirm(context.Background(), m) }()
+	time.Sleep(500 * time.Millisecond)
+	p.r.Stop()
+	<-done
+	var left []string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		left = left[:0]
+		for id, s := range receiverStacks() {
+			if _, ok := before[id]; !ok {
+				left = append(left, s)
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d left:\n%s", len(left), strings.Join(left, "\n\n"))
+		}
+	}
+}
+
+// 5: the name is lost. Nothing else looks while the test acts, so the act itself must.
+func TestReceiveNameLost(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	takeover := func(g *rig) program {
+		g.freeName()
+		q := g.open(g.line.url())
+		if err := q.ep.TakeName(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * leaseConfirmFor) // the first's last look is out of date
+		return q
+	}
+	receive := func(g *rig, q program) program {
+		r, err := q.ep.StartReceiving(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.t.Cleanup(r.Stop)
+		q.r = r
+		return q
+	}
+
+	t.Run("in Next", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		got := make(chan error)
+		go func() {
+			_, err := p.r.Next(ctxFor(t, 10*time.Second))
+			got <- err
+		}()
+		time.Sleep(200 * time.Millisecond)
+		q := takeover(g)
+		seq := g.send("one")
+		wantLost(t, "Next", <-got)
+		g.next(receive(g, q), seq)
+	})
+
+	t.Run("during work", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		s1 := g.send("one")
+		m := g.next(p, s1)
+		q := takeover(g)
+		s2 := g.send("two")
+		_, err := p.r.Next(ctxFor(t, 10*time.Second))
+		wantLost(t, "Next", err)
+		wantLost(t, "Confirm", p.r.Confirm(ctxFor(t, time.Second), m))
+		q = receive(g, q)
+		got, err := q.r.Fetch(ctxFor(t, 10*time.Second), 2)
+		if err != nil || len(got) != 2 || got[0].Mail.Seq != s1 || got[1].Mail.Seq != s2 {
+			t.Fatalf("the second got %d, %v", len(got), err)
+		}
+	})
+
+	t.Run("before Confirm", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		seq := g.send("one")
+		m := g.next(p, seq)
+		q := takeover(g)
+		wantLost(t, "Confirm", p.r.Confirm(ctxFor(t, 5*time.Second), m))
+		wantLost(t, "KeepName", p.ep.KeepName(ctxFor(t, 5*time.Second)))
+		g.wantUnconfirmed(1)
+		g.next(receive(g, q), seq)
+	})
+}

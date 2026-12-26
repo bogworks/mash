@@ -1,0 +1,740 @@
+package endpoint
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/render"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
+)
+
+// A Receiver hands the inbox to a program that holds the endpoint's name. The mail is judged as serve judges it (judge)
+// and kept on a list until the program confirms it; meanwhile the server is told that it is still worked on. Nothing is
+// acknowledged, extended or handed out unless the name is confirmed held just then.
+
+var (
+	// receiveWorking is how often the server is told of each unconfirmed mail that it is still worked on.
+	receiveWorking = 10 * time.Second
+	// receiveTry bounds one try of a confirm, one judging and one question to the server.
+	receiveTry = 3 * time.Second
+	// receiveRetry is how often a pull loop that is not running is tried again.
+	receiveRetry = 2 * time.Second
+)
+
+const (
+	// receivePoll is how soon a waiting call looks again when the name could not be confirmed, and Confirm tries again.
+	receivePoll = 200 * time.Millisecond
+	// receiveStopWait bounds Stop's waits, all together, as consume's stop bounds its own.
+	receiveStopWait = 5 * time.Second
+)
+
+var errReceiverStopped = errors.New("mash: receiving has stopped")
+
+// Received is one mail handed to a program, with what is needed to keep the signed mail as evidence.
+type Received struct {
+	Mail      render.Mail // Mail.Body is the body as stored, which the signature covers
+	Nonce     string      // the sender's; "" when no signature was checked
+	Subject   string      // the subject the mail was stored under
+	Sender    string      // the Agent-Sender header value
+	PublicKey string      // the key the signature was checked against; "" when none was
+
+	r  *Receiver
+	en *receiveEntry
+}
+
+// receiveEntry is one stream sequence on the list. It waits, is with the program, or is done: confirmed, or dropped as
+// a copy. A done one holds no message.
+type receiveEntry struct {
+	msg  jetstream.Msg // the newest delivery, until done
+	p    pending       // the mail, until done
+	done bool
+}
+
+// Receiver hands the mail of an endpoint that holds its name to a program. Its methods may be called from several
+// goroutines.
+type Receiver struct {
+	e      *Endpoint
+	stream string
+	cons   jetstream.Consumer
+	loss   *leaseLoss
+	renew  chan<- struct{}
+	ctx    context.Context // ends with Stop
+	cancel context.CancelFunc
+	freed  chan struct{} // the name was found free
+	quit   chan struct{}
+	exited chan struct{} // closed when run has returned
+	wg     sync.WaitGroup
+	stop   sync.Once
+	told   atomic.Bool // that the consumer cannot be read was logged
+
+	// Read once at the start, so that tests may change the package variables.
+	working, try, retry time.Duration
+
+	mu      sync.Mutex
+	err     error // why the receiver has ended
+	list    map[uint64]*receiveEntry
+	waiting []*receiveEntry // not taken yet, oldest first
+	open    int             // entries not done
+	seen    *seenSet
+	changed chan struct{} // closed and made anew at each change that a waiting call looks for
+	pull    *inboxPull    // written by run, and by Stop once run has returned
+	ending  bool          // pull was told to end
+	judged  int           // messages judged
+	// top is the highest consumer sequence delivered to this receiver, of the consumer made at created.
+	top     uint64
+	created time.Time
+}
+
+// StartReceiving starts to receive the mail of the name the endpoint holds. There is one Receiver for each time the
+// name is taken. Stop it before DropName or Close.
+func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
+	if e.leaseKV == nil || e.leaseGone.Load() {
+		return nil, fmt.Errorf("mash: %s does not hold its name; it cannot receive", e.Display())
+	}
+	stream := e.ident.InboxStream()
+	cons, err := e.js.Consumer(ctx, stream, store.Consumer)
+	if err != nil {
+		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
+	}
+	ci := cons.CachedInfo()
+	r := &Receiver{e: e, stream: stream, cons: cons, loss: e.loss, renew: e.renew,
+		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
+		working: receiveWorking, try: receiveTry, retry: receiveRetry,
+		list: map[uint64]*receiveEntry{}, changed: make(chan struct{}), seen: newSeenSet(e.dupWindow()),
+		top: ci.Delivered.Consumer, created: ci.Created}
+	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	if !e.receiver.CompareAndSwap(nil, r) {
+		r.cancel()
+		return nil, fmt.Errorf("mash: %s already receives", e.Display())
+	}
+	go r.run()
+	return r, nil
+}
+
+// ackFloor is consumerAckFloor for a set used under mu, where nothing may be logged in line.
+func (r *Receiver) ackFloor() (uint64, bool) {
+	ctx, cancel := context.WithTimeout(r.ctx, r.try)
+	defer cancel()
+	ci, err := r.cons.Info(ctx)
+	if err != nil {
+		r.tellUnreadable()
+		return 0, false
+	}
+	return ci.AckFloor.Stream, true
+}
+
+// markNameFree is called when a refresh finds the lease named key gone, before it takes it again.
+func (e *Endpoint) markNameFree(key string) {
+	r := e.receiver.Load()
+	if r == nil || key != e.key {
+		return
+	}
+	e.nameFree.Store(true)
+	select {
+	case r.freed <- struct{}{}:
+	default:
+	}
+}
+
+// run starts and ends the pull loop as the connection and the name allow, and says that mail is still worked on.
+func (r *Receiver) run() {
+	defer close(r.exited)
+	nc := r.e.nc
+	status := nc.StatusChanged(nats.CONNECTED, nats.RECONNECTING)
+	defer nc.RemoveStatusListener(status)
+	work, retry := time.NewTicker(r.working), time.NewTicker(r.retry)
+	defer work.Stop()
+	defer retry.Stop()
+	r.step()
+	for {
+		var closed <-chan struct{}
+		if r.pull != nil {
+			closed = r.pull.Closed()
+		}
+		select {
+		case <-r.quit:
+			r.endPull() // here: the loop is run's, also when Stop no longer waits
+			return
+		case <-r.loss.done: // everything open is given back at once
+			r.finish(r.loss.err)
+			r.endPull()
+			ctx, cancel := context.WithTimeout(context.Background(), receiveStopWait)
+			r.awaitPull(ctx)
+			cancel()
+			r.giveBack()
+			return
+		case s, ok := <-status:
+			switch {
+			case !ok:
+				status = nil
+			case s == nats.CONNECTED: // the name is read again, and renewed at once
+				r.e.live.mu.Lock()
+				r.e.live.res = 0
+				r.e.live.mu.Unlock()
+				r.renewNow()
+				r.step()
+			default:
+				r.endPull()
+			}
+		case <-r.freed:
+			r.endPull()
+		case <-closed:
+			ended := r.ending
+			r.mu.Lock()
+			r.pull, r.ending = nil, false
+			r.mu.Unlock()
+			if ended {
+				r.step()
+			} else {
+				r.tellUnreadable() // it ended by itself: tried again at the next tick
+			}
+		case <-retry.C:
+			r.step()
+		case <-work.C:
+			r.stillWorking()
+		}
+	}
+}
+
+func (r *Receiver) renewNow() {
+	select {
+	case r.renew <- struct{}{}:
+	default:
+	}
+}
+
+// tellUnreadable never waits for the log: the pull loop calls it with its lock held, and so may one who holds mu.
+func (r *Receiver) tellUnreadable() {
+	if !r.told.Swap(true) {
+		go r.e.log.Printf("the inbox cannot be read; tried again until it can")
+	}
+}
+
+// step starts the pull loop when there is none and the name is ours. After the name was free it first looks whether
+// anybody else was delivered mail meanwhile: then the name is lost.
+func (r *Receiver) step() {
+	e := r.e
+	if !e.nc.IsConnected() || e.leaseGone.Load() {
+		return
+	}
+	if r.pull != nil {
+		if e.nameFree.Load() {
+			r.endPull()
+		}
+		return
+	}
+	if e.readKey(e.key, e.loseOwn) != verdictHeld {
+		r.renewNow()
+		return
+	}
+	free := e.nameFree.Load() // after the read: it is set before the name is taken again
+	ctx, cancel := context.WithTimeout(r.ctx, r.try)
+	defer cancel()
+	ci, err := r.cons.Info(ctx)
+	if err != nil {
+		if errors.Is(err, jetstream.ErrConsumerNotFound) {
+			r.tellUnreadable()
+		}
+		return
+	}
+	// The name may have run out just after it was read, and Info may then count another's deliveries.
+	if !free && (e.readKey(e.key, e.loseOwn) != verdictHeld || e.nameFree.Load()) {
+		return
+	}
+	r.mu.Lock()
+	differs := !ci.Created.Equal(r.created) || ci.Delivered.Consumer != r.top
+	if !free {
+		// Held since the last look: whatever was delivered and did not arrive was not another's.
+		r.created, r.top = ci.Created, ci.Delivered.Consumer
+	}
+	r.mu.Unlock()
+	if free {
+		if differs {
+			r.giveUp()
+			return
+		}
+		e.nameFree.Store(false)
+	}
+	if err := r.startPull(); err != nil {
+		e.log.Printf("receiving from the inbox: %v", err)
+	}
+}
+
+// startPull starts the pull loop, unless the receiver has ended.
+func (r *Receiver) startPull() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failedLocked() != nil {
+		return nil
+	}
+	logf := func(string, ...any) { r.tellUnreadable() }
+	p, err := pullInboxHolding(r.e.nc, r.stream, store.Consumer, pullExpires, pullHeartbeat, len(r.waiting),
+		r.arrive, logf)
+	if err != nil {
+		return err
+	}
+	r.pull = p
+	return nil
+}
+
+// giveUp ends a name that somebody else may have used: the open mail is handed back and the name given back, so that it
+// can be taken again at once, and then the loss goes the usual way.
+func (r *Receiver) giveUp() {
+	e := r.e
+	r.giveBack()
+	e.leaseCancel() // no refresh may take the name again
+	select {
+	case <-e.leaseDone:
+	case <-time.After(leaseStopWait):
+	}
+	e.dropOwnLease()
+	e.loseOwn(&LeaseLostError{Key: e.key})
+}
+
+// endPull tells the pull loop to end. What it has received is still handled.
+func (r *Receiver) endPull() {
+	p := r.pull
+	if p == nil || r.ending {
+		return
+	}
+	connected := r.e.nc.IsConnected()
+	r.mu.Lock()
+	r.ending = true
+	// Stop waits for wg: nothing is added once it has cancelled ctx.
+	wait := !connected && r.ctx.Err() == nil
+	if wait {
+		r.wg.Add(1)
+	}
+	r.mu.Unlock()
+	if connected {
+		p.Drain()
+		return
+	}
+	if !wait {
+		p.Stop()
+		return
+	}
+	// Drain waits for the server, which is not there: the loop ends here once nothing received is left to handle.
+	p.end()
+	go func() {
+		defer r.wg.Done()
+		for {
+			if n, _, err := p.sub.Pending(); err != nil || n == 0 || r.ctx.Err() != nil {
+				p.Stop()
+				return
+			}
+			time.Sleep(receivePoll)
+		}
+	}()
+}
+
+func (r *Receiver) awaitPull(ctx context.Context) {
+	if r.pull == nil {
+		return
+	}
+	select {
+	case <-r.pull.Closed():
+	case <-ctx.Done():
+	}
+}
+
+// finish makes err the receiver's end, unless it has one.
+func (r *Receiver) finish(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err == nil {
+		r.err = err
+	}
+	r.wakeLocked()
+}
+
+// giveBack hands every unconfirmed mail back to the server, oldest first, and forgets it.
+func (r *Receiver) giveBack() {
+	r.mu.Lock()
+	var seqs []uint64
+	for seq, en := range r.list {
+		if !en.done {
+			seqs = append(seqs, seq)
+		}
+	}
+	slices.Sort(seqs)
+	msgs := make([]jetstream.Msg, 0, len(seqs))
+	for _, seq := range seqs {
+		msgs = append(msgs, r.list[seq].msg)
+		delete(r.list, seq)
+	}
+	r.waiting, r.open = nil, 0
+	r.mu.Unlock()
+	for _, m := range msgs {
+		_ = m.Nak()
+	}
+	if len(msgs) > 0 && r.e.nc.IsConnected() {
+		ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+		defer cancel()
+		_ = r.e.nc.FlushWithContext(ctx)
+	}
+}
+
+// Stop ends receiving and gives the unconfirmed mail back. It may be called more than once. Call it before the name is
+// given back, so that the next holder gets the mail at once.
+func (r *Receiver) Stop() {
+	r.stop.Do(func() {
+		r.finish(errReceiverStopped)
+		r.cancel()
+		close(r.quit)
+		// run or a try may be stuck in a log line that blocks: they are not waited for without limit.
+		ctx, cancel := context.WithTimeout(context.Background(), receiveStopWait)
+		defer cancel()
+		select {
+		case <-r.exited:
+			r.awaitPull(ctx) // only now is pull no longer run's
+		case <-ctx.Done():
+		}
+		r.giveBack()
+		done := make(chan struct{})
+		go func() {
+			r.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	})
+}
+
+// arrive is the handler of the pull loop: true when the mail is now on the list, waiting.
+func (r *Receiver) arrive(m jetstream.Msg) bool {
+	e := r.e
+	if meta, err := m.Metadata(); err == nil {
+		r.told.Store(false)
+		r.mu.Lock()
+		r.top = max(r.top, meta.Sequence.Consumer) // counted before judging
+		if r.err != nil {
+			r.mu.Unlock()
+			_ = m.Nak()
+			return false
+		}
+		if en := r.list[meta.Sequence.Stream]; en != nil {
+			done := en.done
+			if !done {
+				en.msg = m
+			}
+			r.mu.Unlock()
+			if done && e.mayAck(pending{}) {
+				_ = m.Ack()
+			}
+			return false
+		}
+		r.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.try)
+	defer cancel()
+	p, checked, ok := e.judge(ctx, m)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.wakeLocked()
+	if checked {
+		r.judged++
+	}
+	if !ok {
+		return false
+	}
+	if r.err != nil {
+		_ = m.Nak()
+		return false
+	}
+	en := &receiveEntry{msg: m, p: p}
+	r.list[p.mail.Seq] = en
+	i, _ := slices.BinarySearchFunc(r.waiting, p.mail.Seq,
+		func(w *receiveEntry, seq uint64) int { return cmp.Compare(w.p.mail.Seq, seq) })
+	r.waiting = slices.Insert(r.waiting, i, en)
+	r.open++
+	return true
+}
+
+func (r *Receiver) wakeLocked() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+// failedLocked is why the receiver has ended, nil while it has not. A loss of the name is told as soon as it is known.
+func (r *Receiver) failedLocked() error {
+	if r.err != nil {
+		return r.err
+	}
+	select {
+	case <-r.loss.done:
+		return r.loss.err
+	default:
+		return nil
+	}
+}
+
+// nameHeld is whether the name is confirmed held, waited for only while ctx lasts: the check may stick in a log line.
+func (r *Receiver) nameHeld(ctx context.Context) bool {
+	r.mu.Lock()
+	if r.failedLocked() != nil {
+		r.mu.Unlock()
+		return false
+	}
+	r.wg.Add(1)
+	r.mu.Unlock()
+	answer := make(chan bool, 1)
+	go func() {
+		defer r.wg.Done()
+		answer <- r.e.verdict() == verdictHeld
+	}()
+	select {
+	case held := <-answer:
+		return held
+	case <-r.loss.done:
+	case <-r.ctx.Done():
+	case <-ctx.Done():
+		// Mail that waits is still taken when ctx has just ended: the check is given its own time.
+		select {
+		case held := <-answer:
+			return held
+		case <-time.After(2 * leaseConfirmTimeout):
+		}
+	}
+	return false
+}
+
+// take hands out the oldest waiting mail. With none it is nil; blocked: mail waits, but the name is not confirmed held.
+func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err error) {
+	for {
+		r.mu.Lock()
+		err, n := r.failedLocked(), len(r.waiting)
+		r.mu.Unlock()
+		if err != nil || n == 0 {
+			return nil, false, err
+		}
+		if !r.nameHeld(ctx) {
+			return nil, true, nil // a loss is told at the next look
+		}
+		r.mu.Lock()
+		if r.failedLocked() != nil || len(r.waiting) == 0 {
+			r.mu.Unlock()
+			continue
+		}
+		en := r.waiting[0]
+		r.waiting = r.waiting[1:]
+		if r.pull != nil {
+			r.pull.Taken(1)
+		}
+		p := en.p
+		if r.seen.dup(p) { // the first is with the program or confirmed by it
+			en.done, en.msg, en.p = true, nil, pending{}
+			r.open--
+			r.wg.Add(1)
+			r.mu.Unlock()
+			go func() { // the log line first, then the ack; the caller does not wait for a log that blocks
+				defer r.wg.Done()
+				_ = r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
+				if r.e.mayAck(p) {
+					_ = p.msg.Ack()
+				}
+			}()
+			continue
+		}
+		r.seen.mark(p)
+		m = &Received{Mail: p.mail, Subject: p.msg.Subject(), Sender: p.msg.Headers().Get(sap.HeaderName), r: r, en: en}
+		if user, nonce, ok := strings.Cut(p.key, "\x00"); ok {
+			m.PublicKey, m.Nonce = user, nonce
+		}
+		r.mu.Unlock()
+		return m, false, nil
+	}
+}
+
+// Next waits for mail and takes the oldest. It returns ctx's error when ctx ends, and the receiver's when it has ended.
+func (r *Receiver) Next(ctx context.Context) (*Received, error) {
+	for {
+		r.mu.Lock()
+		changed, err := r.changed, r.failedLocked()
+		r.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		m, blocked, err := r.take(ctx)
+		if m != nil || err != nil {
+			return m, err
+		}
+		var again <-chan time.Time
+		if blocked {
+			again = time.After(receivePoll)
+		}
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-r.loss.done:
+		case <-again:
+		}
+	}
+}
+
+// Fetch takes up to max of the mail that waits when it is called, oldest first. It returns none when nothing waits, or
+// when the server sends no more until a mail is confirmed. An error means that no mail was taken.
+func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
+	r.mu.Lock()
+	err, open, judged := r.failedLocked(), r.open, r.judged
+	r.mu.Unlock()
+	if err != nil || max <= 0 {
+		return nil, err
+	}
+	ictx, cancel := context.WithTimeout(ctx, r.try)
+	ci, err := r.cons.Info(ictx)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("mash: inbox: %w", err)
+	}
+	var got []*Received
+	// drain takes what waits, up to max.
+	drain := func() (blocked bool, err error) {
+		for len(got) < max {
+			m, b, err := r.take(ctx)
+			if m == nil {
+				return b, err
+			}
+			got = append(got, m)
+		}
+		return false, nil
+	}
+	ended := func(err error) ([]*Received, error) {
+		if len(got) > 0 {
+			return got, nil
+		}
+		return nil, err
+	}
+	for {
+		r.mu.Lock()
+		changed, err := r.changed, r.failedLocked()
+		// All is judged: as many as the server had unacknowledged or pending. Full: the server sends no more.
+		all := open+r.judged-judged >= ci.NumAckPending+int(ci.NumPending)
+		full := ci.Config.MaxAckPending > 0 && r.open >= ci.Config.MaxAckPending
+		// Or enough for max, or so much that the pull loop, which counts it, would soon ask for no more.
+		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
+		r.mu.Unlock()
+		if err != nil {
+			return ended(err)
+		}
+		// Not before: what the server sends again may come out of order, and the oldest goes first.
+		if all || full || enough {
+			blocked, err := drain()
+			if err != nil {
+				return ended(err)
+			}
+			if len(got) >= max || (all || full) && !blocked {
+				return got, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if _, err := drain(); err != nil {
+				return ended(err)
+			}
+			return ended(ctx.Err())
+		case <-changed:
+		case <-r.loss.done:
+		case <-time.After(receivePoll):
+		}
+	}
+}
+
+// Confirm says that the program is done with m. It returns nil only once the server has answered. Until ctx ends it
+// tries again; a try that is given up on may still succeed later.
+func (r *Receiver) Confirm(ctx context.Context, m *Received) error {
+	if m == nil || m.r != r {
+		return errors.New("mash: the message was not received here")
+	}
+	last := errors.New("the server has not answered yet")
+	unconfirmed := func() error {
+		return fmt.Errorf("mash: message #%d is not confirmed: %w (last try: %v)", m.Mail.Seq, ctx.Err(), last)
+	}
+	for {
+		r.mu.Lock()
+		if m.en.done {
+			r.mu.Unlock()
+			return nil
+		}
+		if err := r.failedLocked(); err != nil {
+			r.mu.Unlock()
+			return err
+		}
+		if ctx.Err() != nil {
+			r.mu.Unlock()
+			return unconfirmed()
+		}
+		msg := m.en.msg
+		r.wg.Add(1)
+		r.mu.Unlock()
+		answer := make(chan error, 1)
+		go r.confirmTry(m.en, msg, answer)
+		select {
+		case err := <-answer:
+			if err == nil {
+				return nil
+			}
+			last = err
+		case <-ctx.Done():
+			return unconfirmed()
+		}
+		select {
+		case <-ctx.Done():
+		case <-r.loss.done:
+		case <-time.After(receivePoll):
+		}
+	}
+}
+
+// confirmTry is one acknowledgement of msg. It does not end with the caller, so a late answer still counts.
+func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<- error) {
+	defer r.wg.Done()
+	ctx, cancel := context.WithTimeout(r.ctx, r.try)
+	defer cancel()
+	err := r.e.Confirm(ctx, msg)
+	if err == nil {
+		r.mu.Lock()
+		if !en.done {
+			en.done, en.msg, en.p = true, nil, pending{}
+			r.open = max(r.open-1, 0)
+			r.wakeLocked()
+		}
+		r.mu.Unlock()
+	}
+	answer <- err
+}
+
+// stillWorking tells the server of every unconfirmed mail that it is still worked on, so that it is not sent again.
+func (r *Receiver) stillWorking() {
+	r.mu.Lock()
+	var msgs []jetstream.Msg
+	for _, en := range r.list {
+		if !en.done {
+			msgs = append(msgs, en.msg)
+		}
+	}
+	r.mu.Unlock()
+	if len(msgs) == 0 || !r.e.mayAck(pending{}) {
+		return
+	}
+	for _, m := range msgs {
+		_ = m.InProgress()
+	}
+}

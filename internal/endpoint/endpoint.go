@@ -141,6 +141,14 @@ type Endpoint struct {
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
 	live liveLease
+	// loss is the loss of the lease held now, for any number of readers, and renew asks for its renewal at once (both set
+	// by keepLease). Only a Receiver reads them (receive.go).
+	loss  *leaseLoss
+	renew chan struct{}
+	// receiver is the Receiver of the lease held now, if any. nameFree is set from when a refresh found the name free
+	// until the receiver has seen that nobody else received meanwhile: nothing counts as held while it is set.
+	receiver atomic.Pointer[Receiver]
+	nameFree atomic.Bool
 	// graceUntil: set when the lease was taken from a live same-session holder; consume waits for it (lease_fence.go).
 	graceMu    sync.Mutex
 	graceUntil time.Time
@@ -965,12 +973,14 @@ func (e *Endpoint) keepLease() {
 		givenUp = true
 	}
 	var watching sync.WaitGroup
+	told := &leaseLoss{done: make(chan struct{})}
 	// lose marks the lease lost once, whoever saw it first: no more delivery or acks from this instant, the refresh and
 	// the watch stop, and Run is told.
 	lose := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !givenUp {
+			told.set(err) // first: who sees leaseGone finds why
 			e.leaseGone.Store(true)
 			select {
 			case lost <- err:
@@ -980,6 +990,10 @@ func (e *Endpoint) keepLease() {
 		cancel()
 	}
 	e.loseOwn = lose
+	renew := make(chan struct{}, 1)
+	e.loss, e.renew = told, renew
+	e.receiver.Store(nil)
+	e.nameFree.Store(false)
 	watching.Add(1)
 	go func() {
 		defer watching.Done()
@@ -1022,6 +1036,10 @@ func (e *Endpoint) keepLease() {
 				if !write() {
 					return
 				}
+			case <-renew:
+				if !write() {
+					return
+				}
 			case <-e.waking.notify:
 				// A change: write once the burst has settled, and no sooner than WakingWriteMin after the last write.
 				if later == nil {
@@ -1036,6 +1054,15 @@ func (e *Endpoint) keepLease() {
 		}
 	}()
 }
+
+// leaseLoss is why one lease was lost: err is set before done is closed.
+type leaseLoss struct {
+	once sync.Once
+	done chan struct{}
+	err  error
+}
+
+func (l *leaseLoss) set(err error) { l.once.Do(func() { l.err = err; close(l.done) }) }
 
 // LeaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease). It is a
 // variable so tests can shorten it, like LeaseRefresh. It is 5 s: a takeover is noticed within 5 s and takeoverGrace, 2x this, is 10 s, while delivery and ack stay fenced by a
@@ -1129,6 +1156,8 @@ func (e *Endpoint) refreshKey(ctx context.Context, kv jetstream.KeyValue, key st
 	} else if !errors.Is(gerr, jetstream.ErrKeyNotFound) && !errors.Is(gerr, jetstream.ErrKeyDeleted) {
 		e.log.Printf("lease check: %v (will retry)", gerr)
 		return nil
+	} else {
+		e.markNameFree(key) // before the Create: from here somebody else may have held it
 	}
 	rev, cerr := kv.Create(ctx, key, val)
 	if cerr == nil {
@@ -1282,6 +1311,9 @@ func (e *Endpoint) Close() {
 
 // stopLease stops the lease's refresh and releases the lease, where there is one.
 func (e *Endpoint) stopLease() {
+	if r := e.receiver.Load(); r != nil {
+		r.Stop() // first: the unconfirmed mail goes back before the name does
+	}
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for

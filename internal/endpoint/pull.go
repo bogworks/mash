@@ -63,7 +63,13 @@ func pullInbox(nc *nats.Conn, stream, consumer string, expires, heartbeat time.D
 // pullInboxOpen is pullInbox with a handler that may keep a message open: it returns true, and Taken closes it later.
 func pullInboxOpen(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration,
 	handle func(jetstream.Msg) bool, logf func(string, ...any)) (*inboxPull, error) {
-	p := &inboxPull{nc: nc, stream: stream, consumer: consumer, inbox: secretInbox(nc), expires: expires, heartbeat: heartbeat,
+	return pullInboxHolding(nc, stream, consumer, expires, heartbeat, 0, handle, logf)
+}
+
+// pullInboxHolding is pullInboxOpen for a loop that starts with open messages still counted, from an earlier loop.
+func pullInboxHolding(nc *nats.Conn, stream, consumer string, expires, heartbeat time.Duration, open int,
+	handle func(jetstream.Msg) bool, logf func(string, ...any)) (*inboxPull, error) {
+	p := &inboxPull{open: open, nc: nc, stream: stream, consumer: consumer, inbox: secretInbox(nc), expires: expires, heartbeat: heartbeat,
 		handle: handle, logf: logf, done: make(chan struct{})}
 	p.mu.Lock()
 	defer p.mu.Unlock()

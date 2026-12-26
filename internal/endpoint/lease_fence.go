@@ -57,6 +57,9 @@ func (e *Endpoint) verdict() leaseVerdict {
 	if e.leaseKV == nil {
 		return verdictHeld // no lease bucket (not a serving endpoint): nothing to confirm
 	}
+	if e.nameFree.Load() {
+		return verdictUnknown // the name was free: see receive.go
+	}
 	return e.confirm()
 }
 
