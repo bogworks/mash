@@ -112,10 +112,10 @@ func TestDocsOnly_everyChangesJobRunsTheSharedClassifier(t *testing.T) {
 		if j.Outputs["code"] != "${{ steps.diff.outputs.code }}" {
 			t.Errorf("%s changes outputs %v", f, j.Outputs)
 		}
-		var run, ref, event string
+		var run, ref, event, prHead string
 		for _, st := range j.Steps {
 			if st.ID == "diff" {
-				run, ref, event = st.Run, st.Env["HEAD_REF"], st.Env["EVENT"]
+				run, ref, event, prHead = st.Run, st.Env["HEAD_REF"], st.Env["EVENT"], st.Env["PR_HEAD"]
 			}
 		}
 		for _, want := range []string{"git diff --no-renames --name-only", "bash scripts/ci-changes", `>> "$GITHUB_OUTPUT"`, "set -euo pipefail", `git show "$BASE:scripts/ci-changes"`, `.github/`} {
@@ -125,6 +125,11 @@ func TestDocsOnly_everyChangesJobRunsTheSharedClassifier(t *testing.T) {
 		}
 		if ref != "${{ github.head_ref }}" || event != "${{ github.event_name }}" {
 			t.Errorf("%s changes diff step env: EVENT %q HEAD_REF %q", f, event, ref)
+		}
+		// The step runs everything unless the checkout is the merge of exactly this head (#3117): a wrong value here would never
+		// skip a job, and no docs-only pull request would stay docs-only.
+		if want := "${{ github.event.pull_request.head.sha }}"; prHead != want {
+			t.Errorf("%s changes diff step env: PR_HEAD %q, want %q", f, prHead, want)
 		}
 	}
 }
