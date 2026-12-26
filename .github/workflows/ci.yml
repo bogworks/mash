@@ -271,14 +271,29 @@ jobs:
   # check.
   adr-numbers:
     timeout-minutes: 5
-    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+    # On the gate runners (ADR 0305), built like docs-lint: the checker comes from the BASE revision (main itself on a push) and the checked-out
+    # tree is only its input, because gate runners run nothing from a pull request. It is lint of seconds that used to wait behind the
+    # test jobs. A change to the checker itself is code, and its own tests run in the test jobs.
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: base
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: base/go.mod
           cache: false
-      - run: go run ./scripts/adrlint docs
+      - name: Lint the records with the base revision's checker
+        run: |
+          set -euo pipefail
+          (cd base && go build -o "$RUNNER_TEMP/adrlint" ./scripts/adrlint)
+          "$RUNNER_TEMP/adrlint" docs --root pr
   # The one check a docs-only change needs ("as long as they properly conform to their syntax, I don't see why
   # anything else needs to run"): every tracked Markdown file has closed code fences and relative links that resolve
   # (scripts/doclint). It runs on every change and takes seconds. Pull requests, the merge queue's drafts and pushes to
@@ -300,7 +315,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
           path: base
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
