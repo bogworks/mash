@@ -243,8 +243,9 @@ func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
 		if got := ev.all(); len(got) != 0 {
 			t.Fatalf("consumed %q inside the grace", got)
 		}
-		if _, _, ackp := consumerState(t, second, "a"); ackp != 0 {
-			t.Fatalf("%d messages pulled inside the grace", ackp)
+		// Nothing pulled and nothing acknowledged: the message still waits.
+		if floor, pending, ackp := consumerState(t, second, "a"); floor != 0 || pending != 1 || ackp != 0 {
+			t.Fatalf("inside the grace: ack floor %d, %d pending, %d awaiting ack; want 0, 1, 0", floor, pending, ackp)
 		}
 	})
 	t.Run("consumed after the grace", func(t *testing.T) {
