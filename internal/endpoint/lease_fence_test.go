@@ -231,9 +231,18 @@ func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
 		}
 		ev = &events{}
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { _ = second.Run(ctx, ev.deliver); close(done) }()
-		t.Cleanup(func() { cancel(); <-done })
+		done := make(chan error, 1)
+		go func() { done <- second.Run(ctx, ev.deliver) }()
+		t.Cleanup(func() {
+			select {
+			case err := <-done:
+				t.Errorf("Run returned before the test cancelled it: %v", err)
+				cancel()
+			default:
+				cancel()
+				<-done
+			}
+		})
 		return second, ev, before
 	}
 	// Two takeovers: a grace that cannot end during the test, and a short one that is waited out.

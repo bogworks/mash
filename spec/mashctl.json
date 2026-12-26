@@ -994,6 +994,13 @@
           "exit": 1
          },
          {
+          "case": "A file was at the output path: it is backed up",
+          "text": "backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z",
+          "stream": "stderr",
+          "exit": 0,
+          "note": "stdout is the success text of the command, as above. The line is printed only when the command succeeds, with --json too (on stderr); a command that fails after the move names the backup in its error and prints no other line. The time is UTC. When the line passes 80 columns it is 'backed up', the path, 'to' and the backup, each on a line of its own, the paths indented two spaces."
+         },
+         {
           "case": "--json",
           "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"installed_here\": true,\n  \"creds\": \"<config dir>/acme.demo.bob.creds\",\n  \"join_file\": null,\n  \"dry_run\": false\n}",
           "stream": "stdout",
@@ -2049,6 +2056,13 @@
           "text": "error: no endpoint acme.demo.dave\nhint: mashctl endpoint list",
           "stream": "stderr",
           "exit": 1
+         },
+         {
+          "case": "A file was at the output path: it is backed up",
+          "text": "backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z",
+          "stream": "stderr",
+          "exit": 0,
+          "note": "stdout is the success text of the command, as above. The line is printed only when the command succeeds, with --json too (on stderr); a command that fails after the move names the backup in its error and prints no other line. The time is UTC. When the line passes 80 columns it is 'backed up', the path, 'to' and the backup, each on a line of its own, the paths indented two spaces."
          },
          {
           "case": "--json",
