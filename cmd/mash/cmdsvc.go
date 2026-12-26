@@ -270,7 +270,7 @@ func (s *cliSvc) Send(ctx context.Context, to, text string, o cmds.SendOptions) 
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
 	// The first wave of reads also fetches the recipient's record: over a slow link every dependent request is a round trip.
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, endpoint.ClientOptions{Lease: cfg.LaunchToken != "", Records: []string{sap.KeyOf(to)}})
+	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{Lease: cfg.LaunchToken != "", Records: []string{sap.KeyOf(to)}}))
 	openCancel()
 	if err != nil {
 		return cmds.SendReceipt{}, openFailure(cfg, err)
@@ -319,7 +319,7 @@ func (s *cliSvc) Who(ctx context.Context) ([]cmds.WhoEntry, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, endpoint.ClientOptions{FullDirectory: true, Presence: true})
+	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{FullDirectory: true, Presence: true}))
 	openCancel()
 	if err != nil {
 		return nil, 0, openFailure(cfg, err)
@@ -457,7 +457,7 @@ func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, cliDeadline(cfg))
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, endpoint.ClientOptions{Inbox: true, Lease: lease})
+	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{Inbox: true, Lease: lease}))
 	openCancel()
 	if err != nil {
 		cancel()

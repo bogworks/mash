@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"os"
@@ -84,7 +85,11 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 	openCtx, cancel := context.WithTimeout(ctx, cfg.OpenTimeout)
 	// This program is never a session's own newer serve: it opens with no session
 	// identity, so a name that is held is always refused, never taken over.
-	ep, err := endpoint.Open(openCtx, cfg)
+	// The core prints nothing by itself: its reports go to standard error, with these prefixes.
+	ep, err := endpoint.OpenSessionWith(openCtx, cfg, endpoint.SessionIdent{}, endpoint.ClientOptions{
+		Log:      log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0),
+		PlainLog: log.New(os.Stderr, "mash: ", 0),
+	})
 	cancel()
 	if err != nil {
 		var held *endpoint.LeaseHeldError

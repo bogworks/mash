@@ -216,7 +216,7 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online, starting bool, refused *endpoint.RefusedCounts) {
 	c = cmds.HealthCheck{Name: cmds.CheckSignIn, State: cmds.CheckFail}
 	octx, cancel := context.WithTimeout(ctx, openFor(h.cfg))
-	ep, err := endpoint.OpenClientWith(octx, h.cfg, endpoint.ClientOptions{Lease: true})
+	ep, err := endpoint.OpenClientWith(octx, h.cfg, commandOptions(h.cfg, endpoint.ClientOptions{Lease: true}))
 	cancel()
 	if err != nil {
 		switch msg := err.Error(); {

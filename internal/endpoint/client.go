@@ -54,8 +54,14 @@ type ClientOptions struct {
 	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
 	// that runs on while its credentials file is renewed. Without it the NATS client closes for good.
 	IgnoreAuthErrorAbort bool
-	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
+	// Log is where the endpoint reports what it does by itself; nil: nowhere. The endpoint writes to no other place.
 	Log *log.Logger
+	// PlainLog is for the reports that the commands print without the endpoint's name: what the NATS client reports by
+	// itself, and the warning about a shared launch token. nil: Log.
+	PlainLog *log.Logger
+	// BeforeAck, when set, is called just before a mail that a hook has drained is acknowledged. `mash serve` sets it
+	// for its crash tests.
+	BeforeAck func(seq uint64)
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
 	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it.
 	EndDiscoveryWithContext bool
