@@ -380,3 +380,51 @@ func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
 		}
 	}
 }
+
+// endingKV ends the context once the server has answered the lease write.
+type endingKV struct {
+	jetstream.KeyValue
+	end context.CancelFunc
+}
+
+func (k endingKV) Create(ctx context.Context, key string, v []byte, o ...jetstream.KVCreateOpt) (uint64, error) {
+	defer k.end()
+	return k.KeyValue.Create(ctx, key, v, o...)
+}
+
+// An endpoint that adopted the holder's instance is refused the name, so it cannot delete that lease as its own.
+func TestTakeNameAfterAdoptLaunchInstance(t *testing.T) {
+	for _, when := range []string{"live", "ended before", "ends during the write"} {
+		t.Run(when, func(t *testing.T) {
+			f := newFixture(t, "a")
+			cfg := f.cfg("a")
+			cfg.LaunchToken = "launch-1"
+			holder, err := Open(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(holder.Close)
+			e, err := OpenClient(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e.Close)
+			if err := e.AdoptLaunchInstance(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			switch when {
+			case "ended before":
+				cancel()
+			case "ends during the write":
+				e.js = wrapKVJS{e.js, func(kv jetstream.KeyValue) jetstream.KeyValue { return endingKV{kv, cancel} }}
+			}
+			err = e.TakeName(ctx)
+			wantHolds(t, f, holder)
+			if err == nil || !strings.Contains(err.Error(), "cannot take the name") {
+				t.Fatalf("TakeName: %v", err)
+			}
+		})
+	}
+}

@@ -90,7 +90,9 @@ type Endpoint struct {
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
 
-	instance    string // this process's id (lease holder, SAP instance)
+	instance string // this process's id (lease holder, SAP instance)
+	// adopted: instance is the holder's (AdoptLaunchInstance).
+	adopted     bool
 	dirKV       jetstream.KeyValue
 	leaseKV     jetstream.KeyValue
 	hold        holdProbe // what Open read of the lease before taking it
@@ -637,7 +639,7 @@ func (e *Endpoint) AdoptLaunchInstance(ctx context.Context) error {
 	if lv.LaunchToken != e.cfg.LaunchToken {
 		return fmt.Errorf("mash: MASH_LAUNCH_TOKEN does not match the launch holding %s's lease: this shell is not that session's", e.Display())
 	}
-	e.instance = lv.Instance
+	e.instance, e.adopted = lv.Instance, true
 	return nil
 }
 
@@ -669,6 +671,9 @@ func OpenSession(ctx context.Context, cfg config.Config, who SessionIdent) (*End
 // keeps them apart, and calls Run only after TakeName has returned.
 //
 // It gives no session identity: a held name is taken over only from a holder that is gone.
+//
+// It is refused after AdoptLaunchInstance: that endpoint carries the holder's instance, and would take the holder's
+// lease for its own.
 func (e *Endpoint) TakeName(ctx context.Context) error {
 	return e.TakeNameAs(ctx, SessionIdent{})
 }
@@ -676,6 +681,9 @@ func (e *Endpoint) TakeName(ctx context.Context) error {
 // TakeNameAs is TakeName as the session who, which may take the name over from an earlier serve of that same session
 // (ADR 0092). After an error the endpoint keeps no identity: each call gives its own.
 func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
+	if e.adopted { // before anything is written
+		return fmt.Errorf("mash: %s signs as the session that holds its name, so it cannot take the name", e.Display())
+	}
 	if e.leaseKV != nil {
 		if e.leaseGone.Load() {
 			return fmt.Errorf("mash: %s's name was lost; the endpoint must be opened again", e.Display())
