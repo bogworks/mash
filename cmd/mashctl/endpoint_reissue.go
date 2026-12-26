@@ -541,6 +541,9 @@ func epApplyRunning() *epFail {
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
 
+// epAfterRecord is a test seam called under a policy between the issue record and the check of the name lock.
+var epAfterRecord func()
+
 // epWithout is keys without any of drop.
 func epWithout(keys []string, drop ...string) []string {
 	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return slices.Contains(drop, k) })
@@ -790,7 +793,8 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 	return cutoff, nil
 }
 
-// epBeforeKeepCheck is a test seam called right before checkKept takes the name's lock.
+// epBeforeKeepCheck is a test seam called right before checkKept, or a create that would keep its output, takes the
+// name's lock.
 var epBeforeKeepCheck func()
 
 // checkKept decides again, under the name's lock, whether the join file of an earlier run may stay. renew cancels a
@@ -1094,7 +1098,20 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol      *policyReissued
 		writeErr error // the error of the account write of a reissue under a policy
 		together int   // the earlier keys that write was for
+		lockErr  error // the name lock was found lost right before a push: nothing was pushed
+		// lostAlone says that this happened in the write of the earlier keys alone.
+		lostAlone bool
 	)
+	// stillLocked checks the name lock l as the last step before a push under a policy.
+	stillLocked := func(l admin.NameLock) func(context.Context) error {
+		return func(ctx context.Context) error {
+			err := l.Check(ctx)
+			if errors.Is(err, admin.ErrLockLost) {
+				lockErr = err
+			}
+			return err
+		}
+	}
 	r.ctx = r.limit.next()
 	issue := func() (err error) {
 		if written {
@@ -1138,7 +1155,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
 					var full *admin.NoRoomError
-					if _, refused := epRefusalOf(recorded); !refused && !errors.As(recorded, &full) {
+					if _, refused := epRefusalOf(recorded); !refused && !errors.As(recorded, &full) && !errors.Is(err, lockErr) {
 						writeErr = err
 					}
 					if err != nil {
@@ -1150,26 +1167,37 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					*r.cancelled = len(again)
 					return nil
 				}
-				deps.RevokeRecording = func(ctx context.Context, u string, record func(context.Context) error) error {
+				deps.RevokeRecording = func(ctx context.Context, l admin.NameLock, u string, record func(context.Context) error) error {
 					if epBeforeRevokeCheck != nil {
 						epBeforeRevokeCheck()
 					}
 					// Another run may have changed the current key since the earlier keys were read.
 					again := epWithout(lost, u, pub, epStagedPub(pending))
+					check := stillLocked(l)
 					return write(ctx, append([]string{u}, again...), again, func(ctx context.Context) error {
-						err := record(ctx)
-						keyRecorded = keyRecorded || err == nil
-						return err
+						// Asked on both sides of the record: a lost lock records nothing, and a record can take long.
+						if err := check(ctx); err != nil {
+							return err
+						}
+						if err := record(ctx); err != nil {
+							return err
+						}
+						keyRecorded = true
+						if epAfterRecord != nil {
+							epAfterRecord()
+						}
+						return check(ctx)
 					})
 				}
 				if !rotating && len(lost) > 0 {
-					err := cancelLost(func(ctx context.Context, _ admin.NameLock, users, again []string) error {
+					err := cancelLost(func(ctx context.Context, l admin.NameLock, users, again []string) error {
 						if epBeforeRevokeCheck != nil {
 							epBeforeRevokeCheck()
 						}
-						return write(ctx, users, again, func(context.Context) error { return nil })
+						return write(ctx, users, again, stillLocked(l))
 					})
 					if err != nil {
+						lostAlone = lockErr != nil && errors.Is(err, lockErr)
 						return err
 					}
 				}
@@ -1188,6 +1216,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err = issue()
 	}
 	if err != nil {
+		if lostAlone { // worded as with no policy
+			return "", 0, nil, lostFail(err)
+		}
 		var fi *epFutureIssuedError
 		if errors.As(err, &fi) {
 			switch {

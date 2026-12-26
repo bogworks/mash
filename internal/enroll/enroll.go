@@ -44,10 +44,10 @@ type Deps struct {
 	// CodeClockBehind before the issue record is written.
 	IssuedAfter time.Time
 	// RevokeRecording, when non-nil, is what Reissue calls in place of Revoke, for a revocation that can refuse before
-	// it changes anything. It calls record as its last step before the change and changes nothing when record fails,
-	// so that a refusal leaves no issue record (#2877) and a key that cannot be recorded revokes nothing. When it has
-	// nothing to change it need not call record.
-	RevokeRecording func(ctx context.Context, userPub string, record func(context.Context) error) error
+	// it changes anything. It runs under the address's name lock l, as Revoke does. It calls record as its last step
+	// before the change and changes nothing when record fails, so that a refusal leaves no issue record (#2877) and a
+	// key that cannot be recorded revokes nothing. When it has nothing to change it need not call record.
+	RevokeRecording func(ctx context.Context, l admin.NameLock, userPub string, record func(context.Context) error) error
 }
 
 // IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
@@ -395,7 +395,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if old != pub {
 			var err error
 			if d.RevokeRecording != nil {
-				err = d.RevokeRecording(ctx, old, record)
+				err = d.RevokeRecording(ctx, l, old, record)
 			} else {
 				err = d.Revoke(ctx, l, old)
 			}
@@ -403,7 +403,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 				return fmt.Errorf("enroll: this run did not cancel the old key %s...: %w", short(old), err)
 			}
 			if err != nil {
-				return fmt.Errorf("enroll: the old key %s... could not be cancelled, so the directory still names it: %w", short(old), err)
+				return fmt.Errorf("enroll: this run could not confirm that the old key %s... is cancelled; the directory still names it: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
 				return err

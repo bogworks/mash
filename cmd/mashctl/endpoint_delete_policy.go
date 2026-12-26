@@ -24,7 +24,7 @@ import (
 type deleteEngine interface {
 	LockPolicy(ctx context.Context) (release func(), err error)
 	DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error)
-	CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time) (engine.ReissueWritten, error)
+	CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time, check func(context.Context) error) (engine.ReissueWritten, error)
 	Close()
 }
 
@@ -85,8 +85,8 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 	ran := false
 	_, derr := eng.DeleteEndpoint(ctx, name, uint64(gen), func(ctx context.Context, write engine.DeleteWriteFunc) error {
 		ran = true
-		runErr = deprovision(func(ctx context.Context, users []string, at time.Time) error {
-			r, err := write(ctx, users, at)
+		runErr = deprovision(func(ctx context.Context, users []string, at time.Time, check func(context.Context) error) error {
+			r, err := write(ctx, users, at, check)
 			if err != nil {
 				return err
 			}

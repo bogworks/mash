@@ -94,7 +94,7 @@ func TestOneWritePutsBackEveryLostRevocation(t *testing.T) {
 		unlock, err := w.ledger.Lock(ctx)
 		must(t, err)
 		defer unlock()
-		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{alice}, at)
+		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{alice}, at, func(context.Context) error { return nil })
 		must(t, err)
 		if got.PutBack != 1 || w.cl.pushes != 1 {
 			t.Errorf("put back %d, pushes %d", got.PutBack, w.cl.pushes)
@@ -111,7 +111,7 @@ func TestOneWritePutsBackEveryLostRevocation(t *testing.T) {
 		w.issued.damaged = []error{&admin.DamagedEntryError{Key: userPub(), Reason: "unreadable entry"}}
 		user := userPub()
 		res, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-			_, err := write(ctx, []string{user}, at)
+			_, err := write(ctx, []string{user}, at, func(context.Context) error { return nil })
 			return err
 		})
 		must(t, err)
@@ -256,7 +256,7 @@ func TestStoppedDeleteWithALostEarlierKeyFinishes(t *testing.T) {
 	w.issued.recs = []store.Issued{{PublicKey: user}, {PublicKey: earlier, RevokedAt: "1970-01-01T00:01:40Z"}}
 
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, []string{user, earlier}, time.Unix(200, 0))
+		_, err := write(ctx, []string{user, earlier}, time.Unix(200, 0), func(context.Context) error { return nil })
 		return err
 	})
 	must(t, err)
