@@ -62,12 +62,6 @@ type ownerRecord struct {
 	Launch  string `json:"launch,omitempty"`
 }
 
-// ClaudeSession is the session identity of a serve that Claude Code started: its parent and CLAUDE_CODE_SESSION_ID
-// (ADR 0092).
-func ClaudeSession(env func(string) string) endpoint.SessionIdent {
-	return endpoint.ParentSession(env("CLAUDE_CODE_SESSION_ID"))
-}
-
 // OwnerToken is the JSON owner record of the serve that holds the lease: its parent pid, its CLAUDE_CODE_SESSION_ID
 // and its MASH_LAUNCH_TOKEN.
 func (Claude) OwnerToken(env func(string) string) string {

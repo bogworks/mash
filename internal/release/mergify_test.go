@@ -890,7 +890,7 @@ func TestMergify_exceptionPaths(t *testing.T) {
 		"scripts/release-check", "internal/release/checks.go", "spec/mash.json", "docs/decisions/0001-x.md",
 		"contracts/0.5.5-build-plan.md", "internal/policy/x.go", "internal/policyserve/a.go", "internal/policyapply/b.go",
 		"internal/listset/check.go",
-		"scripts/build-twice", "scripts/adrlint/main.go", "scripts/doclint/main.go", "scripts/changelog/main.go", "scripts/review-pr",
+		"scripts/build-twice", "scripts/adrlint/main.go", "scripts/testlist/main.go", "scripts/doclint/main.go", "scripts/changelog/main.go", "scripts/review-pr",
 		// the end-to-end tests that judge a change, and their run scripts (ADR 0261)
 		"scripts/policye2e/run.sh", "scripts/mailmodee2e/run.sh", "scripts/liveat/run.sh", "scripts/ownerproof/run.sh",
 		"scripts/replayproof/run.sh", "scripts/storedmail/run.sh", "scripts/upgradeproof/run.sh",

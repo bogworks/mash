@@ -1,14 +1,17 @@
 package mash
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,8 +109,12 @@ func cutting(t *testing.T, url, at string) string {
 	return "nats://" + listen(t, func(c net.Conn) {
 		mu.Lock()
 		defer mu.Unlock()
+		if cut {
+			_ = c.Close()
+			return
+		}
 		s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
-		if cut || err != nil {
+		if err != nil {
 			_ = c.Close()
 			return
 		}
@@ -307,6 +314,213 @@ func TestWhoContext(t *testing.T) {
 	if _, err := openOK(t, short).Who(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("call_timeout: %v", err)
 	}
+}
+
+// The caller's context ends while Who waits for the answers to who is online.
+func TestWhoContextEndsWhileItAsks(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	// A subscriber that does not answer: the wait lasts the whole probe window.
+	nc := d.env.Conn(t, d.env.AdminCreds)
+	var onAsked atomic.Pointer[context.CancelFunc]
+	if _, err := nc.Subscribe("$SRV.INFO.agents", func(*nats.Msg) {
+		if f := onAsked.Load(); f != nil {
+			(*f)()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, want error) {
+		t.Helper()
+		p, err := e.Who(ctx)
+		if p != nil || !errors.Is(err, want) || errors.Is(err, ErrUnreachable) ||
+			!strings.Contains(err.Error(), "while Who asked who is online") {
+			t.Errorf("got %+v, %v; want %v", p, err, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	onAsked.Store(&cancel)
+	check(ctx, context.Canceled)
+	onAsked.Store(nil)
+	check(within(t, 500*time.Millisecond), context.DeadlineExceeded)
+}
+
+// A context that has ended gives its own error, also while another Who runs.
+func TestWhoContextEndedWhileAnotherRuns(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	e.whoTurn <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := e.Who(ctx)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "another Who") {
+		t.Errorf("%v", err)
+	}
+}
+
+// call_timeout, not the caller, ends the wait for the answers.
+func TestWhoCallTimeoutWhileItAsks(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	a.callTimeout = 500 * time.Millisecond
+	e := openOK(t, a)
+	// A subscriber that does not answer: the wait lasts the whole probe window.
+	nc := d.env.Conn(t, d.env.AdminCreds)
+	if _, err := nc.Subscribe("$SRV.INFO.agents", func(*nats.Msg) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Who(context.Background())
+	if p != nil || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) ||
+		!strings.Contains(err.Error(), "waited for the answers") {
+		t.Errorf("got %+v, %v", p, err)
+	}
+}
+
+// What a flaky proxy does with a request for who is online.
+const (
+	passOn   = iota
+	dropConn // drop the connection; the client can connect again at once
+	loseReq  // the request reaches nobody
+)
+
+// flaky is two proxies to the server, so that the client's next connection is made without a wait. on says what
+// becomes of the nth request for who is online.
+func flaky(t *testing.T, url string, on func(n int32) int) []string {
+	t.Helper()
+	var n atomic.Int32
+	serve := func(c net.Conn) {
+		s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
+		if err != nil {
+			_ = c.Close()
+			return
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		go func() {
+			r := bufio.NewReader(c)
+			for {
+				line, err := r.ReadBytes('\n')
+				if bytes.HasPrefix(line, []byte("PUB $SRV.INFO.agents ")) {
+					switch on(n.Add(1)) {
+					case dropConn:
+						err, line = net.ErrClosed, nil
+					case loseReq:
+						line = bytes.Replace(line, []byte(".agents "), []byte(".agentz "), 1)
+					}
+				}
+				if _, werr := s.Write(line); err != nil || werr != nil {
+					_ = c.Close()
+					_ = s.Close()
+					return
+				}
+			}
+		}()
+		go func() {
+			_, _ = io.Copy(c, s)
+			_ = c.Close()
+		}()
+	}
+	return []string{"nats://" + listen(t, serve), "nats://" + listen(t, serve)}
+}
+
+// cutThenLose cuts the first request and loses the later ones, for which a subscriber that does not answer stands, so
+// that the wait lasts.
+func (d *deployment) cutThenLose(t *testing.T) []string {
+	t.Helper()
+	nc := d.env.Conn(t, d.env.AdminCreds)
+	if _, err := nc.Subscribe("$SRV.INFO.agentz", func(*nats.Msg) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return flaky(t, d.env.URL, func(n int32) int {
+		if n == 1 {
+			return dropConn
+		}
+		return loseReq
+	})
+}
+
+// The connection is lost and made again while Who or Ask waits: what was asked is asked again.
+func TestWhoAndAskAfterAReconnect(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, p.Text, true) })
+	once := func(n int32) int {
+		if n == 1 {
+			return dropConn
+		}
+		return passOn
+	}
+
+	o := a
+	o.Servers = flaky(t, d.env.URL, once)
+	e := openOK(t, o)
+	want := []Peer{{Address: alice}, {Address: peer, Online: true}}
+	if got := whoOK(t, e); !slices.Equal(got, want) {
+		t.Errorf("got %+v", got)
+	}
+	if n := e.ep.Conn().Stats().Reconnects; n != 1 {
+		t.Errorf("%d reconnects: nothing was tested", n)
+	}
+
+	o.Servers = flaky(t, d.env.URL, once)
+	e = openOK(t, o)
+	if got, err := e.Ask(context.Background(), peer, "echo"); err != nil || got != "echo" {
+		t.Errorf("%q %v", got, err)
+	}
+	if n := e.ep.Conn().Stats().Reconnects; n != 1 {
+		t.Errorf("%d reconnects: nothing was tested", n)
+	}
+}
+
+func TestWhoAndAskWithNoTimeToAskAgain(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, silent)
+	check := func(err error) {
+		t.Helper()
+		if !errors.Is(err, ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNotOnline) ||
+			!strings.Contains(err.Error(), "no time to ask again") {
+			t.Errorf("%v", err)
+		}
+	}
+	// The first wait takes 2 s, so the context ends during the second.
+	o := a
+	o.Servers = d.cutThenLose(t)
+	p, err := openOK(t, o).Who(within(t, 3*time.Second))
+	if p != nil {
+		t.Errorf("got %+v", p)
+	}
+	check(err)
+
+	o.Servers = d.cutThenLose(t)
+	_, err = openOK(t, o).Ask(within(t, 3*time.Second), peer, "x")
+	check(err)
+}
+
+// A connection that is lost at every request: the asking ends.
+func TestWhoWhenTheConnectionIsLostEveryTime(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	a.Servers = flaky(t, d.env.URL, func(int32) int { return dropConn })
+	a.callTimeout = time.Minute
+	p, err := openOK(t, a).Who(context.Background())
+	if p != nil {
+		t.Errorf("got %+v", p)
+	}
+	wantKind(t, err, ErrUnreachable)
 }
 
 func TestWhoAndAskAtOnce(t *testing.T) {

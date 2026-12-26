@@ -765,7 +765,8 @@ func DuplicateWindowText() string {
 
 func (e *SendTimeoutError) Unwrap() error { return e.Err }
 
-func newSendKey() (string, error) {
+// NewSendKey is a fresh random key, as SendDetailed makes one for a send without SendOptions.ID.
+func NewSendKey() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -779,16 +780,21 @@ func (e *Endpoint) SendWith(ctx context.Context, to, text string, o SendOptions)
 	return r.Seq, err
 }
 
+// CheckRecipient is what the name rule says of a send to to, as SendDetailed asks first; it needs no server.
+func (e *Endpoint) CheckRecipient(to string) error {
+	if err := e.checkSelf(pointSendSender); err != nil {
+		return err
+	}
+	return e.checkKey(pointSendRecipient, sap.KeyOf(to))
+}
+
 // SendDetailed is SendWith that also reports a duplicate. Every send carries an idempotency key, the caller's (o.ID)
 // or a random one; the message's nonce and Nats-Msg-Id derive from it, so a retry with the key is dropped by the
 // stream. When the acknowledgement times out the error is a *SendTimeoutError naming the key.
 func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOptions) (SendResult, error) {
 	to = sap.KeyOf(to) // the dotted owner.group.instance names the same recipient as its flat key
 	// The name rule comes first: before the inbox or the directory is read, and nothing is dropped silently.
-	if err := e.checkSelf(pointSendSender); err != nil {
-		return SendResult{}, err
-	}
-	if err := e.checkKey(pointSendRecipient, to); err != nil {
+	if err := e.CheckRecipient(to); err != nil {
 		return SendResult{}, err
 	}
 	inReplyTo := o.InReplyTo
@@ -818,7 +824,7 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 		return SendResult{}, errors.New("mash: empty message")
 	}
 	if key == "" {
-		if key, err = newSendKey(); err != nil {
+		if key, err = NewSendKey(); err != nil {
 			return SendResult{}, err
 		}
 	}

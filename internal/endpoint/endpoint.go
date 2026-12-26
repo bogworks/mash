@@ -41,6 +41,9 @@ type Endpoint struct {
 	// connHook is called with a terminal authorization failure of the live connection, and with nil when it
 	// (re)connects (see SetConnectionHook); nil when unset.
 	connHook *atomic.Pointer[func(error)]
+	// down is what the callbacks of a connection with IgnoreAuthErrorAbort said last (nil: nothing yet, so up); the
+	// pointer is nil for any other. One value, so that no reader sees it up again and the reconnect not yet counted.
+	down *atomic.Pointer[connState]
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
@@ -136,7 +139,7 @@ type Endpoint struct {
 	dirRev     map[string]uint64                                  // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one. It also holds the revision of the delete marker (or unusable value) of a key that is not in dir, so a read made before the delete is refused. The guard only stops a stale read that was in flight. Revisions are sequences of the directory stream, so they go back when it is restored or recreated: a full load reads a key again that it would refuse, and installs that fresh read even at a lower revision; installDirectoryAt empties dirRev when the stream was recreated
 	dirCreated time.Time                                          // the creation time of the directory stream the revisions in dirRev were read from (zero: not known); a different one means the stream was recreated, and dirRev is reset at once
 	byUser     map[string]string                                  // user key -> name
-	freshRead  func(ctx context.Context, key string) recordResult // set only by tests: replaces the read of a key a full load reads again
+	freshRead  func(ctx context.Context, key string) recordResult // set only by tests: replaces the read of a key that is read again
 	lastSeen   map[string]time.Time                               // by name: the last verified answer to a presence probe
 	probeAt    time.Time                                          // start of the latest completed presence probe (zero: none yet)
 	presence   PresenceCache                                      // when WhoFresh probes
@@ -440,6 +443,12 @@ func connect(ctx context.Context, url string, opts ...nats.Option) (*nats.Conn, 
 	}
 }
 
+// ConnectError is an open that no server let in.
+type ConnectError struct{ err error }
+
+func (e *ConnectError) Error() string { return e.err.Error() }
+func (e *ConnectError) Unwrap() error { return e.err }
+
 // identityOf is the address, key and subjects an endpoint with cfg works under: cfg.Identity(), its flat key and its
 // subjects. It is an error when the configuration names no valid address.
 func identityOf(cfg config.Config) (sap.Address, string, sap.Subjects, error) {
@@ -551,11 +560,20 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		plain = elog
 	}
 	var more []nats.Option
+	var down *atomic.Pointer[connState] // nil: the commands' connection, which is asked for its state
+	creds := natsauth.UserCredentials(cfg.Creds)
 	if opts.IgnoreAuthErrorAbort {
 		more = append(more, nats.IgnoreAuthErrorAbort())
+		creds = natsauth.UserCredentialsOf(cfg.Creds, id.User)
+		down = &atomic.Pointer[connState]{}
+		is := func(_ *nats.Conn, err error) {
+			down.Store(&connState{down: true, reason: err, reconnects: read(down).reconnects})
+		}
+		// -1: nothing is kept while cut off, so a send that failed cannot go out later, after its retry window.
+		more = append(more, nats.ReconnectBufSize(-1), nats.DisconnectErrHandler(is), nats.ReconnectErrHandler(is))
 	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
-		natsauth.UserCredentials(cfg.Creds),
+		creds,
 		nats.Name("mash "+ident.String()),
 		storedmsg.PrivateInboxes(ident.InboxPrefix()), // what peers receive takes secretInbox
 		nats.MaxReconnects(-1),
@@ -568,15 +586,21 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 				call(err)
 			}
 		}),
-		nats.ReconnectHandler(func(*nats.Conn) { call(nil) }),
+		nats.ReconnectHandler(func(*nats.Conn) {
+			if down != nil { // the callbacks run one at a time
+				down.Store(&connState{reconnects: read(down).reconnects + 1})
+			}
+			call(nil)
+		}),
 	)...)
 	if err != nil {
-		return nil, fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
+		return nil, &ConnectError{fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL),
+			config.RedactErr(natsauth.TLSHint(err), cfg.URL))}
 	}
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
 		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
 		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
@@ -1074,8 +1098,37 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	}
 }
 
-// Disconnected is why the connection is down, as the NATS client has it: nil while it is up or no reason is known.
+// connState is a connection as its callbacks last gave it.
+type connState struct {
+	down       bool
+	reason     error // the newest, while down
+	reconnects uint64
+}
+
+func read(p *atomic.Pointer[connState]) connState {
+	if p != nil {
+		if s := p.Load(); s != nil {
+			return *s
+		}
+	}
+	return connState{}
+}
+
+// Down reports, for a connection with IgnoreAuthErrorAbort, that it is down. It never waits for the NATS client.
+func (e *Endpoint) Down() bool { return read(e.down).down }
+
+// ConnState is Down and, from the same moment, how often the connection was made anew. It never waits either.
+func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
+	s := read(e.down)
+	return s.down, s.reconnects
+}
+
+// Disconnected is why the connection is down: nil while it is up or no reason is known. With IgnoreAuthErrorAbort it
+// is what the callbacks said last; the NATS client is not asked, as it holds its lock while it connects again.
 func (e *Endpoint) Disconnected() error {
+	if e.down != nil {
+		return read(e.down).reason
+	}
 	if e.nc.IsConnected() {
 		return nil
 	}

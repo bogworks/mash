@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -784,5 +785,313 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A renewal that ends after a create's rerun first read the revocations, and before it decides to keep the output, has
+// cancelled that output: it is written again.
+func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			var on sap.Address
+			f := renewedFake(t, h, &on)
+			a := ad("kept")
+			on = a
+			args, out := stoppedRun(t, h, "create", a, join)
+			pub, old := userOf(t, h, a), outIat(t, out, a, join)
+			var cutoff time.Time
+			ran := 0
+			epBeforeKeepCheck = func() {
+				ran++
+				if !nameLockFree(h, a) {
+					t.Error("the name lock is held already")
+				}
+				if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
+					t.Fatalf("renew: %d %q %q", code, so, se)
+				}
+				f.mu.Lock()
+				cutoff = f.revoked[pub]
+				f.mu.Unlock()
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			so, se, code := h.run(args...)
+			if code != 0 || ran != 1 || !gone(t, out+".pending") {
+				t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+			}
+			if cutoff.IsZero() || cutoff.Unix() < old {
+				t.Fatalf("the renewal did not cancel the file: cutoff %v, iat %d", cutoff, old)
+			}
+			if iat := outIat(t, out, a, join); iat <= cutoff.Unix() {
+				t.Errorf("iat %d is not later than the revocation %d", iat, cutoff.Unix())
+			}
+			if got := outSubject(t, out, join); got != pub || userOf(t, h, a) != pub {
+				t.Errorf("another key: %s, was %s", got, pub)
+			}
+			if fileMode(t, out) != 0o600 {
+				t.Error("mode")
+			}
+		})
+	}
+}
+
+func outSubject(t *testing.T, out string, join bool) string {
+	t.Helper()
+	creds, err := os.ReadFile(out)
+	if join {
+		creds, err = readJoinCreds(out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := jwt.ParseDecoratedJWT(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uc.Subject
+}
+
+// The same for a credential that another run installed before the create had the lock of the creds file. A renewal takes
+// that lock, which the create holds here, so its record and its revocation are made directly. With the .pending file
+// gone there is no key to sign again, and the create refuses.
+func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) {
+	for _, pendingLeft := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pending-%v", pendingLeft), func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a, args, pub, _ := replacingRun(t, h, "lk-kept")
+			out, pending := h.creds(a), h.creds(a)+".pending"
+			seed := credsSeed(t, out)
+			prevWait := epLockWait
+			epLockWait = 100 * time.Millisecond
+			t.Cleanup(func() { epLockWait = prevWait })
+			var newer []byte
+			var iat int64
+			beforeCreateLock(t, func() {
+				uc := jwt.NewUserClaims(pub)
+				uc.Name = a.String()
+				kp, _, err := h.keys().Account()
+				if err != nil {
+					t.Fatal(err)
+				}
+				tok, err := uc.Encode(kp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if newer, err = jwt.FormatUserConfig(tok, seed); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, out, newer)
+				iat = outIat(t, out, a, false)
+				if !pendingLeft {
+					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
+				}
+			})
+			ran := 0
+			epBeforeKeepCheck = func() {
+				ran++
+				if _, err := epLock(out + ".lock"); !errors.Is(err, errEpBusy) {
+					t.Errorf("the output lock is not held: %v", err)
+				}
+				if !nameLockFree(h, a) {
+					t.Error("the name lock is held already")
+				}
+				h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+				fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+				passSecond(iat)
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			so, se, code := h.run(args...)
+			if ran != 1 {
+				t.Fatalf("seam ran %d times: %d %q %q", ran, code, so, se)
+			}
+			if !pendingLeft {
+				if code != 1 || !strings.Contains(flat(se), "another run changed") || !bytes.Equal(mustRead(t, out), newer) {
+					t.Errorf("%d %q %q", code, so, se)
+				}
+				return
+			}
+			if code != 0 || !gone(t, pending) {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if now := outIat(t, out, a, false); now <= iat || outSubject(t, out, false) != pub {
+				t.Errorf("iat %d is not later than the revocation %d", now, iat)
+			}
+		})
+	}
+}
+
+// When the read under the name lock fails, the create refuses: the output and the .pending file stay.
+func TestEndpointCreateKeptOutputUnknown(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("unread")
+			args, out := stoppedRun(t, h, "create", a, join)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) { return false, errors.New("no answer") })
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "cannot tell whether the staged key") || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out), was) {
+				t.Error("a file changed")
+			}
+		})
+	}
+}
+
+// A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
+// create refuses. The output and the .pending file stay.
+func TestEndpointCreateKeptOutputLockLost(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("lost")
+			args, out := stoppedRun(t, h, "create", a, join)
+			epBeforeKeepCheck = func() {
+				fakeKeyRevoked(t, func(string) (bool, error) {
+					h.holdNameLock(a)
+					return false, nil
+				})
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "was lost") || !strings.Contains(flat(se), "nothing was changed") {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out), was) {
+				t.Error("a file changed")
+			}
+		})
+	}
+}
+
+// A key that another run staged at PATH.pending while the server was read is not the finished run's to remove.
+func TestEndpointCreateLeavesAnotherPendingFile(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("staged")
+			args, out := stoppedRun(t, h, "create", a, join)
+			_, _, other := epKey(t, t.TempDir(), "other")
+			ran := 0
+			epBeforeKeepCheck = func() {
+				ran++
+				mustWrite(t, out+".pending", other)
+			}
+			t.Cleanup(func() { epBeforeKeepCheck = nil })
+			was := mustRead(t, out)
+			so, se, code := h.run(args...)
+			if code != 0 || ran != 1 {
+				t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out+".pending"), other) {
+				t.Error("the other key is not at the pending path")
+			}
+			if !bytes.Equal(mustRead(t, out), was) {
+				t.Error("the output changed")
+			}
+		})
+	}
+}
+
+// A renewal cancels the join file between the reads, and meanwhile the staged key is replaced or removed: the run
+// refuses. It neither uses nor removes another run's key, and leaves none of its own.
+func TestEndpointCreateCancelledAndAnotherPendingFile(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		for _, swap := range []string{"replaced", "removed"} {
+			t.Run(map[bool]string{false: "creds", true: "join"}[join]+"/"+swap, func(t *testing.T) {
+				h := newFleetEnv(t)
+				var on sap.Address
+				renewedFake(t, h, &on)
+				a := ad("swapped")
+				on = a
+				args, out := stoppedRun(t, h, "create", a, join)
+				_, _, other := epKey(t, t.TempDir(), "other")
+				var before string
+				var was []byte
+				ran := 0
+				epBeforeKeepCheck = func() {
+					ran++
+					if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
+						t.Fatalf("renew: %d %q %q", code, so, se)
+					}
+					if swap == "replaced" {
+						mustWrite(t, out+".pending", other)
+					} else if err := os.Remove(out + ".pending"); err != nil {
+						t.Fatal(err)
+					}
+					before, was = epSnapshot(t, h, h.dir, filepath.Dir(out)), mustRead(t, out)
+				}
+				t.Cleanup(func() { epBeforeKeepCheck = nil })
+				so, se, code := h.run(args...)
+				if code == 0 || ran != 1 || so != "" || !strings.Contains(flat(se), "another run changed") ||
+					!strings.Contains(flat(se), "nothing was changed") {
+					t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+				}
+				if swap == "removed" && !gone(t, out+".pending") {
+					t.Error("a staged key was left")
+				}
+				if swap == "replaced" && (gone(t, out+".pending") || !bytes.Equal(mustRead(t, out+".pending"), other)) {
+					t.Error("the other key is not at the pending path")
+				}
+				if !bytes.Equal(mustRead(t, out), was) {
+					t.Error("the output changed")
+				}
+				if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+				}
+			})
+		}
+	}
+}
+
+// A refusal that removes the staged key leaves a key that another run put there since it was staged.
+func TestEndpointCreateRefusedLeavesAnotherPendingFile(t *testing.T) {
+	for _, join := range []bool{false, true} {
+		t.Run(map[bool]string{false: "creds", true: "join"}[join], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("taken")
+			args, out := []string{"endpoint", "create", a.String()}, h.creds(a)
+			if join {
+				out = filepath.Join(t.TempDir(), "x.join")
+				args = append(args, "--out", out)
+			}
+			if code := killAt(h, &epAfterStage, args...); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			_, _, other := epKey(t, t.TempDir(), "other")
+			ran := 0
+			epAfterStage = func() {
+				ran++
+				h.seed(a) // the address is now another key's
+				mustWrite(t, out+".pending", other)
+			}
+			t.Cleanup(func() { epAfterStage = nil })
+			so, se, code := h.run(args...)
+			if code == 0 || ran != 1 || !strings.Contains(flat(se), "taken") {
+				t.Fatalf("%d (seam ran %d times) %q %q", code, ran, so, se)
+			}
+			if gone(t, out+".pending") || !bytes.Equal(mustRead(t, out+".pending"), other) {
+				t.Error("the other key is not at the pending path")
+			}
+		})
 	}
 }

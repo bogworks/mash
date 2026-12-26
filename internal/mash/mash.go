@@ -38,9 +38,9 @@ type Options struct {
 	Address string   // owner.group.name
 	Servers []string // such as tls://nats.example.com:4222
 
-	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file is used
-	// from the next one on. A renewal that the administrator sends by mail is written to it while the program holds its
-	// name, as mash serve does.
+	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
+	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
+	// administrator sends by mail is written to it while the program holds its name, as mash serve does.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -175,7 +175,9 @@ type SendOptions struct {
 
 // Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there. An
 // error that is an *UncertainError leaves open whether the mail is stored; a context without a deadline gets the
-// configuration's call_timeout, or 15 seconds.
+// configuration's call_timeout, or 15 seconds. A Send whose context ends while it waits for the NATS client returns an
+// *UncertainError also when it had not got as far as publishing. The package writes no files, so a session that shares
+// this endpoint's address is not woken by the answer to a mail sent here.
 func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
 	return e.send(ctx, to, text, o)
 }
@@ -231,6 +233,8 @@ var (
 type UncertainError struct {
 	Key string
 	Err error
+
+	ambiguous bool // a refusal was seen that may or may not be this send's; only the text says so
 }
 
 func (e *UncertainError) Error() string { return uncertainText(e) }

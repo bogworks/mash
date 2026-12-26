@@ -280,7 +280,7 @@ type rereadKey struct {
 	prev uint64
 }
 
-// rereadHook, set only by tests, runs after the refused keys were read again and before the load is installed.
+// rereadHook, set only by tests, runs after the refused keys were read again and before they are installed.
 var rereadHook atomic.Pointer[func()]
 
 // installLoaded installs a full load whose listing saw a stream created at listed, and whose confirm read, made after

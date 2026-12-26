@@ -1,0 +1,1 @@
+**A stopped `mashctl endpoint reissue --public-key` that had already written its join file is finished by running it again.** It used to say that the file already exists. The join file stays as it is when its credential is still good, and is replaced when it is not. ([#2738](https://github.com/bogworks/mash/issues/2738))

@@ -41,7 +41,8 @@ const (
 //
 // cutoff is the latest revocation of a key that may be signed: a credential of the key is good only when it is issued
 // later (enroll.IssuedLater). It is the account-wide time of a key with no entry of its own, the latest revocation of a
-// key that is live although it has one, and the zero time in every other case.
+// key that is live although it has one, and the zero time in every other case. It is given with epNoRoom and
+// epNoRoomRaised too: a credential that is there already and is issued later than it stays good.
 func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (revoked bool, cutoff time.Time, unsure epUnsure, err error) {
 	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
 	return epRevokedBy(ctx, adm, addr, pub, rev, err)
@@ -100,13 +101,25 @@ func epRevokedBy(ctx context.Context, adm *admin.Admin, addr sap.Address, pub st
 		case !times.NextUnprovable:
 			return false, rev.Latest, epSure, nil
 		case times.Limit < store.IssuedHistory:
-			return answer(false, epNoRoom)
+			return false, rev.Latest, epNoRoom, nil
 		}
-		return answer(false, epNoRoomRaised)
+		return false, rev.Latest, epNoRoomRaised, nil
 	case (times.Truncated || times.PushedOut) && times.Renewed.IsZero():
 		return answer(false, epNoRenewal)
 	}
 	return answer(true, epSure)
+}
+
+// epUnderNameLock reads how every server revokes pub while it holds the name's lock of addr, and gives the answer to
+// judge under that lock: renew cancels a credential under it, so none is half done at the read. The error is the lock's.
+// The answer counts only if the error is nil, because the lock is checked after the judgment.
+func epUnderNameLock(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string,
+	judge func(context.Context, apply.KeyRevocationTimes, error)) error {
+	return adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
+		rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
+		judge(ctx, rev, err)
+		return l.Check(ctx)
+	})
 }
 
 // epUnsureDetail is the refusal for a key that epRevokedFor is unsure of; what names the key.
@@ -122,6 +135,41 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 		why = "its issue record is full and no longer holds an entry of a renewal"
 	}
 	return fmt.Sprintf("the account has a revocation for %s, and %s, so mashctl cannot tell whether the key is still good; %snothing was changed", what, why, after)
+}
+
+// epNoRoomFail is the refusal of a create or a reissue for a key that no server revokes and whose issue record has no
+// room for another entry, or nil when err is not an *admin.NoRoomError. With staged the key is the one in the file
+// pending, else a supplied one. reissue is the command to name when the endpoint has this key already, so that only a
+// reissue gives it another. In a bucket that mashctl init raises, that is the remedy.
+func epNoRoomFail(cfg config.Config, addr sap.Address, err error, pub, pending string, staged bool, reissue string) *epFail {
+	var full *admin.NoRoomError
+	if !errors.As(err, &full) {
+		return nil
+	}
+	what := fmt.Sprintf("the public key %.8s...", pub)
+	if staged {
+		what = "the staged key " + pending
+	}
+	f := &epFail{refused: true, code: "no_room", detail: epUnsureDetail(what, epNoRoom), wrap: true}
+	switch {
+	case full.Limit < store.IssuedHistory:
+		f.hint = setupFix
+	case !staged:
+		f.hint = "mash key create --out NAME.seed"
+		if reissue != "" {
+			f.hint = reissue
+		}
+	case reissue == "":
+		f.detail += "; remove that file, then run the same command again for a new key"
+		f.hint = "rm " + pending
+	default:
+		f.hint = reissue
+		if cp, cerr := credsFileFor(cfg, addr); cerr == nil && pending == cp+".pending" { // a plain reissue reads that file
+			f.detail += "; remove that file, then get a new key with " + reissue
+			f.hint = "rm " + pending
+		}
+	}
+	return f
 }
 
 // noRoom reports whether the key is good and only its issue record has no room.

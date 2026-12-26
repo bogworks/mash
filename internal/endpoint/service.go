@@ -556,29 +556,31 @@ func discoverSubject(ctx context.Context, nc *nats.Conn, want, name string) (str
 // Prompt sends a signed live prompt to subject and writes the streamed reply
 // to out (SAP §5-§6, §13). It fails on an error chunk or 60 s of silence.
 func Prompt(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
-	return promptRefs(ctx, nc, nil, id, name, subject, text, out)
+	return promptRefs(ctx, nc, nil, id, name, subject, text, out, false)
 }
 
 // Prompt is the package-level Prompt on this endpoint's connection. A prompt the server refuses by permissions fails
-// at once with a *RefusedError, as a refused mail does (refusal.go), instead of after the reply timeout.
+// at once with a *RefusedError, as a refused mail does (refusal.go), instead of after the reply timeout. With
+// ClientOptions.EndDiscoveryWithContext, nothing is published once ctx has ended (*PromptUnsentError).
 func (e *Endpoint) Prompt(ctx context.Context, subject, text string, out io.Writer) error {
-	return promptRefs(ctx, e.nc, e.refusals, e.Identity(), e.Key(), subject, text, out)
+	return promptRefs(ctx, e.nc, e.refusals, e.Identity(), e.Key(), subject, text, out, e.endDiscovery)
 }
 
-func promptRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
+func promptRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer, stopIfEnded bool) error {
 	if len(text) > MaxPromptBytes {
 		return fmt.Errorf("mash: prompt refused: %s %s (this one is %d)", PromptTooLargeCode, promptTooLarge, len(text))
 	}
-	return promptSendRefs(ctx, nc, refs, id, name, subject, text, out)
+	return promptSendRefs(ctx, nc, refs, id, name, subject, text, out, stopIfEnded)
 }
 
 // promptSend is Prompt without the size pre-check, so a test can send what the service must refuse.
 func promptSend(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
-	return promptSendRefs(ctx, nc, nil, id, name, subject, text, out)
+	return promptSendRefs(ctx, nc, nil, id, name, subject, text, out, false)
 }
 
 // promptSendRefs is promptSend with the connection's refusals tracker (nil: no refusal detection, timeout only).
-func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer) (err error) {
+// stopIfEnded publishes nothing when ctx has ended.
+func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer, stopIfEnded bool) (err error) {
 	inbox := secretInbox(nc)
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
@@ -590,11 +592,15 @@ func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsd
 		return notSent(err)
 	}
 	var denied chan struct{} // closed when the server refuses the publish; nil when untracked
+	published := false
 	if refs != nil {
 		// A denied publish gets no reply, only a violation on the connection's error handler (refusal.go): register
 		// for the subject before publishing, as mail does, and end the reply wait at once when it is refused.
 		refused, release, berr := refs.begin(ctx, subject)
 		if berr != nil {
+			if stopIfEnded && ctx.Err() != nil {
+				return &PromptUnsentError{Err: berr}
+			}
 			return berr
 		}
 		denied = make(chan struct{})
@@ -611,12 +617,17 @@ func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsd
 			}
 		}()
 		defer func() {
-			if err != nil && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.Canceled)) {
+			if published && err != nil && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.Canceled)) {
 				settled = false
 				refs.markDirty(subject)
 			}
 		}()
 	}
+	// Here, because waiting to register (refs.begin) can use up the rest of the context and still succeed.
+	if stopIfEnded && ctx.Err() != nil {
+		return &PromptUnsentError{Err: ctx.Err()}
+	}
+	published = true
 	return promptChunks(ctx, nc, denied, sub, m, out)
 }
 
