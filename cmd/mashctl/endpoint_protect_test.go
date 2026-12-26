@@ -46,11 +46,16 @@ var keptPaths = map[string]func(t *testing.T, path string){
 		mustMkdir(t, p+".d")
 		mustLink(t, p+".d", p)
 	},
-	"dangling link":   func(t *testing.T, p string) { mustLink(t, p+".nothing", p) },
-	"user seed":       func(t *testing.T, p string) { mustWrite(t, p, []byte(aSeed)) },
-	"account seed":    func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateAccount))) },
-	"operator seed":   func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateOperator))) },
-	"curve seed":      func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateCurveKeys))) },
+	"dangling link": func(t *testing.T, p string) { mustLink(t, p+".nothing", p) },
+	"user seed":     func(t *testing.T, p string) { mustWrite(t, p, []byte(aSeed)) },
+	"account seed":  func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateAccount))) },
+	"operator seed": func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateOperator))) },
+	"curve seed":    func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateCurveKeys))) },
+	"post-quantum seed": func(t *testing.T, p string) {
+		mustWrite(t, p, []byte(seedOf(func() (nkeys.KeyPair, error) {
+			return nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA65)
+		})))
+	},
 	"PEM private key": func(t *testing.T, p string) { mustWrite(t, p, []byte(aPEMKey)) },
 	"server key with its certificate": func(t *testing.T, p string) {
 		mustWrite(t, p, []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"+strings.ReplaceAll(aPEMKey, "PRIVATE", "EC PRIVATE")))
@@ -574,8 +579,13 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 			_, pubFile, _ := epKey(t, dir, "new")
 			held := c.held(t)
 			mustWrite(t, p+".pending", held)
-			so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile)
+			args := []string{"endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile}
+			dso, dse, dcode := h.run(append(args, "--dry-run")...)
+			so, se, code := h.run(args...)
 			if c.marker {
+				if dcode != 0 {
+					t.Errorf("dry run: %d %q %q", dcode, dso, dse)
+				}
 				if code != 0 {
 					t.Fatalf("%d %q %q", code, so, se)
 				}
@@ -583,6 +593,9 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 			}
 			if code != 1 || so != "" || !strings.Contains(flat(se), "cannot record the rotation") {
 				t.Errorf("%d %q %q", code, so, se)
+			}
+			if dcode != code || dso != so || dse != se {
+				t.Errorf("dry run says %d %q %q, the run %d %q %q", dcode, dso, dse, code, so, se)
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
 				t.Errorf("the file was removed or changed: %v", err)
