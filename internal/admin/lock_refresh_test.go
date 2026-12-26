@@ -47,7 +47,7 @@ func step(ctx context.Context, d time.Duration) error {
 func TestARemovalMayTakeLongerThanItsLock(t *testing.T) {
 	a, js, remove := removable(t, "alpha", expiryTTL/8)
 	var other error
-	err := remove(func(ctx context.Context, _ string) error {
+	err := remove(func(ctx context.Context, _ admin.NameLock, _ string) error {
 		if err := step(ctx, longStep); err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func TestARemovalWhoseLockIsNotExtendedStops(t *testing.T) {
 	a, js, remove := removable(t, "alpha", time.Hour)
 	start := time.Now()
 	var cause error
-	err := remove(func(ctx context.Context, _ string) error {
+	err := remove(func(ctx context.Context, _ admin.NameLock, _ string) error {
 		err := step(ctx, 2*longStep)
 		cause = context.Cause(ctx)
 		return err
@@ -90,7 +90,7 @@ func TestARemovalWhoseLockIsNotExtendedStops(t *testing.T) {
 func TestARemovalThatLosesItsLockDuringTheRevocationStops(t *testing.T) {
 	a, js, remove := removable(t, "alpha", expiryTTL/8)
 	var taken uint64
-	err := remove(func(ctx context.Context, _ string) error {
+	err := remove(func(ctx context.Context, _ admin.NameLock, _ string) error {
 		taken = putLock(t, js, ep(t, "alpha").Flat(), time.Now().Add(time.Minute))
 		return step(ctx, expiryTTL/2) // some refreshes, inside the first deadline
 	})

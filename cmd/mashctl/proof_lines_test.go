@@ -31,7 +31,7 @@ func proofStub(t *testing.T, lines ...string) {
 func proofStubNames(t *testing.T, applied, stored []string, lines ...string) {
 	t.Helper()
 	prev := revokeUsers
-	revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, _ []string, out io.Writer, _ func(string) time.Time) (int, error) {
+	revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, _ []string, out io.Writer, _ func(string) time.Time, _ func(context.Context) error) (int, error) {
 		for _, l := range lines {
 			io.WriteString(out, l+"\n")
 		}

@@ -46,7 +46,7 @@ func TestRetiredBucketWithEvictionIsRefused(t *testing.T) {
 			if _, err := a.Provision(ctx, epIn(t, "acme", "team1", "ops2"), user, e.Account, "", admin.Meta{}); err == nil || !strings.Contains(err.Error(), store.RetiredBucket) {
 				t.Fatalf("open must refuse, got %v", err)
 			}
-			rev := a.WithRevoker(func(context.Context, string) error { t.Error("revoked"); return nil })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { t.Error("revoked"); return nil })
 			if err := rev.Deprovision(ctx, id); err == nil || !strings.Contains(err.Error(), store.RetiredBucket) {
 				t.Fatalf("deprovision must refuse, got %v", err)
 			}
@@ -78,7 +78,7 @@ func TestRetiredBucketInMemoryIsRefused(t *testing.T) {
 	wantMem("Init", a.Init(ctx))
 	_, err := a.Provision(ctx, epIn(t, "acme", "team1", "ops2"), user, e.Account, "", admin.Meta{})
 	wantMem("open", err)
-	rev := a.WithRevoker(func(context.Context, string) error { t.Error("revoked"); return nil })
+	rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { t.Error("revoked"); return nil })
 	wantMem("deprovision", rev.Deprovision(ctx, id))
 	recordIntact(t, js, id, user)
 }
@@ -132,7 +132,7 @@ func TestAmbiguousPurgeLeavesMarkerPendingAndRerunFinalizes(t *testing.T) {
 				id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 				x := a
 				if revokes {
-					x = a.WithRevoker(func(context.Context, string) error { return nil })
+					x = a.WithRevoker(func(context.Context, admin.NameLock, string) error { return nil })
 				}
 				prev := admin.SetDirectoryPurgeFault(func() error { return context.DeadlineExceeded })
 				err := runPath(ctx, x, path, id, user)
@@ -161,7 +161,7 @@ func TestAbortWithLostLockLeavesMarker(t *testing.T) {
 			ctx := context.Background()
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			boom := errors.New("resolver down")
-			first := a.WithRevoker(func(context.Context, string) error {
+			first := a.WithRevoker(func(context.Context, admin.NameLock, string) error {
 				putLock(t, js, id.Flat(), time.Now().Add(time.Minute)) // the lock now belongs to another call
 				return boom
 			})
@@ -172,7 +172,7 @@ func TestAbortWithLostLockLeavesMarker(t *testing.T) {
 			wantMarker(t, js, id.Flat(), store.RetiredPending, user)
 			lease, _ := js.KeyValue(ctx, store.LeaseBucket)
 			_ = lease.Delete(ctx, admin.LockKey(id.Flat()))
-			second := a.WithRevoker(func(context.Context, string) error { return nil })
+			second := a.WithRevoker(func(context.Context, admin.NameLock, string) error { return nil })
 			if err := runPath(ctx, second, path, id, user); err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestGuardedPurgeRefusedDeletesMarkerEvenAfterRevoke(t *testing.T) {
 	id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 	_, other := e.Mint(t, ep(t, "someone-else"))
 	var revoked []string
-	rev := a.WithRevoker(func(_ context.Context, u string) error {
+	rev := a.WithRevoker(func(_ context.Context, _ admin.NameLock, u string) error {
 		revoked = append(revoked, u)
 		rekey(t, js, id.Flat(), other)
 		return nil
@@ -282,7 +282,7 @@ func TestFinalMarkerWithLiveRecordOfAnotherUserRefuses(t *testing.T) {
 			_, other := e.Mint(t, ep(t, "someone-else"))
 			putMarker(t, js, id, other, store.RetiredFinal)
 			var calls int
-			rev := a.WithRevoker(func(context.Context, string) error { calls++; return nil })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { calls++; return nil })
 			err := runPath(ctx, rev, path, id, user)
 			if err == nil || !strings.Contains(err.Error(), "INV-002") || !strings.Contains(err.Error(), id.Flat()) {
 				t.Fatalf("want an INV-002 refusal naming the burned name, got %v", err)

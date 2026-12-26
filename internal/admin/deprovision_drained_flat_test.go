@@ -78,7 +78,10 @@ func TestDeprovisionDrainedNewFormWritesPendingThenFinal(t *testing.T) {
 	user := provisionAt(t, e, a, id)
 	sid, seq := drainedFlat(t, a, js, id)
 	var seen store.Retired
-	rev := a.WithRevoker(func(context.Context, string) error { seen, _ = readMarker(t, js, id.Flat()); return nil })
+	rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error {
+		seen, _ = readMarker(t, js, id.Flat())
+		return nil
+	})
 	if err := rev.DeprovisionDrained(ctx, id, sid, seq); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +119,7 @@ func TestDeprovisionDrainedNewFormRefusalsTouchNothing(t *testing.T) {
 	}
 	// A revoke that fails is a definitive refusal before the purge: the pending marker this call wrote is deleted.
 	boom := errors.New("resolver down")
-	err := a.WithRevoker(func(context.Context, string) error { return boom }).DeprovisionDrained(ctx, id, sid, seq)
+	err := a.WithRevoker(func(context.Context, admin.NameLock, string) error { return boom }).DeprovisionDrained(ctx, id, sid, seq)
 	if !errors.Is(err, boom) {
 		t.Fatalf("%v", err)
 	}
