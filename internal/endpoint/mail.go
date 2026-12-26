@@ -765,7 +765,8 @@ func DuplicateWindowText() string {
 
 func (e *SendTimeoutError) Unwrap() error { return e.Err }
 
-func newSendKey() (string, error) {
+// NewSendKey is a fresh random key, as SendDetailed makes one for a send without SendOptions.ID.
+func NewSendKey() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -823,7 +824,7 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 		return SendResult{}, errors.New("mash: empty message")
 	}
 	if key == "" {
-		if key, err = newSendKey(); err != nil {
+		if key, err = NewSendKey(); err != nil {
 			return SendResult{}, err
 		}
 	}

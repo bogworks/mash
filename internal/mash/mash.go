@@ -14,9 +14,9 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: so far only OptionsFromEnv, Open, Send, Close and the Error of an UncertainError work, and
-// every other call panics. Warnings about the configuration still go to standard error. The package becomes public, at
-// the root of the module, when the mash commands run on it (ADR 0300).
+// The names come first: so far only OptionsFromEnv, Open, Send, Ask, Who, Close and the Error of an UncertainError
+// work, and every other call panics. Warnings about the configuration still go to standard error. The package becomes
+// public, at the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -63,9 +63,11 @@ func OptionsFromEnv() (Options, error) { return optionsFromEnv() }
 // Endpoint is one connected endpoint.
 type Endpoint struct {
 	ep          *endpoint.Endpoint
+	owner       string
 	callTimeout time.Duration
 	closing     sync.Once
 	closed      atomic.Bool
+	whoTurn     chan struct{} // holds one value while a Who runs
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
@@ -168,15 +170,19 @@ type SendOptions struct {
 
 // Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there. An
 // error that is an *UncertainError leaves open whether the mail is stored; a context without a deadline gets the
-// configuration's call_timeout, or 15 seconds. The package writes no files, so a session that shares this endpoint's
-// address is not woken by the answer to a mail sent here.
+// configuration's call_timeout, or 15 seconds. A Send whose context ends while it waits for the NATS client returns an
+// *UncertainError also when it had not got as far as publishing. The package writes no files, so a session that shares
+// this endpoint's address is not woken by the answer to a mail sent here.
 func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
 	return e.send(ctx, to, text, o)
 }
 
 // Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
-// error the text is what had arrived.
-func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) { panic(notBuilt) }
+// error the text is what had arrived, and the other side may have got the prompt. Ask reads the directory record of to
+// first, and sends nothing when it cannot. A context without a deadline gets none: Ask ends after 60 s of silence.
+func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) {
+	return e.ask(ctx, to, text)
+}
 
 // Prompt is a live prompt from another endpoint, which waits for the answer. Its sender is always proven.
 type Prompt struct {
@@ -199,8 +205,11 @@ type Peer struct {
 	Online      bool // it answered; false does not say that it is down
 }
 
-// Who lists every endpoint this one can see, and asks who is online. It takes up to 2 seconds.
-func (e *Endpoint) Who(ctx context.Context) ([]Peer, error) { panic(notBuilt) }
+// Who lists the endpoints of this one's owner, itself included, as mash who does, and asks who is online. It reads the
+// directory at each call, and waits up to 2 seconds for answers; one call runs at a time. A context without a deadline
+// gets the configuration's call_timeout, or 15 seconds. A directory record that is not usable is left out.
+// Endpoints of other owners are not listed.
+func (e *Endpoint) Who(ctx context.Context) ([]Peer, error) { return e.who(ctx) }
 
 // The errors a program can tell apart, with errors.Is. Their text says what to do.
 var (
