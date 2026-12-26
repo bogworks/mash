@@ -523,7 +523,11 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 			(*f)(err)
 		}
 	}
-	nc, err := connect(ctx, cfg.URL, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
+	var more []nats.Option
+	if opts.IgnoreAuthErrorAbort {
+		more = append(more, nats.IgnoreAuthErrorAbort())
+	}
+	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
 		natsauth.UserCredentials(cfg.Creds),
 		nats.Name("mash "+ident.String()),
 		storedmsg.PrivateInboxes(ident.InboxPrefix()), // what peers receive takes secretInbox
@@ -993,6 +997,14 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	case err := <-e.leaseLost: // nil channel (no lease) never fires
 		return err
 	}
+}
+
+// Disconnected is why the connection is down, as the NATS client has it: nil while it is up or no reason is known.
+func (e *Endpoint) Disconnected() error {
+	if e.nc.IsConnected() {
+		return nil
+	}
+	return e.nc.LastError()
 }
 
 // Close releases the lease and closes the connection.

@@ -50,6 +50,9 @@ type ClientOptions struct {
 	Lease bool
 	// Presence asks who is online at once, for Refresh to wait on.
 	Presence bool
+	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
+	// that runs on while its credentials file is renewed. Without it the NATS client closes for good.
+	IgnoreAuthErrorAbort bool
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool
