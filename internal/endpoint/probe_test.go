@@ -108,6 +108,22 @@ func TestClassifyServerError(t *testing.T) {
 	}
 }
 
+// TLSFailure tells a TLS failure from another one, also through the wrapping of a failed connect.
+func TestTLSFailure(t *testing.T) {
+	t.Parallel()
+	if got := TLSFailure(fmt.Errorf("mash: connect x: %w", x509.UnknownAuthorityError{})); !errors.Is(got, ErrServerCertUntrusted) {
+		t.Errorf("unknown authority: %v", got)
+	}
+	if got := TLSFailure(fmt.Errorf("mash: connect x: %w", nats.ErrSecureConnWanted)); !errors.Is(got, ErrServerNotTLS) {
+		t.Errorf("plain server: %v", got)
+	}
+	for _, err := range []error{nil, context.DeadlineExceeded, nats.ErrNoServers} {
+		if got := TLSFailure(err); got != nil {
+			t.Errorf("%v: %v, want nil", err, got)
+		}
+	}
+}
+
 // CheckServer says a server answered when something speaks NATS and asks for credentials (or accepts none), and says
 // the server did not answer when nothing listens; a plain URL is refused before anything is dialled.
 func TestCheckServer(t *testing.T) {

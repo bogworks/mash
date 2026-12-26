@@ -14,8 +14,9 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: there is no code behind them yet, and every call panics. The package becomes public, at the
-// root of the module, when the mash commands run on it (ADR 0300).
+// The names come first: so far only OptionsFromEnv, Open, Close and the Error of an UncertainError work, and every
+// other call panics. Some warnings of the code below it and of the NATS client still go to standard error. The package
+// becomes public, at the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -24,7 +25,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
+
+	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/namerule"
 )
 
 // Options say which endpoint a program is and how it reaches the server. Address, Servers and Credentials are required.
@@ -43,17 +48,22 @@ type Options struct {
 	DangerouslySkipEncryption bool // allow a server address without TLS
 
 	Log *slog.Logger // where the endpoint reports what it does by itself; nil: nowhere
+
+	nameRule *namerule.Rule // the configuration's, from OptionsFromEnv; Open applies it as the mash command does
 }
 
 // OptionsFromEnv is the settings the mash command would use: config.json, then the MASH_* variables.
-func OptionsFromEnv() (Options, error) { panic(notBuilt) }
+func OptionsFromEnv() (Options, error) { return optionsFromEnv() }
 
 // Endpoint is one connected endpoint.
-type Endpoint struct{ _ struct{} }
+type Endpoint struct {
+	ep      *endpoint.Endpoint
+	closing sync.Once
+}
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
 // program holds its name. It reconnects by itself until Close.
-func Open(ctx context.Context, o Options) (*Endpoint, error) { panic(notBuilt) }
+func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, o) }
 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
@@ -61,7 +71,10 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { panic(notBuilt) }
 func (e *Endpoint) Hold(ctx context.Context) error { panic(notBuilt) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
-func (e *Endpoint) Close() error { panic(notBuilt) }
+func (e *Endpoint) Close() error {
+	e.closing.Do(e.ep.Close) // Do also makes a second caller wait until the first is through
+	return nil
+}
 
 // Mail is one received message.
 type Mail struct {
@@ -197,7 +210,7 @@ type UncertainError struct {
 	Err error
 }
 
-func (e *UncertainError) Error() string { panic(notBuilt) }
+func (e *UncertainError) Error() string { return uncertainText(e) }
 func (e *UncertainError) Unwrap() error { return e.Err }
 
 const notBuilt = "mash: not built yet"
