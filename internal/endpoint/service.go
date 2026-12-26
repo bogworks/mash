@@ -274,7 +274,8 @@ func (e *Endpoint) StartService(ctx context.Context, onPrompt func(PromptEvent))
 }
 
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
-// starts the signed heartbeat. Prompts that pass verification go to onPrompt.
+// starts the signed heartbeat. Prompts that pass verification go to onPrompt. With a nil onPrompt the service takes none:
+// such a prompt is refused before the ack, with 503.
 func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
 	idSig, err := e.sid.IDSig(agent.Name, e.ident.Owner, e.subj.Prompt)
 	if err != nil {
@@ -427,6 +428,10 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 	}
 	if len(text) > MaxPromptBytes {
 		e.end(reply, PromptTooLargeCode, promptTooLarge)
+		return
+	}
+	if onPrompt == nil {
+		e.end(reply, "503", "this program takes no prompts")
 		return
 	}
 	_ = e.nc.Publish(reply, chunk("status", "ack"))

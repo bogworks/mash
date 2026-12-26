@@ -57,6 +57,19 @@ func (e *Endpoint) Reload(ctx context.Context) error {
 	return err
 }
 
+// LoadDirectory reads the whole directory, without asking who is online. A holder that does not Run calls it before it
+// takes live prompts, which are admitted only from a sender in the directory; KeepName then keeps it current.
+// Records that could not be read are logged, not an error: KeepName loads the whole directory again at its first tick.
+func (e *Endpoint) LoadDirectory(ctx context.Context) error {
+	err := e.loadDirectory(ctx)
+	var p *partialLoadError
+	if errors.As(err, &p) {
+		e.log.Print(err)
+		return nil
+	}
+	return err
+}
+
 // ReloadRecipient reads the directory record of a recipient again, so that a client that stays open does not judge an
 // answer by a record that was replaced. It returns a *NoEndpointError when the directory has none, and the record held
 // is then dropped. A key that the name rule refuses is not read.

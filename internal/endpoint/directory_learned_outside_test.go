@@ -165,6 +165,34 @@ func TestLoadDirectoryPartialLoadKeepsLearnedOutsideMarkers(t *testing.T) {
 	}
 }
 
+// LoadDirectory installs what a partial load read and reports no error; another failure is still returned.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestLoadDirectoryPartialLoadIsNotAnError(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	f.add(t, "c")
+	setFetchHook(t, func(key string) error {
+		if key == tkey("b") {
+			return errors.New("timeout")
+		}
+		return nil
+	})
+	if err := a.LoadDirectory(context.Background()); err != nil {
+		t.Fatalf("LoadDirectory with one record unread: %v", err)
+	}
+	a.mu.RLock()
+	_, known := a.dir[tkey("c")]
+	a.mu.RUnlock()
+	if !known {
+		t.Error("c, whose record could be read, is not known")
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := a.LoadDirectory(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("LoadDirectory with an ended context returned %v, want context.Canceled", err)
+	}
+}
+
 // A key marked again while a full load runs keeps its marker: the load may have read the key before that install,
 // so clearing it would let a flat-count step take the insertion for a replacement (a generation per mark).
 // NEEDS A NATS SERVER (testenv.Start, in process).

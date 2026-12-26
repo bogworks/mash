@@ -690,16 +690,28 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
 	// online for an endpoint that no longer exists. Read it again now that the name is held.
 	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
-		e.stopLease() // gives the lease back
-		e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
-		e.session = SessionIdent{}
-		e.leaseGone.Store(false) // a loss seen during this attempt does not count against the next
+		e.dropLease()
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
 		}
 		return fmt.Errorf("mash: directory: %w", err)
 	}
 	return nil
+}
+
+// DropName gives the name back and leaves the connection up, so that TakeName may be called again. It stops the service
+// if there is one. Close, KeepName, Run, TakeName and TakeNameAs may not run at the same time.
+func (e *Endpoint) DropName() {
+	e.StopService()
+	e.dropLease()
+}
+
+// dropLease gives the lease back and forgets it, with the identity it was taken as.
+func (e *Endpoint) dropLease() {
+	e.stopLease()
+	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+	e.session = SessionIdent{}
+	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -1106,6 +1118,32 @@ func (e *Endpoint) Down() bool { return read(e.down).down }
 func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 	s := read(e.down)
 	return s.down, s.reconnects
+}
+
+// KeepName is for a holder of the name that does not Run: it keeps the directory current until ctx ends (nil) or the name
+// is lost (why, as Run returns it). Call it after TakeName has returned. Only one of Run and KeepName may be used, one
+// call at a time; DropName may not run beside it.
+func (e *Endpoint) KeepName(ctx context.Context) error {
+	lost := e.leaseLost
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	polled := make(chan struct{})
+	every := DirectoryPoll // read here, as in Run
+	go func() { e.pollDirectory(ctx, every); close(polled) }()
+	// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
+	defer func() {
+		cancel()
+		select {
+		case <-polled:
+		case <-time.After(leaseStopWait):
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-lost:
+		return err
+	}
 }
 
 // Disconnected is why the connection is down: nil while it is up or no reason is known. With IgnoreAuthErrorAbort it

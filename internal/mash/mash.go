@@ -14,8 +14,9 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: so far only OptionsFromEnv, Open, Send, Ask, Who, Close and the Error of an UncertainError
-// work, and every other call panics. Warnings about the configuration still go to standard error. The package becomes
+// The names come first: so far only OptionsFromEnv, Open, Hold, Send, Ask, Who, Close and the Error of an UncertainError
+// work, and every other call panics. Until Receive works, mail stays in the mailbox, and a renewal that the administrator
+// sends by mail is not taken. Warnings about the configuration still go to standard error. The package becomes
 // public, at the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
@@ -68,6 +69,13 @@ type Endpoint struct {
 	closing     sync.Once
 	closed      atomic.Bool
 	whoTurn     chan struct{} // holds one value while a Who runs
+
+	life     context.Context // ends at Close; what lasts as long as the Endpoint runs under it
+	endLife  context.CancelFunc
+	holdTurn chan struct{} // holds one value while a Hold runs, and for good once Close has it
+	holdMu   sync.Mutex    // guards kept and lost
+	kept     chan struct{} // nil until a Hold succeeded; closed when the keeping of the name has ended
+	lost     error         // why the name was lost
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
@@ -76,13 +84,14 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
-// "mash program" with the address.
-func (e *Endpoint) Hold(ctx context.Context) error { panic(notBuilt) }
+// "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost, Close
+// this Endpoint and Open a new one.
+func (e *Endpoint) Hold(ctx context.Context) error { return e.hold(ctx) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
 func (e *Endpoint) Close() error {
 	e.closed.Store(true)
-	e.closing.Do(e.ep.Close) // Do also makes a second caller wait until the first is through
+	e.closing.Do(e.close) // Do also makes a second caller wait until the first is through
 	return nil
 }
 
