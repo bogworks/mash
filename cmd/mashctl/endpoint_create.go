@@ -807,10 +807,20 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// noRoom is the refusal when err says that the key's issue record has no room, else nil.
 	noRoom := func(err error) *epFail {
 		reissue := ""
-		if user, _, uerr := adm.UserOf(ctx, addr); uerr == nil && user == pub {
+		user, _, uerr := epNoRoomUserOf(adm, ctx, addr)
+		if uerr == nil && user == pub {
 			reissue = t.reissue
 		}
-		return epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
+		f := epNoRoomFail(cfg, addr, err, pub, pending, t.makeKey, reissue)
+		// With the record unread the staged key may be the endpoint's key, and the file its only copy (#3158): no advice
+		// to remove it.
+		if f != nil && t.makeKey && f.hint != setupFix && uerr != nil && !errors.Is(uerr, admin.ErrNoRecord) {
+			why := strings.TrimPrefix(admin.RewordUnavailable(uerr.Error()), "mash: ")
+			f.detail = epUnsureDetail("the staged key "+pending, epNoRoom) +
+				"; the endpoint's record could not be read (" + why + "), so run the same command again"
+			f.hint = t.again
+		}
+		return f
 	}
 
 	if dry {

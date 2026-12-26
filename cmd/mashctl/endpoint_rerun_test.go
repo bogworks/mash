@@ -166,6 +166,36 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 	}
 }
 
+// When create cannot read the endpoint's record for its "no room" refusal, the staged key may be the endpoint's only
+// copy of its key: the refusal gives no advice to remove the file (#3158).
+func TestEndpointNoRoomWithTheRecordUnread(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	prev := epNoRoomUserOf
+	t.Cleanup(func() { epNoRoomUserOf = prev })
+	epNoRoomUserOf = func(*admin.Admin, context.Context, sap.Address) (string, string, error) {
+		return "", "", errors.New("mash: directory full: read failed")
+	}
+	a := ad("full")
+	pub, _, seed := epKey(t, t.TempDir(), "k")
+	h.noRoomKey(a, pub, false)
+	pending := h.creds(a) + ".pending"
+	mustWrite(t, pending, seed)
+	for _, more := range [][]string{nil, {"--dry-run"}} {
+		args := append([]string{"endpoint", "create", a.String()}, more...)
+		so, se, code := h.run(args...)
+		if code != 1 || so != "" || !strings.Contains(flat(se), "has no room for another entry") ||
+			!strings.Contains(flat(se), "could not be read (directory full: read failed), so run the same command again") ||
+			!hinted(se, "mashctl "+strings.Join(args, " ")) ||
+			strings.Contains(flat(se), "rm ") || strings.Contains(flat(se), "remove that file") {
+			t.Errorf("%v: %d %q %q", args, code, so, se)
+		}
+		if gone(t, pending) {
+			t.Fatalf("%v: the pending file is gone", args)
+		}
+	}
+}
+
 // Another run takes the last room between this run's look and its own write: the write itself refuses, before the
 // directory changes, and the rotation marker of a run that never started goes.
 func TestEndpointLastRoomTakenMeanwhile(t *testing.T) {

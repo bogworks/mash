@@ -1385,6 +1385,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	return res.PublicKey, acked, pol, nil
 }
 
+// epNoRoomUserOf is create's read of the endpoint's record for its "no room" refusal; a test seam.
+var epNoRoomUserOf = (*admin.Admin).UserOf
+
 // epBeforeMarkerWrite is a test seam called before the rotation marker is written.
 var epBeforeMarkerWrite func()
 
