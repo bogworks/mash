@@ -251,24 +251,6 @@ func TestHookFullSpoolLeavesMailInTheInbox(t *testing.T) {
 	}
 }
 
-// The hook's frame names the batch and, word for word with the instructions, what an unproven sender's mail is.
-func TestHookFrameCarriesTheTrustNotes(t *testing.T) {
-	instr := Instructions("a", "o", "")
-	plain := HookFrame("a", []sap.Trust{sap.TrustVerified})
-	if !strings.Contains(plain, "mash mail for a") || strings.Contains(plain, "not proven") || strings.Contains(plain, "replayed") {
-		t.Fatalf("verified-only frame %q", plain)
-	}
-	for _, c := range []struct {
-		trust sap.Trust
-		note  string
-	}{{sap.TrustClaimed, trustUnproven}, {sap.TrustUnknownSigner, trustUnproven}, {sap.TrustAbsent, trustUnproven}, {sap.TrustStale, trustStale}} {
-		got := HookFrame("a", []sap.Trust{sap.TrustVerified, c.trust})
-		if !strings.Contains(got, c.note) || !strings.Contains(instr, c.note) {
-			t.Errorf("%s: the frame or the instructions lack %q:\n%s", c.trust, c.note, got)
-		}
-	}
-}
-
 // ackCounter is a jetstream.Msg that counts what is done to it.
 type ackCounter struct {
 	jetstream.Msg
