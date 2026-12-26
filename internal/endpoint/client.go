@@ -59,6 +59,9 @@ type ClientOptions struct {
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
 	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it.
 	EndDiscoveryWithContext bool
+	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
+	// state directory is an error.
+	NoRecords bool
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool
