@@ -31,8 +31,9 @@ const (
 
 // deployment is a test server with its directory.
 type deployment struct {
-	env *testenv.Env
-	adm map[string]*admin.Admin // by owner
+	env   *testenv.Env
+	adm   map[string]*admin.Admin // by owner
+	watch *nats.Conn              // of prompts
 }
 
 func start(t *testing.T, o testenv.Options) *deployment {
