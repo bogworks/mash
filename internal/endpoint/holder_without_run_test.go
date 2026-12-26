@@ -3,6 +3,9 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"log"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -104,5 +107,72 @@ func TestKeepNameEnds(t *testing.T) {
 	var lost *LeaseLostError
 	if err := ended(out); !errors.As(err, &lost) {
 		t.Fatalf("with a loss: %v", err)
+	}
+}
+
+// stuckLog blocks the one who logs a line with "a newer session took" until release is closed.
+type stuckLog struct{ hit, release chan struct{} }
+
+func (s stuckLog) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), "a newer session took") {
+		close(s.hit)
+		<-s.release
+	}
+	return len(b), nil
+}
+
+// A goroutine of a lease that was given up, waking from a log line that blocked, does not lose the next lease.
+func TestLateLossAfterDropName(t *testing.T) {
+	old := LeaseWatchEvery
+	LeaseWatchEvery = 50 * time.Millisecond
+	t.Cleanup(func() { LeaseWatchEvery = old }) // after Close: registered before the endpoint
+	f := newFixture(t, "a")
+	e := f.client(t, "a")
+	ctx := context.Background()
+	stuck := stuckLog{make(chan struct{}), make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(stuck.release) }) }
+	t.Cleanup(release)
+	e.log = log.New(stuck, "", 0)
+	if err := e.TakeName(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := e.leaseDone
+	kv := putLease(t, f, tkey("a"), leaseValue{Instance: "other", Host: "h", PID: "1", Since: "x"})
+	select {
+	case <-stuck.hit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the other holder was not seen")
+	}
+	e.DropName()
+	if err := kv.Delete(ctx, tkey("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.TakeName(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keeping, stop := context.WithCancel(ctx)
+	defer stop()
+	kept := make(chan error, 1)
+	go func() { kept <- e.KeepName(keeping) }()
+
+	release()
+	select {
+	case <-first: // the first lease's goroutines have ended, so its loss was reported
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first lease's goroutines did not end")
+	}
+	select {
+	case err := <-kept:
+		t.Fatalf("KeepName ended: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if e.leaseGone.Load() {
+		t.Fatal("the new lease counts as lost")
+	}
+	wantHolds(t, f, e)
+	stop()
+	if err := <-kept; err != nil {
+		t.Fatal(err)
 	}
 }

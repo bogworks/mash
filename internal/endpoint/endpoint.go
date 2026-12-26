@@ -99,6 +99,8 @@ type Endpoint struct {
 	leaseCancel context.CancelFunc
 	leaseDone   chan struct{}
 	leaseLost   chan error
+	// giveUpLease makes a loss that the current lease's goroutines report from now on count for nothing (keepLease).
+	giveUpLease func()
 	// leaseGone: this endpoint's own lease is lost (a failed refresh, or the watch saw another holder). From then on no
 	// message of any stream is delivered or acknowledged by it (mayAck, dropUnleased, dropHeld): JetStream redelivers
 	// it all to the new holder.
@@ -712,6 +714,9 @@ func (e *Endpoint) DropName() {
 // dropLease gives the lease back and forgets it, with the identity it was taken as.
 func (e *Endpoint) dropLease() {
 	e.stopLease()
+	if e.giveUpLease != nil {
+		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
+	}
 	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
 	e.session = SessionIdent{}
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
@@ -909,15 +914,28 @@ func (e *Endpoint) dropOwnLease() {
 // leaseLost, which Run watches.
 func (e *Endpoint) keepLease() {
 	ctx, cancel := context.WithCancel(context.Background())
-	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, make(chan struct{}), make(chan error, 1)
+	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
+	done, lost := make(chan struct{}), make(chan error, 1)
+	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, done, lost
+	var mu sync.Mutex // so that no loss is stored once givenUp is set
+	givenUp := false
+	e.giveUpLease = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		givenUp = true
+	}
 	var watching sync.WaitGroup
 	// lose marks the lease lost once, whoever saw it first: no more delivery or acks from this instant, the refresh and
 	// the watch stop, and Run is told.
 	lose := func(err error) {
-		e.leaseGone.Store(true)
-		select {
-		case e.leaseLost <- err:
-		default:
+		mu.Lock()
+		defer mu.Unlock()
+		if !givenUp {
+			e.leaseGone.Store(true)
+			select {
+			case lost <- err:
+			default:
+			}
 		}
 		cancel()
 	}
@@ -928,7 +946,7 @@ func (e *Endpoint) keepLease() {
 		e.watchLease(ctx, e.key, lose)
 	}()
 	go func() {
-		defer close(e.leaseDone)
+		defer close(done)
 		defer watching.Wait()
 		defer cancel()
 		t := time.NewTicker(LeaseRefresh)
@@ -944,6 +962,9 @@ func (e *Endpoint) keepLease() {
 		}
 		defer stopLater()
 		write := func() bool {
+			if ctx.Err() != nil { // the lease may have been given up, and the next one taken
+				return false
+			}
 			stopLater()
 			lastWrite = wakingClock()
 			if err := e.refreshLease(ctx); err != nil {
@@ -1000,6 +1021,9 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			return
 		case <-t.C:
 		}
+		if ctx.Err() != nil { // both may have been ready, and the lease bucket may be gone
+			return
+		}
 		gctx, cancel := context.WithTimeout(ctx, LeaseWatchEvery*3)
 		cur, err := e.leaseKV.Get(gctx, key)
 		cancel()
@@ -1025,6 +1049,9 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 // name (ours expired); that is fatal. Transport errors are retried next tick.
 func (e *Endpoint) refreshLease(ctx context.Context) error {
 	e.waking.reconcile(ctx)
+	if ctx.Err() != nil {
+		return nil // the lease was given up meanwhile
+	}
 	e.startPruneAsked(time.Now())
 	return e.refreshKey(ctx, e.key, &e.leaseRev)
 }
