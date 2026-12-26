@@ -359,6 +359,29 @@ func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
 	}
 }
 
+// A join file that is to be replaced is not written over when another file is there by the time of the write.
+func TestEndpointReissuePublicKeyReplacesOnlyTheFileItSaw(t *testing.T) {
+	h := newFleetEnv(t)
+	var on sap.Address
+	renewedFake(t, h, &on)
+	a := ad("pk-changed")
+	on = a
+	args, out, _ := stoppedPublicKeyReissue(t, h, a)
+	if so, se, code := h.run("endpoint", "renew", a.String(), "--wait", "5s"); code != 0 {
+		t.Fatalf("renew: %d %q %q", code, so, se)
+	}
+	const other = "somebody's notes\n"
+	epAfterEnroll = func() { mustWrite(t, out, []byte(other)) }
+	t.Cleanup(func() { epAfterEnroll = nil })
+	so, se, code := h.run(args...)
+	if code != 1 || so != "" || !strings.Contains(flat(se), "appeared while the command ran") {
+		t.Errorf("%d %q %q", code, so, se)
+	}
+	if got := string(mustRead(t, out)); got != other {
+		t.Errorf("the other file was written over: %q", got)
+	}
+}
+
 // A file at --out is only ever replaced when the marker names the key and the address, the file holds a credential of
 // both, and the key is still the endpoint's. Any other file is refused, and nothing changes.
 func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
@@ -838,8 +861,12 @@ func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
 			if c.signed {
 				rev = h.issueRevision(pub)
 			}
+			baks := bakFiles(t, out)
 			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
 				t.Fatalf("dry run: %d %q %q", code, so, se)
+			}
+			if got := bakFiles(t, out); !slices.Equal(got, baks) {
+				t.Errorf("the dry run made a backup: %v", got)
 			}
 			so, se, code := h.run(args...)
 			if code != 0 || strings.Contains(so, "no longer work") || !gone(t, out+".pending") {
@@ -853,7 +880,16 @@ func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
 				if r := h.issueRevision(pub); r != rev || !bytes.Equal(got, was) {
 					t.Errorf("signed again: record %d, was %d", r, rev)
 				}
+				if got := bakFiles(t, out); !slices.Equal(got, baks) {
+					t.Errorf("the rerun made a backup: %v, was %v", got, baks)
+				}
 				return
+			}
+			// The file from before is kept beside the new one, and said (ADR 0304).
+			if got := bakFiles(t, out); len(baks) != 0 || len(got) != 1 || !bytes.Equal(mustRead(t, got[0]), was) {
+				t.Errorf("backups: %v, before the rerun %v", got, baks)
+			} else if !strings.Contains(flat(se), flat("backed up "+out+" to "+got[0])) {
+				t.Errorf("the backup is not said: %q", se)
 			}
 			uc := userJWTOf(t, out)
 			rec, ok := h.issued()[pub]

@@ -576,7 +576,7 @@ type epLooked struct {
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
 	written  bool      // the join file already holds this key: an earlier run wrote it and was stopped
 	iat      int64     // of the credential in that file
-	existed  bool      // a file is at the join file's path, with no pending file: it is backed up, then the new one written
+	existed  bool      // the file at the join file's path is backed up, then the new one written (ADR 0296, ADR 0304)
 	replace  bool      // it holds this key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
@@ -663,7 +663,8 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			iat, ours := epMarkedJoin(outPath, pub, addr)
 			switch {
 			case resume && ours:
-				// A restore that was stopped before it recorded the key left an older file: it is signed again.
+				// A restore that was stopped before it recorded the key did not write this file: it is from before, so it
+				// is backed up and a new one is signed and written (ADR 0304).
 				recorded := true
 				if _, restore := epMarkerMatches(outPath, pub, addr); restore {
 					var err error
@@ -675,7 +676,11 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 						return k, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
 					}
 				}
-				k.iat, k.written = iat, recorded && enroll.IssuedLater(iat, k.cutoff)
+				if !recorded {
+					k.existed = true
+					break
+				}
+				k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
 				k.replace = !k.written
 			case !k.existed:
 				return k, appearedFail(outPath)
@@ -1250,8 +1255,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	var werr error
 	bak := "" // where the file that was at the output path went
 	// The creds file of the config folder is replaced in place, after epCheckCreds, and so is the join file of a killed
-	// run (written, replace). Any other join file is moved aside first, and the new one is written only where there is
-	// none.
+	// run (written, replace). Any other join file (existed) is moved aside first, and the new one is written only where
+	// there is none.
 	if k.existed {
 		bak, werr = epBackupExisting(outPath)
 	}
@@ -1266,6 +1271,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	default:
 		if epAfterEnroll != nil {
 			epAfterEnroll()
+		}
+		if replace {
+			// Only the file that look saw is written over, not another one that is there now.
+			iat, ours := epMarkedJoin(outPath, res.PublicKey, addr)
+			replace = ours && iat == k.iat
 		}
 		if j := r.base.withJWT(addr.String(), res.JWT); replace {
 			werr = epReplaceJoin(j, outPath, marker)
