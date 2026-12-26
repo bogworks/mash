@@ -1,0 +1,53 @@
+package endpoint
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/bogworks/mash/internal/delivery"
+)
+
+var _ delivery.Core = (*Endpoint)(nil)
+
+// Refuse records that message seq from sender is refused (not with NoRecords) and writes it to the log. An error means
+// the refusal is not recorded.
+func (e *Endpoint) Refuse(seq uint64, sender, reason string) error {
+	var err error
+	if !e.noRecords {
+		_, err = e.recordRefusal(seq)
+	}
+	e.logUnshown("refused", "refusal", seq, sender, reason, err)
+	return err
+}
+
+// Drop records that message seq from sender is acknowledged without being shown (not with NoRecords) and writes it to
+// the log. An error means the drop is not recorded.
+func (e *Endpoint) Drop(seq uint64, sender, reason string) error {
+	var err error
+	if !e.noRecords {
+		err = e.recordDropped(seq)
+	}
+	e.logUnshown("dropped", "drop", seq, sender, reason, err)
+	return err
+}
+
+// logUnshown writes the one log line of a message that is not shown. sender is what the message claims.
+func (e *Endpoint) logUnshown(done, record string, seq uint64, sender, reason string, err error) {
+	line := fmt.Sprintf("%s message %d from %s: %s", done, seq, refusedSender(sender), oneLine(reason))
+	if err != nil {
+		line += fmt.Sprintf("; the %s could not be recorded: %v", record, err)
+	}
+	e.log.Print(line)
+}
+
+// Confirm acknowledges m once the lease is confirmed held. An endpoint that never took its name confirms nothing: the
+// lease check of the commands' own acknowledgements lets such an endpoint through, so it is not enough here.
+func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
+	if e.leaseKV == nil {
+		return fmt.Errorf("mash: %s does not hold its name; the message is not acknowledged", e.Display())
+	}
+	if !e.mayAck(pending{}) {
+		return fmt.Errorf("mash: %s's name is not confirmed held; the message is not acknowledged", e.Display())
+	}
+	return m.DoubleAck(ctx)
+}

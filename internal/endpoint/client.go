@@ -56,12 +56,27 @@ type ClientOptions struct {
 	// connection also never signs in with another user key than the one it was opened with, which signs its mail. It
 	// keeps nothing to publish while it is cut off, and its callbacks keep its state (Down, Disconnected, ConnState).
 	IgnoreAuthErrorAbort bool
-	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
+	// Log is where the endpoint reports what it does by itself; nil: nowhere. The endpoint writes to no other place.
 	Log *log.Logger
+	// PlainLog is for the reports that the commands print without the endpoint's name: what the NATS client reports by
+	// itself, and the warning about a shared launch token. nil: Log.
+	PlainLog *log.Logger
+	// VerifyDiscovery turns on the S5 checks of discovery for this endpoint (REQ-016, TO-12): presence and the
+	// recipient discovery of prompt accept an answer only when it accepts it, and count the ones that fail. nil: off.
+	VerifyDiscovery VerifyFunc
+	// BeforeAck, when set, is called just before a mail that a hook has drained is acknowledged. `mash serve` sets it
+	// for its crash tests.
+	BeforeAck func(seq uint64)
 	// EndDiscoveryWithContext ends the wait for a prompt's recipient when the caller's context does. Without it the
 	// wait lasts up to 2 s whatever the context says, as `mash prompt` always had it. It works with verified discovery
 	// only (EnableVerifiedDiscovery).
 	EndDiscoveryWithContext bool
+	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
+	// state directory is an error.
+	NoRecords bool
+	// Version and Commit are the build this endpoint reports, in its service registration and its lease. An empty
+	// Version: both are the process's, CurrentVersion and CurrentCommit. A Version must be valid SemVer.
+	Version, Commit string
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool

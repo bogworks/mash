@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -778,26 +777,12 @@ func (e *Endpoint) streamHasHeadroom(ctx context.Context) bool {
 	return e.delivery.headOK
 }
 
-// ackDrained acks a message a hook has shown. Under the before-ack failpoint it does not: see failpointBeforeAck.
+// ackDrained acks a message a hook has shown. ClientOptions.BeforeAck is called first.
 func (e *Endpoint) ackDrained(p pending) {
 	if e.failBeforeAck != nil {
 		e.failBeforeAck(p.mail.Seq)
 	}
 	e.ack(p)
-}
-
-// failpointBeforeAck is a test-only hook: when MASH_SERVE_FAILPOINT is "before-ack", serve says so on stderr as it
-// is about to ack a message a hook has drained, and blocks there for good, so a test can SIGKILL it with the message
-// shown but unacked. It is read once, when the endpoint opens; nil (the production path) costs one nil check. Never
-// set outside the crash tests.
-func failpointBeforeAck(env string) func(seq uint64) {
-	if env != "before-ack" {
-		return nil
-	}
-	return func(seq uint64) {
-		fmt.Fprintf(os.Stderr, "mash serve: failpoint before-ack #%d\n", seq)
-		select {}
-	}
 }
 
 // ackTimeout bounds the wait for the server to confirm an ack.

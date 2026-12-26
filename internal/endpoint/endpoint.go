@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -70,7 +71,8 @@ type Endpoint struct {
 
 	// duplicateWindow overrides store.InboxDuplicateWindow for the seen set (tests that shorten the stream's window).
 	duplicateWindow time.Duration
-	endDiscovery    bool // ClientOptions.EndDiscoveryWithContext
+	endDiscovery    bool   // ClientOptions.EndDiscoveryWithContext
+	version, commit string // ClientOptions.Version and Commit; read with build
 
 	cfg config.Config
 	// leaseMayBeStored is set once a lease write may have been stored: a lease with this instance can then be its own.
@@ -89,6 +91,9 @@ type Endpoint struct {
 	self    store.Record
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
+
+	// noRecords is ClientOptions.NoRecords.
+	noRecords bool
 
 	instance string // this process's id (lease holder, SAP instance)
 	// adopted: instance is the holder's (AdoptLaunchInstance).
@@ -178,6 +183,8 @@ type Endpoint struct {
 
 	// The test-only before-ack failpoint (hook.go): nil outside the crash tests.
 	failBeforeAck func(seq uint64)
+	plainLog      *log.Logger // ClientOptions.PlainLog; never nil on an opened endpoint
+	s5            *s5Hooks    // ClientOptions.VerifyDiscovery; set at open and not changed
 }
 
 // deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. It is the part that is
@@ -323,10 +330,11 @@ func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
 	id := e.session
+	version, commit := e.build()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
 		Since: time.Now().UTC().Format(time.RFC3339), Started: started.UTC().Format(time.RFC3339Nano), LaunchToken: e.cfg.LaunchToken,
-		Version: CurrentVersion(), Commit: CurrentCommit(), MCPSeen: unixRFC3339(e.mcpSeen.Load())}
+		Version: version, Commit: commit, MCPSeen: unixRFC3339(e.mcpSeen.Load())}
 	if n, ok := e.waking.snapshot(); ok {
 		lv.WakingPending, lv.WakingPendingAt = n, wakingClock().UTC().Format(time.RFC3339)
 	}
@@ -549,6 +557,14 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 			(*f)(err)
 		}
 	}
+	elog := opts.Log
+	if elog == nil {
+		elog = log.New(io.Discard, "", 0)
+	}
+	plain := opts.PlainLog
+	if plain == nil {
+		plain = elog
+	}
 	var more []nats.Option
 	var down *atomic.Pointer[connState] // nil: the commands' connection, which is asked for its state
 	creds := natsauth.UserCredentials(cfg.Creds)
@@ -570,11 +586,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectJitter(5*time.Second, 5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			l := opts.Log
-			if l == nil {
-				l = log.New(os.Stderr, "mash: ", 0)
-			}
-			l.Printf("nats: %v", err)
+			plain.Printf("nats: %v", err)
 			refs.note(err)
 			if isAuthFailure(err) {
 				call(err)
@@ -593,13 +605,10 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	}
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
-	elog := opts.Log
-	if elog == nil {
-		elog = log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0)
-	}
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
-		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), endDiscovery: opts.EndDiscoveryWithContext,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
+		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
+		version: opts.Version, commit: opts.Commit,
 		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {
@@ -651,7 +660,13 @@ func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
 // OpenSession connects, checks the identity and takes the endpoint's lease as the session who, which may take it over
 // from an earlier serve of that same session (ADR 0092).
 func OpenSession(ctx context.Context, cfg config.Config, who SessionIdent) (*Endpoint, error) {
-	e, err := OpenClientWith(ctx, cfg, ClientOptions{FullDirectory: true, holding: true})
+	return OpenSessionWith(ctx, cfg, who, ClientOptions{})
+}
+
+// OpenSessionWith is OpenSession with the caller's options. It always loads the whole directory.
+func OpenSessionWith(ctx context.Context, cfg config.Config, who SessionIdent, opts ClientOptions) (*Endpoint, error) {
+	opts.FullDirectory, opts.holding = true, true
+	e, err := OpenClientWith(ctx, cfg, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +853,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			}
 			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && !e.warnedToken {
 				e.warnedToken = true
-				fmt.Fprintln(os.Stderr, "mash: MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
+				e.plainLog.Print("MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
 			}
 			held.Host, held.PID, held.Since = lv.Host, lv.PID, lv.Since
 			held.SameSession = e.sameSession(lv)

@@ -16,8 +16,8 @@
 //
 // The names come first: so far only OptionsFromEnv, Open, Hold, Send, Ask, Who, Close and the Error of an UncertainError
 // work, and every other call panics. Until Receive works, mail stays in the mailbox, and a renewal that the administrator
-// sends by mail is not taken. Warnings about the configuration still go to standard error. The package becomes
-// public, at the root of the module, when the mash commands run on it (ADR 0300).
+// sends by mail is not taken. The package becomes public, at the root of the module, when the mash commands run on it
+// (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -56,9 +56,14 @@ type Options struct {
 	nameRule *namerule.Rule // the configuration's, from OptionsFromEnv; Open applies it as the mash command does
 	// The configuration's time limits, from OptionsFromEnv, for a call whose context has no deadline; 0: the defaults.
 	openTimeout, callTimeout time.Duration
+	// What OptionsFromEnv has to warn of; Open writes it to Log.
+	configWarnings []string
 }
 
 // OptionsFromEnv is the settings the mash command would use: config.json, then the MASH_* variables.
+//
+// It prints nothing. What the command would warn of, a config.json that every user can write, is kept in the Options,
+// and Open writes it to Options.Log. With a nil Log it is not shown.
 func OptionsFromEnv() (Options, error) { return optionsFromEnv() }
 
 // Endpoint is one connected endpoint.

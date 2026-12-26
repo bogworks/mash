@@ -2,4 +2,4 @@
 
 package config
 
-func checkConfigMode(string) {}
+func checkConfigMode(string, func(string, ...any)) {}

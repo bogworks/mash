@@ -1,6 +1,8 @@
 package endpoint
 
 import (
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,8 +10,9 @@ import (
 	"time"
 )
 
-// With no ClientOptions.Log the endpoint reports on standard error, as the commands do.
-func TestClientWithoutLogReportsOnStandardError(t *testing.T) {
+// The core prints nothing by itself: with no ClientOptions.Log nothing reaches standard error, and what the NATS client
+// reports goes to PlainLog.
+func TestClientPrintsOnlyThroughItsLoggers(t *testing.T) {
 	f := newFixture(t, "a")
 	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
 	if err != nil {
@@ -21,24 +24,44 @@ func TestClientWithoutLogReportsOnStandardError(t *testing.T) {
 		os.Stderr = was
 		_ = file.Close()
 	})
-	ep := f.leanClient(t, "a", ClientOptions{})
-	if ep.log.Writer() != file || ep.log.Prefix() != "mash["+ep.cfg.DisplayName()+"]: " {
-		t.Errorf("the endpoint's logger has prefix %q", ep.log.Prefix())
+	silent := f.leanClient(t, "a", ClientOptions{})
+	if silent.log.Writer() != io.Discard || silent.plainLog.Writer() != io.Discard {
+		t.Error("an endpoint with no Log does not discard")
 	}
+	reports := make(lineChan, 8)
+	ep := f.leanClient(t, "a", ClientOptions{PlainLog: log.New(reports, "mash: ", 0)})
 	// Refused by the permissions, which only the connection's error handler hears of.
-	if err := ep.nc.Publish("agents.mail.another.x.y", nil); err != nil {
-		t.Fatal(err)
-	}
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		raw, err := os.ReadFile(file.Name())
-		if err != nil {
+	for _, e := range []*Endpoint{silent, ep} {
+		if err := e.nc.Publish("agents.mail.another.x.y", nil); err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(string(raw), "mash: nats: ") && strings.HasSuffix(string(raw), "\n") {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatalf("standard error: %q", raw)
+		if err := e.nc.Flush(); err != nil {
+			t.Fatal(err)
 		}
 	}
+	select {
+	case line := <-reports:
+		if !strings.HasPrefix(line, "mash: nats: ") {
+			t.Errorf("PlainLog got %q", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PlainLog got nothing")
+	}
+	raw, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 0 {
+		t.Errorf("standard error: %q", raw)
+	}
+}
+
+type lineChan chan string
+
+func (c lineChan) Write(p []byte) (int, error) {
+	select {
+	case c <- string(p):
+	default:
+	}
+	return len(p), nil
 }
