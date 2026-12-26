@@ -549,6 +549,50 @@ func TestEndpointPendingThatAppearsKeepsTheOutput(t *testing.T) {
 	}
 }
 
+// A --public-key reissue clears an earlier rotation marker at <out>.pending and nothing else there.
+func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
+	other := func(t *testing.T) []byte {
+		pub, _, _ := epKey(t, t.TempDir(), "old")
+		return epMarker(pub, ad("marked"), false)
+	}
+	for name, c := range map[string]struct {
+		held   func(*testing.T) []byte
+		marker bool
+	}{
+		"staged seed":    {func(*testing.T) []byte { return []byte(seedOf(nkeys.CreateUser)) }, false},
+		"another file":   {func(*testing.T) []byte { return []byte("notes\n") }, false},
+		"earlier marker": {other, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			calls := fakeRevoke(t, nil)
+			a := ad("marked")
+			h.seed(a)
+			dir := t.TempDir()
+			p := filepath.Join(dir, "m.join")
+			_, pubFile, _ := epKey(t, dir, "new")
+			held := c.held(t)
+			mustWrite(t, p+".pending", held)
+			so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p, "--public-key", pubFile)
+			if c.marker {
+				if code != 0 {
+					t.Fatalf("%d %q %q", code, so, se)
+				}
+				return
+			}
+			if code != 1 || so != "" || !strings.Contains(flat(se), "cannot record the rotation") {
+				t.Errorf("%d %q %q", code, so, se)
+			}
+			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {
+				t.Errorf("the file was removed or changed: %v", err)
+			}
+			if len(*calls) != 0 {
+				t.Error("something was revoked")
+			}
+		})
+	}
+}
+
 // A reissue that was stopped leaves a creds file with the old key beside <out>.pending: a create that finds them
 // refuses the creds file and changes neither.
 func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {

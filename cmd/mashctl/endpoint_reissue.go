@@ -320,6 +320,25 @@ func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
 }
 
+// epIsMarker reports whether <outPath>.pending is a rotation marker of addr, to whatever key.
+func epIsMarker(outPath string, addr sap.Address) bool {
+	fi, err := os.Lstat(outPath + ".pending")
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	b, err := os.ReadFile(outPath + ".pending")
+	if err != nil {
+		return false
+	}
+	defer clear(b)
+	pub, _, _ := bytes.Cut(b, []byte("\n"))
+	if !nkeys.IsValidPublicUserKey(string(pub)) {
+		return false
+	}
+	ok, _ := epMarkerMatches(outPath, string(pub), addr)
+	return ok
+}
+
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
 // revokes nothing then, so old credentials would stay usable. Two exceptions go on: the restore case, when the key's
 // issue record is missing or has a malformed issued_at (giving the current key records it again), and a verified
@@ -767,8 +786,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epBeforeMarkerWrite()
 		}
 		// With a file at the join file's path there was no pending file, so there is no marker to clear: one that is
-		// there now is another run's, and the write below refuses.
-		if !k.existed {
+		// there now is another run's, and the write below refuses. It refuses also where the file is not a rotation
+		// marker of this address (a staged seed, say), which stays.
+		if !k.existed && epIsMarker(outPath, addr) {
 			os.Remove(marker)
 		}
 		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
