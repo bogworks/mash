@@ -1242,7 +1242,8 @@ func (e *Endpoint) ClientState() (up bool, reconnects uint64) {
 
 // KeepName is for a holder of the name that does not Run: it keeps the directory current until ctx ends (nil) or the name
 // is lost (why, as Run returns it). Call it after TakeName has returned. Only one of Run and KeepName may be used, one
-// call at a time; DropName may not run beside it.
+// call at a time; DropName may not run beside it. A loss is returned at once, while the directory poller, told to end,
+// may still be running.
 func (e *Endpoint) KeepName(ctx context.Context) error {
 	lost := e.leaseLost
 	ctx, cancel := context.WithCancel(ctx)
@@ -1250,19 +1251,16 @@ func (e *Endpoint) KeepName(ctx context.Context) error {
 	polled := make(chan struct{})
 	every := DirectoryPoll // read here, as in Run
 	go func() { e.pollDirectory(ctx, every); close(polled) }()
-	// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
-	defer func() {
-		cancel()
+	select {
+	case <-ctx.Done():
+		// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
 		select {
 		case <-polled:
 		case <-time.After(leaseStopWait):
 		}
-	}()
-	select {
-	case <-ctx.Done():
 		return nil
 	case err := <-lost:
-		return err
+		return err // not waited for: the caller stops answering for the name
 	}
 }
 
