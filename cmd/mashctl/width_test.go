@@ -251,11 +251,15 @@ func TestEndpointRefusalsRelativeSpacedPath(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	kept := filepath.Join(dir, "far.seed") // never replaced: it holds a seed
+	if err := os.WriteFile(kept, []byte(aSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rawStderr = true
 	t.Cleanup(func() { rawStderr = false })
 	for _, verb := range []string{"create", "reissue"} {
-		_, se, code := h.run("endpoint", verb, ad("far").String(), "--out", file)
-		if code != 1 || se != "error: the file already exists\n  "+file+"\n" {
+		_, se, code := h.run("endpoint", verb, ad("far").String(), "--out", kept)
+		if code != 1 || se != "error: the file already exists\n  "+kept+"\n" {
 			t.Errorf("%s --out: %d %q", verb, code, se)
 		}
 		_, se, code = h.run("endpoint", verb, ad("far").String(), "--public-key", file, "--out", "new.join")
@@ -273,7 +277,7 @@ func TestEndpointCreateExistsSpacedPath(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(aSeed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// the folds kept: what is asserted is where the lines break, which the unfolded text would hide
@@ -296,6 +300,20 @@ func TestEndpointCreateExistsSpacedPath(t *testing.T) {
 	}
 	if code != 1 || se != "" || len(got) != 1 || got["error"] != file+" already exists" {
 		t.Errorf("json: %d %q %q", code, so, se)
+	}
+}
+
+// The backup note of a wide path puts each path on a line of its own (standing order 18).
+func TestBackupNoteSpacedPath(t *testing.T) {
+	var short, long bytes.Buffer
+	noteBackup(&short, "a.join", "a.join.bak.20261224T000000Z")
+	if got, want := short.String(), "backed up a.join to a.join.bak.20261224T000000Z\n"; got != want {
+		t.Errorf("short: %q", got)
+	}
+	bak := spaced + ".bak.20261224T000000Z"
+	noteBackup(&long, spaced, bak)
+	if got, want := long.String(), "backed up\n  "+spaced+"\n  to\n  "+bak+"\n"; got != want {
+		t.Errorf("long: %q", got)
 	}
 }
 
