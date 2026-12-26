@@ -2,10 +2,13 @@ package natsauth_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/natsauth"
@@ -55,5 +58,65 @@ func TestCheckCredsNamesOperatorModeJWT(t *testing.T) {
 				t.Fatalf("IdentityFromCreds: %v", err)
 			}
 		})
+	}
+}
+
+func TestUserCredentialsOf(t *testing.T) {
+	acct, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint := func() (creds []byte, user string) {
+		t.Helper()
+		kp, err := nkeys.CreateUser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err = kp.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed, err := kp.Seed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := jwt.NewUserClaims(user).Encode(acct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		creds, err = jwt.FormatUserConfig(tok, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return creds, user
+	}
+	path := filepath.Join(t.TempDir(), "x.creds")
+	write := func(creds []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, creds, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine, user := mint()
+	other, _ := mint()
+
+	write(mine)
+	var o nats.Options
+	if err := natsauth.UserCredentialsOf(path, user)(&o); err != nil {
+		t.Fatal(err)
+	}
+	write(other)
+	_, err = o.UserJWT()
+	if !errors.Is(err, natsauth.ErrOtherUser) {
+		t.Fatalf("another user's file: %v", err)
+	}
+	if s := err.Error(); !strings.Contains(s, path) {
+		t.Errorf("%q does not name the file", s)
+	} else if strings.Contains(s, "eyJ") {
+		t.Error("the error shows the JWT")
+	}
+	write(mine)
+	if _, err := o.UserJWT(); err != nil {
+		t.Errorf("the own file again: %v", err)
 	}
 }

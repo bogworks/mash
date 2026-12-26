@@ -906,6 +906,12 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, serr
 	}
 
+	// otherRun is the refusal when another run changed the output or the staged key since this one read them.
+	otherRun := func() (epTarget, epResult, error) {
+		return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
+			WithWrap().WithHint(t.again)
+	}
+
 	// The generation of the policy in force is read once, before anything is staged or recorded.
 	gen, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys)
 	if err != nil {
@@ -929,6 +935,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return fail("write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
 		}
 		defer clear(seed)
+		// The key this run read was judged above; another one, or a new one because the file went, is not used. The
+		// output's lock keeps another mashctl run from doing that; something else may still.
+		if pendingKey != "" && pub != pendingKey {
+			if madePending {
+				epRemovePending(outPath, addr, t.join, pub, true)
+			}
+			return otherRun()
+		}
 		// A pending file that appeared since the command looked is another run's: beside it the output is not replaced.
 		if outExisted && pendingKey == "" && !madePending {
 			return fail("file_exists", fmt.Sprintf("%s already exists", echo.Path(outPath)))

@@ -2,14 +2,19 @@ package mash
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -58,20 +63,24 @@ func fromEnv(t *testing.T) Options {
 func TestOptionsFromEnv(t *testing.T) {
 	_, dir := emptyEnv(t)
 	writeConfig(t, dir, map[string]any{"endpoint": alice, "servers": []string{"tls://a:4222", "tls://b:4222"},
-		"ca": "ca.pem", "tls_cert": "/c.pem", "tls_key": "/k.pem", "accept_unverified": true})
+		"ca": "ca.pem", "tls_cert": "/c.pem", "tls_key": "/k.pem", "accept_unverified": true,
+		"open_timeout": "3s", "call_timeout": "4s"})
 	want := Options{Address: alice, Servers: []string{"tls://a:4222", "tls://b:4222"},
-		Credentials: filepath.Join(dir, alice+".creds"), CA: filepath.Join(dir, "ca.pem"), Cert: "/c.pem", Key: "/k.pem"}
+		Credentials: filepath.Join(dir, alice+".creds"), CA: filepath.Join(dir, "ca.pem"), Cert: "/c.pem", Key: "/k.pem",
+		openTimeout: 3 * time.Second, callTimeout: 4 * time.Second}
 	if got := fromEnv(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("config.json:\n got %+v\nwant %+v", got, want)
 	}
 
 	for k, v := range map[string]string{"MASH_ENDPOINT": bob, "MASH_SERVER": "nats://c:4222, nats://d:4222",
 		"MASH_CREDS": "/bob.creds", "MASH_CA": "/ca2.pem", "MASH_TLS_CERT": "/c2.pem", "MASH_TLS_KEY": "/k2.pem",
-		"MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION": "1", "MASH_LAUNCH_TOKEN": "not a token!"} {
+		"MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION": "1", "MASH_LAUNCH_TOKEN": "not a token!",
+		"MASH_OPEN_TIMEOUT": "5s", "MASH_CALL_TIMEOUT": "6s"} {
 		t.Setenv(k, v)
 	}
 	want = Options{Address: bob, Servers: []string{"nats://c:4222", "nats://d:4222"}, Credentials: "/bob.creds",
-		CA: "/ca2.pem", Cert: "/c2.pem", Key: "/k2.pem", DangerouslySkipEncryption: true}
+		CA: "/ca2.pem", Cert: "/c2.pem", Key: "/k2.pem", DangerouslySkipEncryption: true,
+		openTimeout: 5 * time.Second, callTimeout: 6 * time.Second}
 	if got := fromEnv(t); !reflect.DeepEqual(got, want) {
 		t.Errorf("variables:\n got %+v\nwant %+v", got, want)
 	}
@@ -101,6 +110,26 @@ func TestOptionsFromEnvInstalled(t *testing.T) {
 	fails("MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION")
 }
 
+// Open and the endpoint it makes use the configuration's time limits, and the defaults without them.
+func TestOpenTimeouts(t *testing.T) {
+	d := start(t, testenv.Options{})
+	o, _ := d.add(t, alice)
+	if e := openOK(t, o); e.callTimeout != config.DefaultCallTimeout {
+		t.Errorf("call timeout %v", e.callTimeout)
+	}
+	o.callTimeout = 7 * time.Second
+	if e := openOK(t, o); e.callTimeout != 7*time.Second {
+		t.Errorf("call timeout %v", e.callTimeout)
+	}
+	silent := listen(t, func(net.Conn) {})
+	o.Servers, o.openTimeout = []string{"nats://" + silent}, time.Second
+	began := time.Now()
+	openFails(t, context.Background(), o, ErrUnreachable)
+	if took := time.Since(began); took > 8*time.Second {
+		t.Errorf("open_timeout of 1s: Open took %v", took)
+	}
+}
+
 // The options from the environment carry the name rule, and opening writes no file.
 func TestOpenFromEnv(t *testing.T) {
 	d := start(t, testenv.Options{})
@@ -119,8 +148,20 @@ func TestOpenFromEnv(t *testing.T) {
 
 	files := func() (out []string) {
 		for _, root := range []string{home, state, cwd} {
-			err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
-				out = append(out, p)
+			err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				var body []byte
+				if !entry.IsDir() {
+					body, err = os.ReadFile(p)
+				}
+				// A hash: a failure must not print what a credentials file holds.
+				out = append(out, fmt.Sprintf("%s %v %x", p, info.Mode(), sha256.Sum256(body)))
 				return err
 			})
 			if err != nil {
