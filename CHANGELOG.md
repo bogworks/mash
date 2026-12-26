@@ -12,7 +12,7 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ### Upgrading
 
-**The administrator does one step first, before any session is updated.** From 0.6.6 on, mash uses the record of an endpoint only if the administrator's account key signed it, so that nobody can pass as another endpoint by replacing its record. The records you have are not signed yet, and a session on 0.6.6 has no mail until they are. Sessions on 0.6.5 keep working meanwhile. On the machine where you run `mashctl`: finish any interrupted `endpoint create`, `reissue` or `delete`, install 0.6.6, and run `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6` once. Then update every session; do not leave one on 0.6.5. Do not use a 0.6.5 `mashctl` afterwards: it removes the signature of each record it writes. The [compatibility page](https://github.com/bogworks/mash/blob/v0.6.6/docs/compatibility.md#upgrading-from-065-to-066) has all the steps, also for a machine without Go.
+**The administrator does one step first, before any session is updated.** From 0.6.6 on, mash uses the record of an endpoint only if the administrator's account key signed it, so that nobody can pass as another endpoint by replacing its record. The records you have are not signed yet, and a session on 0.6.6 has no mail until they are. Sessions on 0.6.5 keep working meanwhile. On the machine where you run `mashctl`: finish any interrupted `endpoint create`, `reissue` or `delete`, install 0.6.6, and run `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6` once. After signing, restart any 0.6.6 session that is already running; it gets no mail until then. Then update every session; do not leave one on 0.6.5. Do not use a 0.6.5 `mashctl` afterwards: it removes the signature of each record it writes. The [compatibility page](https://github.com/bogworks/mash/blob/v0.6.6/docs/compatibility.md#upgrading-from-065-to-066) has all the steps, also for a machine without Go.
 
 ### Fixed
 
@@ -24,7 +24,7 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 - **Someone who held the credentials of one endpoint could stop another endpoint's mailbox with a malformed message, and it stayed stopped after a restart.** mash now refuses such a message and goes on. ([#3066](https://github.com/bogworks/mash/pull/3066))
 - **Someone who held the credentials of one endpoint could keep sessions from starting with an entry under an impossible name, and stop `mashctl` commands.** mash now passes over such entries, and `mashctl doctor` counts them. ([#3066](https://github.com/bogworks/mash/pull/3066))
 
-Known issues: 30 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
+Known issues: 32 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.5...v0.6.6), [verify your download](https://github.com/bogworks/mash/blob/v0.6.6/docs/install.md#verify-what-you-download)
 
 ## [0.6.5] - 2026-12-22
