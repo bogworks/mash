@@ -40,44 +40,42 @@ func (r lookupHook) LookupAll(ctx context.Context, account string, expect int) (
 }
 
 // takeLockDuringReads makes the nth real revocation lose the name lock of addr to another administrator after
-// the command's last check of its own and before apply.RevokeUsers pushes: while that reads the account record, or
-// when it asks for the revocation time between its two reads. free ends the other administrator's lock; taken says whether the lock was taken at all.
+// the command's last check of its own and before apply.RevokeUsers pushes: while that reads the account record. free
+// ends the other administrator's lock; taken says whether the lock was taken at all.
 func (w againWorld) takeLockDuringReads(addr sap.Address, nth int) (free func(), taken *bool) {
 	w.t.Helper()
 	kv := partialKV(w.t, w.confWorld, store.LeaseBucket)
 	key := "limits-lock." + addr.Flat()
 	taken = new(bool)
 	count := 0
-	lose := func(at time.Time) func() time.Time {
+	// lose counts one revocation and makes its reads of the account record take the lock when it is the nth; the
+	// caller runs the returned func when the revocation is over.
+	lose := func() (restore func()) {
 		count++
 		mine := count == nth
-		return func() time.Time {
-			if mine && !*taken {
-				*taken = true
-				v := `{"owner":"other","until":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
-				if _, err := kv.Put(w.ctx, key, []byte(v)); err != nil {
-					w.t.Error(err)
+		resolver := accountResolver
+		accountResolver = func(nc *nats.Conn, servers int) apply.Resolver {
+			return lookupHook{resolver(nc, servers), func() {
+				if mine && !*taken {
+					*taken = true
+					v := `{"owner":"other","until":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+					if _, err := kv.Put(w.ctx, key, []byte(v)); err != nil {
+						w.t.Error(err)
+					}
 				}
-			}
-			return at
+			}}
 		}
+		return func() { accountResolver = resolver }
 	}
 	prev, prevAt := revokeUsers, revokeUsersAt
 	w.t.Cleanup(func() { revokeUsers, revokeUsersAt = prev, prevAt })
 	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time, check func(context.Context) error) (int, error) {
-		take, resolver := lose(time.Time{}), accountResolver
-		accountResolver = func(nc *nats.Conn, servers int) apply.Resolver {
-			return lookupHook{resolver(nc, servers), func() { take() }}
-		}
-		defer func() { accountResolver = resolver }()
+		defer lose()()
 		return revokeUserKeys(ctx, cfg, env, n, users, out, at, check)
 	}
 	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer, check func(context.Context) error) (int, error) {
-		var users []string
-		for u := range at {
-			users = append(users, u)
-		}
-		return revokeKeysAt(ctx, cfg, env, n, users, at, out, lose(time.Now()), check)
+		defer lose()()
+		return prevAt(ctx, cfg, env, n, at, out, check)
 	}
 	return func() {
 		if err := kv.Delete(w.ctx, key); err != nil {
@@ -106,7 +104,7 @@ func TestEndpointDeleteLosesTheLockBeforeThePush(t *testing.T) {
 	creds := w.keepCreds(againAlice)
 	free, taken := w.takeLockDuringReads(againAddr(t, againAlice), 1)
 	r := w.run("endpoint", "delete", againAlice, "--yes")
-	lostLockRun(t, r, *taken, lostLockText+"; nothing was revoked; the key is still valid; the delete stays pending until it is run again hint: mashctl endpoint delete "+againAlice)
+	lostLockRun(t, r, *taken, lostLockText+"; this run did not cancel the current key; the delete stays pending until it is run again hint: mashctl endpoint delete "+againAlice)
 	if !w.accepts(creds) {
 		t.Error("the key was cancelled")
 	}
@@ -137,7 +135,7 @@ func TestEndpointDeleteStoppedLosesTheLockBeforeThePush(t *testing.T) {
 	}
 	free, taken := w.takeLockDuringReads(againAddr(t, againAlice), 1)
 	r := w.run("endpoint", "delete", againAlice, "--yes")
-	lostLockRun(t, r, *taken, lostLockText+"; nothing was revoked; the delete stays pending until it is run again hint: mashctl endpoint delete "+againAlice)
+	lostLockRun(t, r, *taken, lostLockText+"; this run did not cancel the current key; the delete stays pending until it is run again hint: mashctl endpoint delete "+againAlice)
 	free()
 	w.do("endpoint", "delete", againAlice, "--yes")
 	if _, _, err := w.adm.UserOf(w.ctx, againAddr(t, againAlice)); !errors.Is(err, admin.ErrNoRecord) {
@@ -150,7 +148,7 @@ func TestEndpointDeleteStoppedLosesTheLockBeforeThePush(t *testing.T) {
 func TestEndpointDeleteFirstLosesTheLockBeforeThePush(t *testing.T) {
 	for nth, want := range map[int]string{
 		1: "; nothing was revoked hint: ",
-		2: "; only an earlier key was cancelled; the current key is still valid; the delete stays pending until it is run again hint: ",
+		2: "; only an earlier key was cancelled; this run did not cancel the current key; the delete stays pending until it is run again hint: ",
 	} {
 		t.Run(map[int]string{1: "earlier key", 2: "current key"}[nth], func(t *testing.T) {
 			w := newAgainWorld(t)
@@ -209,7 +207,7 @@ func TestEndpointReissueLosesTheLockBeforeThePush(t *testing.T) {
 			}
 			free, taken := w.takeLockDuringReads(againAddr(t, againAlice), 1)
 			r := w.run(args...)
-			lostLockRun(t, r, *taken, "enroll: the old key "+key[:8]+"... could not be cancelled, so the directory still names it: mash: "+lostLockText+
+			lostLockRun(t, r, *taken, "enroll: this run did not cancel the old key "+key[:8]+"...: mash: "+lostLockText+
 				"; the endpoint may be partly reissued hint: mashctl "+strings.Join(args, " "))
 			if w.key(againAlice) != key || !w.accepts(creds) {
 				t.Fatal("the key was changed or cancelled")
