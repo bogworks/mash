@@ -294,7 +294,7 @@ func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 }
 
 // epMarkedJoin reports whether the file at outPath is the join file of an earlier run for the supplied key pub: the
-// rotation marker names pub and addr, and the file holds a credential of both, issued at iat.
+// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat.
 func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
 	if marked, _ := epMarkerMatches(outPath, pub, addr); !marked {
 		return 0, false
@@ -304,7 +304,7 @@ func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
 		return 0, false
 	}
 	j, err := joinfile.Parse(raw)
-	if err != nil {
+	if err != nil || j.Address != addr.String() {
 		return 0, false
 	}
 	uc, err := jwt.DecodeUserClaims(j.UserJWT)
@@ -514,6 +514,7 @@ type epLooked struct {
 	gen      int       // the generation of the policy in force, 0 with none
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
 	written  bool      // the join file already holds this key: an earlier run wrote it and was stopped
+	iat      int64     // of the credential in that file
 	replace  bool      // it holds this key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
@@ -543,17 +544,10 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" && !r.noKey {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			rev, err := r.readToSign(addr, stagedPub)
-			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
-			if rerr != nil {
-				return k, epStagedUnknown(pending, rerr)
-			}
-			if unsure != epSure {
-				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
-				return k, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
-			}
-			if revoked {
-				return k, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
+			rev, rerr := r.readToSign(addr, stagedPub)
+			after, f := r.stagedRevokedFail(r.ctx, addr, stagedPub, pending, rev, rerr)
+			if f != nil {
+				return k, f
 			}
 			k.cutoff = after
 		}
@@ -566,7 +560,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 				if herr != nil || !staged || have != stagedPub {
 					return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
-				k.written = enroll.IssuedLater(iat, k.cutoff)
+				k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
 				k.replace = !k.written
 			}
 		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
@@ -592,7 +586,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			if !resume || !ours {
 				return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 			}
-			k.written = enroll.IssuedLater(iat, k.cutoff)
+			k.iat, k.written = iat, enroll.IssuedLater(iat, k.cutoff)
 			k.replace = !k.written
 		}
 		if resume {
@@ -673,6 +667,58 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		}
 	}
 	return k, nil
+}
+
+// stagedRevokedFail is epKeyRevokedFail for the staged key pub in the file pending.
+func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pending string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+	revoked, cutoff, unsure, err := epRevokedBy(ctx, r.adm, addr, pub, rev, rerr)
+	if err != nil {
+		return time.Time{}, epStagedUnknown(pending, err)
+	}
+	if unsure != epSure {
+		detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
+		return time.Time{}, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
+	}
+	if revoked {
+		return time.Time{}, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
+	}
+	return cutoff, nil
+}
+
+// epBeforeKeepCheck is a test seam called right before checkKept takes the name's lock.
+var epBeforeKeepCheck func()
+
+// checkKept decides again, under the name's lock, whether the join file of an earlier run may stay. renew cancels a
+// credential under that lock and not under the output's, so what look read may be from before a renewal ended.
+func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k *epLooked) *epFail {
+	if makeKey {
+		pub = epStagedPub(pending)
+	}
+	if epBeforeKeepCheck != nil {
+		epBeforeKeepCheck()
+	}
+	r.ctx = r.limit.next()
+	var cutoff time.Time
+	var f *epFail
+	err := epUnderNameLock(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, pub, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
+		if makeKey {
+			cutoff, f = r.stagedRevokedFail(ctx, addr, pub, pending, rev, rerr)
+		} else {
+			cutoff, f = epKeyRevokedFail(ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
+		}
+	})
+	if err != nil {
+		return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+	}
+	if f != nil {
+		return f
+	}
+	k.cutoff = cutoff
+	if enroll.IssuedLater(k.iat, cutoff) {
+		return nil
+	}
+	k.written, k.replace = false, true // the file is signed again, so the record needs room, as in look
+	return r.noRoom(addr, pub, pending, makeKey)
 }
 
 // noRoom is the refusal when the issue record of pub has no room for another entry, else nil. A key the record refuses
@@ -761,6 +807,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if f != nil {
 		return "", 0, nil, f
 	}
+	if k.written {
+		if f := r.checkKept(addr, makeKey, pub, pending, &k); f != nil {
+			return "", 0, nil, f
+		}
+	}
 	gen, rotating, written, replace, revokeAt, lost := k.gen, k.rotating, k.written, k.replace, k.revokeAt, k.lost
 	cutoff = k.cutoff
 	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
@@ -776,8 +827,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
-		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
-		// in between is finished by the same command, which finds the marker.
+		// The rotation is recorded before the directory moves, and removed only after the directory record is confirmed: a
+		// run stopped in between is finished by the same command, which finds the marker.
 		os.Remove(marker)
 		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
@@ -1076,9 +1127,6 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	switch {
 	case written:
 		// The join file already holds this key: nothing to write.
-		if !makeKey {
-			os.Remove(marker)
-		}
 	case makeKey && r.join:
 		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
@@ -1091,9 +1139,6 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			werr = epReplaceJoin(j, outPath, marker)
 		} else {
 			werr = writeJoinFile(outPath, j)
-		}
-		if werr == nil {
-			os.Remove(marker)
 		}
 	}
 	if errors.Is(werr, fs.ErrExist) {
@@ -1139,11 +1184,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed", addr), again: true}
 	}
-	if makeKey {
-		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
-		// before this point finds the staged key and finishes without revoking the key it installed.
-		os.Remove(pending)
-	}
+	// The readback confirmed the key: the staged seed, or the marker of a supplied key, is not needed any more. Removed
+	// only now, so a run stopped before this point is finished by the same command, without revoking the key it installed.
+	os.Remove(pending)
 	return res.PublicKey, acked, pol, nil
 }
 
