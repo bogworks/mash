@@ -104,8 +104,8 @@ func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) s
 			remove: func(ctx context.Context, addr sap.Address, again string, deprovision func(retirePush) error) (*policyDeleted, error, error) {
 				return policyDeleteRun(ctx, eng, addr, gen, operatorKeyFile(cfg, env), again, deprovision)
 			},
-			cancel: func(ctx context.Context, addr sap.Address, users []string, at time.Time) (revokeProof, int, error) {
-				w, err := eng.CancelKeys(ctx, addr.String(), uint64(gen), users, at)
+			cancel: func(ctx context.Context, addr sap.Address, users []string, at time.Time, check func(context.Context) error) (revokeProof, int, error) {
+				w, err := eng.CancelKeys(ctx, addr.String(), uint64(gen), users, at, check)
 				return revokeProof{Applied: w.ByApplied, Stored: w.ByStored}, w.PutBack, err
 			},
 		}

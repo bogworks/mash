@@ -40,6 +40,8 @@ type Endpoint struct {
 	// connHook is called with a terminal authorization failure of the live connection, and with nil when it
 	// (re)connects (see SetConnectionHook); nil when unset.
 	connHook *atomic.Pointer[func(error)]
+	// down is nil while a connection with IgnoreAuthErrorAbort is up; the pointer is nil for any other.
+	down *atomic.Pointer[downState]
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
@@ -279,7 +281,7 @@ type leaseValue struct {
 // ErrDeprovisioned is the permanent failure of a session whose endpoint was deprovisioned.
 var ErrDeprovisioned = errors.New("mash: this endpoint has been deprovisioned")
 
-// afterLeaseHook runs in Open between taking the lease and re-checking the directory; a test barrier, nil in
+// afterLeaseHook runs in TakeName between taking the lease and re-checking the directory; a test barrier, nil in
 // production.
 var afterLeaseHook func()
 
@@ -531,29 +533,53 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 			(*f)(err)
 		}
 	}
-	nc, err := connect(ctx, cfg.URL, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
-		natsauth.UserCredentials(cfg.Creds),
+	var more []nats.Option
+	var down *atomic.Pointer[downState] // nil: the commands' connection, which is asked for its state
+	creds := natsauth.UserCredentials(cfg.Creds)
+	if opts.IgnoreAuthErrorAbort {
+		more = append(more, nats.IgnoreAuthErrorAbort())
+		creds = natsauth.UserCredentialsOf(cfg.Creds, id.User)
+		down = &atomic.Pointer[downState]{}
+		is := func(_ *nats.Conn, err error) { down.Store(&downState{reason: err}) }
+		// -1: nothing is kept while cut off, so a send that failed cannot go out later, after its retry window.
+		more = append(more, nats.ReconnectBufSize(-1), nats.DisconnectErrHandler(is), nats.ReconnectErrHandler(is))
+	}
+	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
+		creds,
 		nats.Name("mash "+ident.String()),
 		storedmsg.PrivateInboxes(ident.InboxPrefix()), // what peers receive takes secretInbox
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectJitter(5*time.Second, 5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			log.New(os.Stderr, "mash: ", 0).Printf("nats: %v", err)
+			l := opts.Log
+			if l == nil {
+				l = log.New(os.Stderr, "mash: ", 0)
+			}
+			l.Printf("nats: %v", err)
 			refs.note(err)
 			if isAuthFailure(err) {
 				call(err)
 			}
 		}),
-		nats.ReconnectHandler(func(*nats.Conn) { call(nil) }),
+		nats.ReconnectHandler(func(*nats.Conn) {
+			if down != nil {
+				down.Store(nil)
+			}
+			call(nil)
+		}),
 	)...)
 	if err != nil {
 		return nil, fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
 	}
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
+	elog := opts.Log
+	if elog == nil {
+		elog = log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0)
+	}
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
 		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")),
 		delivery:      deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
 		dir:           map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
@@ -604,9 +630,31 @@ func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := e.takeLease(ctx); err != nil {
-		e.nc.Close()
+	if err := e.TakeName(ctx); err != nil {
+		e.Close()
 		return nil, err
+	}
+	return e, nil
+}
+
+// TakeName takes the lease on an endpoint that OpenClientWith opened, so that it holds its name. After an error it
+// holds nothing, the connection stays up and can still send, and TakeName may be called again. It is an error to call
+// it while the name is held, or after the name was taken and lost.
+//
+// Sends and directory reads may run at the same time. Close, Run and another TakeName may not: the caller keeps them
+// apart, and calls Run only after TakeName has returned.
+func (e *Endpoint) TakeName(ctx context.Context) error {
+	if e.leaseKV != nil {
+		if e.leaseGone.Load() {
+			return fmt.Errorf("mash: %s's name was lost; the endpoint must be opened again", e.Display())
+		}
+		return fmt.Errorf("mash: %s already holds its name", e.Display())
+	}
+	err := e.takeLease(ctx)
+	e.hold = holdProbe{} // what the open read is used once
+	if err != nil {
+		e.leaseKV = nil
+		return err
 	}
 	if afterLeaseHook != nil {
 		afterLeaseHook()
@@ -614,13 +662,15 @@ func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
 	// online for an endpoint that no longer exists. Read it again now that the name is held.
 	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
-		e.Close() // gives the lease back
+		e.stopLease() // gives the lease back
+		e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+		e.leaseGone.Store(false) // a loss seen during this attempt does not count against the next
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
-			return nil, fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
+			return fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
 		}
-		return nil, fmt.Errorf("mash: directory: %w", err)
+		return fmt.Errorf("mash: directory: %w", err)
 	}
-	return e, nil
+	return nil
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -1004,12 +1054,39 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	}
 }
 
+// downState is a connection that is down, with the newest reason that its callbacks gave.
+type downState struct{ reason error }
+
+// Down reports, for a connection with IgnoreAuthErrorAbort, that it is down. It never waits for the NATS client.
+func (e *Endpoint) Down() bool { return e.down != nil && e.down.Load() != nil }
+
+// Disconnected is why the connection is down: nil while it is up or no reason is known. With IgnoreAuthErrorAbort it
+// is what the callbacks said last; the NATS client is not asked, as it holds its lock while it connects again.
+func (e *Endpoint) Disconnected() error {
+	if e.down != nil {
+		if d := e.down.Load(); d != nil {
+			return d.reason
+		}
+		return nil
+	}
+	if e.nc.IsConnected() {
+		return nil
+	}
+	return e.nc.LastError()
+}
+
 // Close releases the lease and closes the connection.
 func (e *Endpoint) Close() {
 	e.stopWake()
 	if svc := e.svc(); svc != nil {
 		svc.stop()
 	}
+	e.stopLease()
+	e.nc.Close()
+}
+
+// stopLease stops the lease's refresh and releases the lease, where there is one.
+func (e *Endpoint) stopLease() {
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for
@@ -1041,10 +1118,9 @@ func (e *Endpoint) Close() {
 		}
 		cancel()
 	}
-	e.nc.Close()
 }
 
-// leaseStopWait bounds Run's and Close's waits on things that can stick in a log line.
+// leaseStopWait bounds Run's, Close's and TakeName's waits on things that can stick in a log line.
 const leaseStopWait = 2 * time.Second
 
 // releaseTimeout bounds Close's lease release, retries included.

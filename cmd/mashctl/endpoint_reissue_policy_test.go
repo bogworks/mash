@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -40,7 +42,8 @@ type fakeReissueEngine struct {
 	ats      []time.Time
 	loaded   []nkeys.KeyPair
 	closed   int
-	putBack  int // the revocations each write puts back
+	putBack  int    // the revocations each write puts back
+	reading  func() // the engine's reads, after which a write calls record
 }
 
 func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint64,
@@ -66,7 +69,13 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 			return engine.ReissueWritten{}, f.writeErr
 		}
 		if !f.done { // as the engine does: the record is written last before a push
+			if f.reading != nil {
+				f.reading()
+			}
 			if err := record(ctx); err != nil {
+				if errors.Is(err, admin.ErrLockLost) { // worded as the engine does
+					err = fmt.Errorf("%w (nothing was pushed)", err)
+				}
 				return engine.ReissueWritten{}, err
 			}
 		}

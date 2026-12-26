@@ -779,16 +779,21 @@ func (e *Endpoint) SendWith(ctx context.Context, to, text string, o SendOptions)
 	return r.Seq, err
 }
 
+// CheckRecipient is what the name rule says of a send to to, as SendDetailed asks first; it needs no server.
+func (e *Endpoint) CheckRecipient(to string) error {
+	if err := e.checkSelf(pointSendSender); err != nil {
+		return err
+	}
+	return e.checkKey(pointSendRecipient, sap.KeyOf(to))
+}
+
 // SendDetailed is SendWith that also reports a duplicate. Every send carries an idempotency key, the caller's (o.ID)
 // or a random one; the message's nonce and Nats-Msg-Id derive from it, so a retry with the key is dropped by the
 // stream. When the acknowledgement times out the error is a *SendTimeoutError naming the key.
 func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOptions) (SendResult, error) {
 	to = sap.KeyOf(to) // the dotted owner.group.instance names the same recipient as its flat key
 	// The name rule comes first: before the inbox or the directory is read, and nothing is dropped silently.
-	if err := e.checkSelf(pointSendSender); err != nil {
-		return SendResult{}, err
-	}
-	if err := e.checkKey(pointSendRecipient, to); err != nil {
+	if err := e.CheckRecipient(to); err != nil {
 		return SendResult{}, err
 	}
 	inReplyTo := o.InReplyTo
@@ -857,11 +862,9 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 	}
 	if size := len(data) + headerSize(msg.Header); size > sendLimit(e.nc) {
 		if limit := int(e.nc.MaxPayload()); limit > 0 && limit < store.MaxMsgSize {
-			//lint:ignore ST1005 the closing sentence is user-visible guidance (what to do next), and the wording is fixed
-			return SendResult{}, fmt.Errorf("mash: message is %d bytes with headers; this server accepts at most %d (its max_payload). "+
-				"Send a smaller message or put the content in a file and send the path.", size, limit)
+			return SendResult{}, &TooLargeError{Size: size, Limit: limit, ServerMax: true}
 		}
-		return SendResult{}, fmt.Errorf("mash: message is %d bytes with headers; the limit is %d", size, store.MaxMsgSize)
+		return SendResult{}, &TooLargeError{Size: size, Limit: store.MaxMsgSize}
 	}
 	// A publish the server refuses by permissions gets no reply, only a violation on the connection's error handler
 	// (refusal.go). Register for the subject first, publish in a goroutine, and take whichever comes first: the ack,
@@ -914,7 +917,7 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 		if errors.Is(err, jetstream.ErrNoStreamResponse) || errors.Is(err, nats.ErrNoResponders) {
 			return SendResult{}, &RecipientSuspendedError{To: sap.Display(to), Err: err}
 		}
-		return SendResult{}, fmt.Errorf("mash: send to %s: %w", sap.Display(to), err)
+		return SendResult{}, &PublishError{To: sap.Display(to), Key: key, Err: err}
 	}
 	e.noteAsked(to, ack.Sequence, k)
 	if !ack.Duplicate {
@@ -922,6 +925,45 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 	}
 	return SendResult{Seq: ack.Sequence, Duplicate: ack.Duplicate}, nil
 }
+
+// RelayOriginError is a relay whose original cannot be used. Cause is why reading it failed; nil: it was read and names
+// no sender. Cause is not unwrapped, so the commands treat the error as before.
+type RelayOriginError struct {
+	Seq   uint64
+	Cause error
+}
+
+func (e *RelayOriginError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("mash: no message #%d in your inbox to relay", e.Seq)
+	}
+	return fmt.Sprintf("mash: message #%d names no sender that can be declared as the origin of a relay", e.Seq)
+}
+
+// TooLargeError is a mail that is over the size limit, headers included. ServerMax: the limit is the server's
+// max_payload, below mash's own.
+type TooLargeError struct {
+	Size, Limit int
+	ServerMax   bool
+}
+
+func (e *TooLargeError) Error() string {
+	if e.ServerMax {
+		return fmt.Sprintf("mash: message is %d bytes with headers; this server accepts at most %d (its max_payload). "+
+			"Send a smaller message or put the content in a file and send the path.", e.Size, e.Limit)
+	}
+	return fmt.Sprintf("mash: message is %d bytes with headers; the limit is %d", e.Size, e.Limit)
+}
+
+// PublishError is a publish that failed otherwise than by time, refusal or a suspended recipient. Whether the mail is
+// stored depends on Err.
+type PublishError struct {
+	To, Key string
+	Err     error
+}
+
+func (e *PublishError) Error() string { return fmt.Sprintf("mash: send to %s: %v", e.To, e.Err) }
+func (e *PublishError) Unwrap() error { return e.Err }
 
 // viaOrigin names the sender of message seq of this endpoint's own inbox, for a Mash-Via declaration. The original need
 // not be verified (relaying unverified mail is still worth declaring), but it must exist and its sender name must be a
@@ -933,14 +975,14 @@ func (e *Endpoint) viaOrigin(ctx context.Context, seq uint64) (string, error) {
 	}
 	raw, err := storedmsg.Get(ctx, e.nc, s, seq, "")
 	if errors.Is(err, storedmsg.ErrHidden) {
-		return "", fmt.Errorf("mash: message #%d names no sender that can be declared as the origin of a relay", seq)
+		return "", &RelayOriginError{Seq: seq}
 	}
 	if err != nil {
-		return "", fmt.Errorf("mash: no message #%d in your inbox to relay", seq)
+		return "", &RelayOriginError{Seq: seq, Cause: err}
 	}
 	h, trust := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
 	if !e.isMail(raw) || trust == sap.TrustForged || trust == sap.TrustMalformed || trust == sap.TrustAbsent || !validDirectoryKey(h.Name) {
-		return "", fmt.Errorf("mash: message #%d names no sender that can be declared as the origin of a relay", seq)
+		return "", &RelayOriginError{Seq: seq}
 	}
 	return h.Name, nil
 }

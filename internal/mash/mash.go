@@ -14,9 +14,9 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: so far only OptionsFromEnv, Open, Close and the Error of an UncertainError work, and every
-// other call panics. Some warnings of the code below it and of the NATS client still go to standard error. The package
-// becomes public, at the root of the module, when the mash commands run on it (ADR 0300).
+// The names come first: so far only OptionsFromEnv, Open, Send, Close and the Error of an UncertainError work, and
+// every other call panics. Warnings about the configuration still go to standard error. The package becomes public, at
+// the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -26,6 +26,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bogworks/mash/internal/endpoint"
@@ -37,9 +38,9 @@ type Options struct {
 	Address string   // owner.group.name
 	Servers []string // such as tls://nats.example.com:4222
 
-	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file is used
-	// from the next one on. A renewal that the administrator sends by mail is written to it while the program holds its
-	// name, as mash serve does.
+	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
+	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
+	// administrator sends by mail is written to it while the program holds its name, as mash serve does.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -47,9 +48,13 @@ type Options struct {
 
 	DangerouslySkipEncryption bool // allow a server address without TLS
 
-	Log *slog.Logger // where the endpoint reports what it does by itself; nil: nowhere
+	// Log is where the endpoint reports what it does by itself, each report one record at level Warn with the
+	// attribute "endpoint"; nil: nothing is reported.
+	Log *slog.Logger
 
 	nameRule *namerule.Rule // the configuration's, from OptionsFromEnv; Open applies it as the mash command does
+	// The configuration's time limits, from OptionsFromEnv, for a call whose context has no deadline; 0: the defaults.
+	openTimeout, callTimeout time.Duration
 }
 
 // OptionsFromEnv is the settings the mash command would use: config.json, then the MASH_* variables.
@@ -57,8 +62,10 @@ func OptionsFromEnv() (Options, error) { return optionsFromEnv() }
 
 // Endpoint is one connected endpoint.
 type Endpoint struct {
-	ep      *endpoint.Endpoint
-	closing sync.Once
+	ep          *endpoint.Endpoint
+	callTimeout time.Duration
+	closing     sync.Once
+	closed      atomic.Bool
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
@@ -72,6 +79,7 @@ func (e *Endpoint) Hold(ctx context.Context) error { panic(notBuilt) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
 func (e *Endpoint) Close() error {
+	e.closed.Store(true)
 	e.closing.Do(e.ep.Close) // Do also makes a second caller wait until the first is through
 	return nil
 }
@@ -158,9 +166,12 @@ type SendOptions struct {
 	Key string
 }
 
-// Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there.
+// Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there. An
+// error that is an *UncertainError leaves open whether the mail is stored; a context without a deadline gets the
+// configuration's call_timeout, or 15 seconds. The package writes no files, so a session that shares this endpoint's
+// address is not woken by the answer to a mail sent here.
 func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
-	panic(notBuilt)
+	return e.send(ctx, to, text, o)
 }
 
 // Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
@@ -208,6 +219,8 @@ var (
 type UncertainError struct {
 	Key string
 	Err error
+
+	ambiguous bool // a refusal was seen that may or may not be this send's; only the text says so
 }
 
 func (e *UncertainError) Error() string { return uncertainText(e) }

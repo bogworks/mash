@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,13 @@ type ClientOptions struct {
 	Lease bool
 	// Presence asks who is online at once, for Refresh to wait on.
 	Presence bool
+	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
+	// that runs on while its credentials file is renewed. Without it the NATS client closes for good. With it the
+	// connection also never signs in with another user key than the one it was opened with, which signs its mail. It
+	// keeps nothing to publish while it is cut off, and its callbacks keep its state (Down, Disconnected).
+	IgnoreAuthErrorAbort bool
+	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
+	Log *log.Logger
 
 	// holding: Open will take the lease next, so read the lease bucket and the key in the same wave (holdProbe).
 	holding bool
