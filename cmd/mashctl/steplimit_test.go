@@ -32,11 +32,11 @@ func slowSteps(t *testing.T, read, revoke time.Duration) {
 		}
 		return prevKeys(ctx, cfg, env, n, ks)
 	}
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time, check func(context.Context) error) (int, error) {
 		if err := wait(ctx, revoke); err != nil {
 			return 0, err
 		}
-		return prevRevoke(ctx, cfg, env, n, users, out, at)
+		return prevRevoke(ctx, cfg, env, n, users, out, at, check)
 	}
 }
 

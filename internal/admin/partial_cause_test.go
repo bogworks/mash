@@ -45,7 +45,7 @@ func partialWith(t *testing.T, step func(js jetstream.JetStream, user string), d
 	e, a, js := setup(t)
 	provisionFor(t, e, a, "w")
 	user := recordUserOf(t, js, "w")
-	hook := func(ctx context.Context, u string) error {
+	hook := func(ctx context.Context, _ admin.NameLock, u string) error {
 		step(js, user)
 		return nil
 	}
@@ -85,7 +85,7 @@ func TestPartialCauseRecordChanged(t *testing.T) {
 	provisionFor(t, e, a, "w")
 	user := recordUserOf(t, js, "w")
 	_, other := e.Mint(t, ep(t, "other"))
-	hook := func(context.Context, string) error { putUser(t, js, "w", other); return nil }
+	hook := func(context.Context, admin.NameLock, string) error { putUser(t, js, "w", other); return nil }
 	err := a.WithRevoker(hook).DeprovisionIfUser(context.Background(), ep(t, "w"), user)
 	wantCause(t, err, "its record changed meanwhile")
 
@@ -93,7 +93,7 @@ func TestPartialCauseRecordChanged(t *testing.T) {
 	e, a, js = setup(t)
 	provisionFor(t, e, a, "w")
 	user = recordUserOf(t, js, "w")
-	hook = func(context.Context, string) error {
+	hook = func(context.Context, admin.NameLock, string) error {
 		kv, _ := js.KeyValue(context.Background(), store.DirectoryBucket)
 		return kv.Delete(context.Background(), ep(t, "w").Flat())
 	}
@@ -138,7 +138,7 @@ func TestPartialCauseEarlierRemovalStuck(t *testing.T) {
 	provisionFor(t, e, a, "w")
 	user := recordUserOf(t, js, "w")
 	_, other := e.Mint(t, ep(t, "other"))
-	hook := func(context.Context, string) error {
+	hook := func(context.Context, admin.NameLock, string) error {
 		putUser(t, js, "w", other)
 		sealStream(t, js, "KV_"+store.RetiredBucket)
 		return nil

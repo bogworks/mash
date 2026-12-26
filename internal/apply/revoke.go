@@ -120,6 +120,9 @@ type RevokeParams struct {
 	// before the revocation time, so one stamp for every key would either leave the old credential valid or revoke
 	// the new one.
 	At map[string]time.Time
+	// Check, when set, runs immediately before the push, after every read: a caller that holds the endpoint's name lock
+	// checks it again here (ADR 0058). An error stops the revocation with nothing pushed and is returned as it is.
+	Check func(ctx context.Context) error
 }
 
 // RevokeResult says what a RevokeUsers call did.
@@ -352,6 +355,11 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	// The record is checked here, before any push: only one the operator key or a permitted signing key signed goes out.
 	if err := CheckBeforePush(token, acctPub, trust); err != nil {
 		return res, fmt.Errorf("revoke: refusing: %w (nothing was pushed)", err)
+	}
+	if p.Check != nil {
+		if err := p.Check(ctx); err != nil {
+			return res, err
+		}
 	}
 	acks, why := pushAndCheck(ctx, p.Resolver, token, set.Names)
 	res.Acked = len(acks)

@@ -205,14 +205,14 @@ func TestEndpointDeleteRetryKeepsConfigDir(t *testing.T) {
 	fakeRevoke(t, nil)
 	// A folder put where the creds file was while the key is revoked, past the delete's checks: it stops partway.
 	revoke := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func(string) time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func(string) time.Time, check func(context.Context) error) (int, error) {
 		if err := os.Remove(h.creds(ad("b"))); err != nil && !os.IsNotExist(err) {
 			t.Error(err)
 		}
 		if err := os.MkdirAll(h.creds(ad("b")), 0o700); err != nil {
 			t.Error(err)
 		}
-		return revoke(ctx, cfg, env, n, users, out, now)
+		return revoke(ctx, cfg, env, n, users, out, now, check)
 	}
 	out, errb, code := h.run("endpoint", "delete", "o.g.b", "--yes", "--config-dir", h.dir, "--json")
 	var got struct{ Hint string }

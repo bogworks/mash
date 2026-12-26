@@ -1869,7 +1869,7 @@ func TestCI_changesClassifiesThePullRequest(t *testing.T) {
 		t.Fatal("changes has no run step")
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nif [ \"$1\" = show ]; then cat scripts/ci-changes; else printf '%s' \"$FILES\"; fi\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nif [ \"$1\" = show ]; then cat scripts/ci-changes; elif [ \"$1\" = rev-parse ]; then echo head; else printf '%s' \"$FILES\"; fi\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -1894,7 +1894,7 @@ func TestCI_changesClassifiesThePullRequest(t *testing.T) {
 		if event == "push:no-before" {
 			event, before = "push", "0000000000000000000000000000000000000000"
 		}
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "EVENT="+event, "BASE=base", "BEFORE="+before, "HEAD_REF=feature/x", "FILES="+c.files, "GITHUB_OUTPUT="+out, "RUNNER_TEMP="+t.TempDir())
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "EVENT="+event, "PR_HEAD=head", "BEFORE="+before, "HEAD_REF=feature/x", "FILES="+c.files, "GITHUB_OUTPUT="+out, "RUNNER_TEMP="+t.TempDir())
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s %q: %v %s", c.event, c.files, err, b)
 		}

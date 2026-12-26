@@ -62,7 +62,7 @@ func gEndpoint(t *testing.T) (*Endpoint, spool.Spool) {
 	if err := sp.Init(); err != nil {
 		t.Fatal(err)
 	}
-	e := &Endpoint{log: log.New(io.Discard, "", 0), waking: newWakingTracker(), spool: &sp}
+	e := &Endpoint{log: log.New(io.Discard, "", 0), waking: newWakingTracker(), delivery: deliveryState{spool: &sp}}
 	e.cfg.Name, e.cfg.Owner = "a", "o"
 	return e, sp
 }
