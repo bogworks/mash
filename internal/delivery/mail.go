@@ -28,7 +28,12 @@ func SpoolDir(cfg config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return spool.Dir(cfg.StateDir, o, n), nil
+	return SpoolDirOf(cfg.StateDir, o, n), nil
+}
+
+// SpoolDirOf is the spool directory of endpoint name of owner under stateDir.
+func SpoolDirOf(stateDir, owner, name string) string {
+	return spool.Dir(stateDir, owner, name)
 }
 
 // EntryOf is a message as the spool keeps it.

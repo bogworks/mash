@@ -20,10 +20,10 @@ import (
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/kind"
+	"github.com/bogworks/mash/internal/msgref"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
-	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
 )
@@ -156,7 +156,7 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 type seenSet struct {
 	window time.Duration
 	m      map[string]seenEntry
-	seqs   map[spool.Ref]struct{} // (stream, sequence) of signed mail shown
+	seqs   map[msgref.Ref]struct{} // (stream, sequence) of signed mail shown
 
 	// ackFloors is each stream's consumer's ack floor (stream sequence); false when unknown. A stream with none is never
 	// pruned. Each stream's shown sequences are pruned by its own floor only; the (user, nonce) keys are global.
@@ -173,13 +173,13 @@ const (
 )
 
 type seenEntry struct {
-	ref spool.Ref
+	ref msgref.Ref
 	at  time.Time            // the store time of the latest delivery shown
 	tss map[string]time.Time // every signed timestamp shown for the key -> the store time it was shown at
 }
 
 func newSeenSet(window time.Duration) *seenSet {
-	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[spool.Ref]struct{}{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
+	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[msgref.Ref]struct{}{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
 }
 
 // dup reports whether p repeats mail already recorded.
@@ -227,7 +227,7 @@ func (s *seenSet) forget(p pending) {
 		delete(s.m, p.key)
 		return
 	}
-	en.ref, en.at = spool.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
+	en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
 	s.m[p.key] = en
 }
 
@@ -530,7 +530,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 	settle := time.Duration(e.cfg.SettleMS) * time.Millisecond
 	seen := newSeenSet(e.dupWindow()) // signed mail already shown, see seenSet
 	seen.ackFloors = ackFloors
-	h := &held{msgs: map[spool.Ref]pending{}, at: map[spool.Ref]time.Time{}, rung: map[spool.Ref]bool{}, fails: map[spool.Ref]int{}, seen: seen}
+	h := &held{msgs: map[msgref.Ref]pending{}, at: map[msgref.Ref]time.Time{}, rung: map[msgref.Ref]bool{}, fails: map[msgref.Ref]int{}, seen: seen}
 	tick := time.NewTicker(SpoolCheck)
 	defer tick.Stop()
 	// The spool lock waits of this loop follow serve's context and end with quit too: stop joins this loop.
@@ -635,7 +635,7 @@ func (e *Endpoint) releaseOnQuit(h *held, batch []pending, queue <-chan pending)
 func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 	var show []pending
 	inBatch := newSeenSet(e.dupWindow())
-	at := map[spool.Ref]int{} // where in show each message is
+	at := map[msgref.Ref]int{} // where in show each message is
 	for _, p := range batch {
 		if hp, ok := h.msgs[refOf(p.mail)]; ok {
 			hp.msg = p.msg

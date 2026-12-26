@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bogworks/mash/internal/spool"
+	"github.com/bogworks/mash/internal/msgref"
 )
 
 // Waking-pending count (the lease's waking_pending and waking_pending_at), for an orchestrator that wants to know
@@ -45,12 +45,12 @@ var (
 // name, and the count is known only when every stream's backlog is accounted for.
 type wakingTracker struct {
 	mu       sync.Mutex
-	unread   map[spool.Ref]bool     // (stream, sequence) -> wakes
+	unread   map[msgref.Ref]bool    // (stream, sequence) -> wakes
 	count    int                    // the number of waking entries in unread
 	expect   map[string]int         // per stream: messages its consumer held unacked or pending when it started
 	last     map[string]uint64      // per stream: its last sequence when the consumer started; the startup messages are at or below it
 	haveLast bool                   // last was read; without it no delivery counts toward the backlog
-	seen     map[spool.Ref]bool     // distinct startup messages (sequence <= that stream's last) the handler has received
+	seen     map[msgref.Ref]bool    // distinct startup messages (sequence <= that stream's last) the handler has received
 	seenN    map[string]int         // per stream: the number of seen
 	sReady   map[string]bool        // per stream: its startup backlog is accounted for
 	started  bool                   // the consumers have started
@@ -70,7 +70,7 @@ type streamStart struct {
 }
 
 func newWakingTracker() *wakingTracker {
-	return &wakingTracker{unread: map[spool.Ref]bool{}, notify: make(chan struct{}, 1)}
+	return &wakingTracker{unread: map[msgref.Ref]bool{}, notify: make(chan struct{}, 1)}
 }
 
 func (w *wakingTracker) poke() {
@@ -98,7 +98,7 @@ func (w *wakingTracker) startStreams(streams map[string]streamStart, haveLast bo
 		w.expect[name], w.last[name], w.sReady[name] = st.Backlog, st.Last, st.Backlog <= 0
 	}
 	w.haveLast, w.started, w.probes = haveLast, true, probes
-	w.seen, w.seenN = map[spool.Ref]bool{}, map[string]int{}
+	w.seen, w.seenN = map[msgref.Ref]bool{}, map[string]int{}
 	w.ready = w.allReady()
 	w.mu.Unlock()
 	w.poke()
@@ -117,7 +117,7 @@ func (w *wakingTracker) allReady() bool {
 // received counts a message the handler saw (by stream sequence), whether or not it is kept (forged mail is acked at
 // once), toward its stream's startup backlog: only a sequence at or below the stream's last at start counts, and each
 // once, so a redelivery, or a message sent after start, never stands in for one still outstanding.
-func (w *wakingTracker) received(seq spool.Ref) {
+func (w *wakingTracker) received(seq msgref.Ref) {
 	if w == nil {
 		return
 	}
@@ -141,7 +141,7 @@ func (w *wakingTracker) received(seq spool.Ref) {
 }
 
 // add records an unread message; adding one already there changes nothing.
-func (w *wakingTracker) add(seq spool.Ref, wakes bool) {
+func (w *wakingTracker) add(seq msgref.Ref, wakes bool) {
 	if w == nil {
 		return
 	}
@@ -162,7 +162,7 @@ func (w *wakingTracker) add(seq spool.Ref, wakes bool) {
 }
 
 // promote counts an unread message that was added as one that does not wake and is now known to.
-func (w *wakingTracker) promote(seq spool.Ref) {
+func (w *wakingTracker) promote(seq msgref.Ref) {
 	if w == nil {
 		return
 	}
@@ -179,7 +179,7 @@ func (w *wakingTracker) promote(seq spool.Ref) {
 }
 
 // counted reports whether an unread message counts as one that wakes.
-func (w *wakingTracker) counted(seq spool.Ref) bool {
+func (w *wakingTracker) counted(seq msgref.Ref) bool {
 	if w == nil {
 		return false
 	}
@@ -191,7 +191,7 @@ func (w *wakingTracker) counted(seq spool.Ref) bool {
 // listed stops counting a message a hook has listed in a digest: the model was told of it and to read it, so it is not
 // mail that should wake it. It stays unread (unacked) and is forgotten by done when acked; a redelivery's add changes
 // nothing.
-func (w *wakingTracker) listed(seq spool.Ref) {
+func (w *wakingTracker) listed(seq msgref.Ref) {
 	if w == nil {
 		return
 	}
@@ -208,7 +208,7 @@ func (w *wakingTracker) listed(seq spool.Ref) {
 }
 
 // done forgets a message that has been shown (acked).
-func (w *wakingTracker) done(seq spool.Ref) {
+func (w *wakingTracker) done(seq msgref.Ref) {
 	if w == nil {
 		return
 	}

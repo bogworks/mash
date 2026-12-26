@@ -27,6 +27,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/bogworks/mash/internal/msgref"
 )
 
 // Entry is one spooled message: what render needs to show it.
@@ -54,31 +56,18 @@ type Entry struct {
 	Listed bool `json:"-"`
 }
 
-// Ref identifies one message: the stream it is in and its sequence there. Two streams of one endpoint number from 1
-// each, so the bare sequence is not an identity once an endpoint reads more than one. The endpoint's own (primary)
-// stream is Stream == "", and its refs behave exactly as the bare sequence did.
-type Ref struct {
-	Stream string
-	Seq    uint64
-}
+// Ref identifies one message of the spool (msgref.Ref).
+type Ref = msgref.Ref
 
 // Ref is the entry's identity.
 func (e Entry) Ref() Ref { return Ref{Stream: e.Stream, Seq: e.Seq} }
-
-// Less orders refs: primary stream first, then by stream name, then by sequence.
-func (r Ref) Less(o Ref) bool {
-	if r.Stream != o.Stream {
-		return r.Stream < o.Stream
-	}
-	return r.Seq < o.Seq
-}
 
 // streamSep joins a stream name and a sequence in a file name: "<stream>@<seq>". The primary stream has no prefix,
 // so its files keep the names they always had ("<seq>", "<seq>.json").
 const streamSep = "@"
 
-// name is the ref's file name stem: "<seq>" for the primary stream, "<stream>@<seq>" otherwise.
-func (r Ref) name() string {
+// refName is a ref's file name stem: "<seq>" for the primary stream, "<stream>@<seq>" otherwise.
+func refName(r Ref) string {
 	if r.Stream == "" {
 		return strconv.FormatUint(r.Seq, 10)
 	}
@@ -98,7 +87,7 @@ func checkStream(name string) error {
 	return nil
 }
 
-// parseName is the inverse of name.
+// parseName is the inverse of refName.
 func parseName(n string) (Ref, bool) {
 	stream, seqText := "", n
 	if i := strings.LastIndex(n, streamSep); i >= 0 {
@@ -137,11 +126,11 @@ func (s Spool) drained() string { return filepath.Join(s.Dir, "drained") }
 func (s Spool) shown() string   { return filepath.Join(s.Dir, "shown") }
 func (s Spool) listed() string  { return filepath.Join(s.Dir, "listed") }
 
-func (s Spool) listedFile(r Ref) string  { return filepath.Join(s.listed(), r.name()) }
-func (s Spool) shownFile(r Ref) string   { return filepath.Join(s.shown(), r.name()) }
-func (s Spool) drainedFile(r Ref) string { return filepath.Join(s.drained(), r.name()) }
+func (s Spool) listedFile(r Ref) string  { return filepath.Join(s.listed(), refName(r)) }
+func (s Spool) shownFile(r Ref) string   { return filepath.Join(s.shown(), refName(r)) }
+func (s Spool) drainedFile(r Ref) string { return filepath.Join(s.drained(), refName(r)) }
 
-func (s Spool) file(r Ref) string { return filepath.Join(s.Dir, r.name()+".json") }
+func (s Spool) file(r Ref) string { return filepath.Join(s.Dir, refName(r)+".json") }
 
 // Init makes the spool's directories, 0700, and tightens them if they exist.
 func (s Spool) Init() error {
@@ -348,7 +337,7 @@ func (s Spool) Waiting() ([]Entry, error) {
 				marked[d.Name()] = true
 			}
 			for i := range out {
-				out[i].Redelivered = marked[out[i].Ref().name()]
+				out[i].Redelivered = marked[refName(out[i].Ref())]
 			}
 		}
 	}
@@ -359,7 +348,7 @@ func (s Spool) Waiting() ([]Entry, error) {
 				marked[d.Name()] = true
 			}
 			for i := range out {
-				out[i].Listed = marked[out[i].Ref().name()]
+				out[i].Listed = marked[refName(out[i].Ref())]
 			}
 		}
 	}

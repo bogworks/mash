@@ -125,20 +125,20 @@ func TestStreamNamesThatCannotBeFileNamesAreRefused(t *testing.T) {
 }
 
 func TestRefOrderAndNames(t *testing.T) {
-	rs := []Ref{{"b", 1}, {"", 9}, {"a", 2}, {"", 3}}
+	rs := []Ref{{Stream: "b", Seq: 1}, {Stream: "", Seq: 9}, {Stream: "a", Seq: 2}, {Stream: "", Seq: 3}}
 	var names []string
 	for _, r := range rs {
-		names = append(names, r.name())
+		names = append(names, refName(r))
 	}
 	if !reflect.DeepEqual(names, []string{"b@1", "9", "a@2", "3"}) {
 		t.Fatalf("%v", names)
 	}
 	for _, r := range rs {
-		if got, ok := parseName(r.name()); !ok || got != r {
-			t.Fatalf("parse %q: %v %v", r.name(), got, ok)
+		if got, ok := parseName(refName(r)); !ok || got != r {
+			t.Fatalf("parse %q: %v %v", refName(r), got, ok)
 		}
 	}
-	if !(Ref{"", 9}).Less(Ref{"a", 1}) || (Ref{"a", 2}).Less(Ref{"a", 1}) {
+	if !(Ref{Stream: "", Seq: 9}).Less(Ref{Stream: "a", Seq: 1}) || (Ref{Stream: "a", Seq: 2}).Less(Ref{Stream: "a", Seq: 1}) {
 		t.Fatal("order")
 	}
 	for _, bad := range []string{"", "x", "@3", "a@", "a@x", "-1"} {

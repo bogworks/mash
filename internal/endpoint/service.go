@@ -183,7 +183,7 @@ func chunk(typ string, data any) []byte {
 	return b
 }
 
-// svc returns the SAP service once StartService has registered it.
+// svc returns the SAP service once StartServiceAs has registered it.
 func (e *Endpoint) svc() *service {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -276,11 +276,6 @@ type Agent struct {
 	Name, Description string
 }
 
-// StartService is StartServiceAs for Claude Code.
-func (e *Endpoint) StartService(ctx context.Context, onPrompt func(PromptEvent)) error {
-	return e.StartServiceAs(ctx, Agent{Name: sap.AgentName, Description: "Claude Code (mash): " + e.ident.String()}, onPrompt)
-}
-
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
 // starts the signed heartbeat. Prompts that pass verification go to onPrompt.
 func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
@@ -330,7 +325,7 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 	}), micro.WithEndpointSubject(e.subj.Status), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
 		return fmt.Errorf("mash: status endpoint: %w", err)
 	}
-	// The endpoints' subscriptions reach the server before StartService returns, so a prompt sent from another
+	// The endpoints' subscriptions reach the server before StartServiceAs returns, so a prompt sent from another
 	// connection right after it finds a responder (#19: "no responders" under load).
 	if err := serviceFlush(ctx, e.nc); err != nil {
 		return fmt.Errorf("mash: service registration: %w", err)
