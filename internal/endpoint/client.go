@@ -123,6 +123,13 @@ func (p *prefetched) takeLease() ([]byte, error, bool) {
 	return v, err, true
 }
 
+// forgetLease drops the lease read at open.
+func (p *prefetched) forgetLease() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lease, p.leaseErr, p.leaseSet = nil, nil, false
+}
+
 func (e *Endpoint) takeProbe() *presenceProbe {
 	e.pre.mu.Lock()
 	defer e.pre.mu.Unlock()

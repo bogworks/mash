@@ -428,3 +428,37 @@ func TestTakeNameAfterAdoptLaunchInstance(t *testing.T) {
 		})
 	}
 }
+
+// The lease read at open is from before the name was taken or given back, and OwnLease does not answer with it.
+func TestOwnLeaseAfterTakeNameAndDropName(t *testing.T) {
+	f := newFixture(t, "a")
+	open := func() *Endpoint {
+		e, err := OpenClientWith(context.Background(), f.cfg("a"), ClientOptions{Lease: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(e.Close)
+		return e
+	}
+	e := open() // reads that nobody holds the name
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := e.OwnLease(context.Background()); !ok || !info.Ours {
+		t.Errorf("after TakeName: %+v %v", info, ok)
+	}
+	e.DropName()
+	holder, err := Open(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = open() // reads the holder's lease
+	holder.Close()
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.DropName()
+	if info, ok := e.OwnLease(context.Background()); ok {
+		t.Fatalf("after DropName: %+v", info)
+	}
+}

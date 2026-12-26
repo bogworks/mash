@@ -697,6 +697,7 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 		e.leaseKV, e.session = nil, SessionIdent{}
 		return err
 	}
+	e.pre.forgetLease() // what was read ahead is from before the name was taken
 	if afterLeaseHook != nil {
 		afterLeaseHook()
 	}
@@ -727,6 +728,7 @@ func (e *Endpoint) dropLease() {
 	}
 	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
 	e.session = SessionIdent{}
+	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
 }
 
