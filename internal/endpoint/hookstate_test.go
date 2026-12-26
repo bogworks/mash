@@ -25,15 +25,15 @@ func boundEndpoint(t *testing.T, since time.Time) (*Endpoint, spool.Spool) {
 	t.Helper()
 	sp := spool.Spool{Dir: t.TempDir()}
 	e := &Endpoint{}
-	e.delivery.hl.bind(sp, since)
-	e.delivery.hl.fromStart()
+	e.delivery.hl.Bind(sp, since)
+	e.delivery.hl.FromStart()
 	return e, sp
 }
 
 // The periodic recorder reads the detector as it stands: one real tool call followed by HookGrace is not two calls.
 func TestRecordHookStateSuppliesNoSyntheticCall(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
-	e.ToolCalled(time.Now().Add(-HookGrace - time.Second))
+	e.ToolCalled(time.Now().Add(-delivery.HookGrace - time.Second))
 	e.RecordHookState()
 	b, found := sp.HookState()
 	if !found {
@@ -134,7 +134,7 @@ func TestRecordHookStateOnlyWhileHoldingTheLease(t *testing.T) {
 // The state shown (HookState) and the state recorded come from the detector read the same way.
 func TestHookStateAgreesWithTheRecord(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
-	e.ToolCalled(time.Now().Add(-HookGrace - time.Second))
+	e.ToolCalled(time.Now().Add(-delivery.HookGrace - time.Second))
 	if h := e.HookState(); h != delivery.HookNotRun {
 		t.Errorf("one real call shown as %q", h)
 	}
@@ -177,7 +177,7 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 	if got := e.StorageState(); got != delivery.StorageFailing {
 		t.Fatalf("after NoteSpoolUnbound: %s, want %s", got, delivery.StorageFailing)
 	}
-	e.delivery.hl.bind(spool.Spool{Dir: t.TempDir()}, time.Now())
+	e.delivery.hl.Bind(spool.Spool{Dir: t.TempDir()}, time.Now())
 	if got := e.StorageState(); got != delivery.StorageOK {
 		t.Fatalf("after a bind: %s, want %s", got, delivery.StorageOK)
 	}

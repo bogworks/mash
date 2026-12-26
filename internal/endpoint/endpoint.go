@@ -208,9 +208,9 @@ type deliveryState struct {
 	faultOn  bool
 	spoolReq chan spoolBind
 
-	// hl is the hookless detector's state (hookless.go), guarded by its own mutex: tool calls and the read tool reach
+	// hl is the hookless detector's state (delivery/hookless.go), guarded by its own mutex: tool calls and the read tool reach
 	// it from other goroutines than Run's.
-	hl hookless
+	hl delivery.HooklessDetector
 	// hookRecorded is what RecordHookState last wrote (hookstate.go), without its time.
 	hookRecorded atomic.Pointer[string]
 

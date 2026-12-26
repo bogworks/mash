@@ -49,38 +49,49 @@ type chanWrites struct {
 // HookState is this session's hook state now: HookRan, HookNotRun, HookSuspected, HookDegraded or HookRefused. Before the
 // spool is bound no hook can have run.
 func (e *Endpoint) HookState() string {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	if !bound {
 		return delivery.HookNotRun
 	}
-	return delivery.HookStateOf(sp, since, e.delivery.hl.state(time.Time{}))
+	return delivery.HookStateOf(sp, since, e.delivery.hl.State(time.Time{}))
 }
 
 // MainHookRan reports whether a hook of the main session itself has run since the spool was bound. A subagent's hook
 // (which also makes HookState say ran) does not count.
 func (e *Endpoint) MainHookRan() bool {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	return bound && sp.HookedSince(since)
+}
+
+// ToolCalled records that one of this session's mash tool calls ended at at (delivery.HooklessDetector.ToolCalled).
+func (e *Endpoint) ToolCalled(at time.Time) { e.delivery.hl.ToolCalled(at) }
+
+// Hookless reports whether no hook runs in this session, counting the call being made now as one that ends now, and
+// how many wakes have been sent with no hook run. Used by the status tool.
+func (e *Endpoint) Hookless() (delivery.Hookless, int) {
+	st := e.delivery.hl.State(time.Now())
+	return st, e.delivery.hl.Wakes()
+}
+
+// MarkRead marks a held message drained, so serve acks it, once the read tool has shown the model its body, when
+// delivery says it was seen only so (delivery.HooklessDetector.MarkRead). It reports whether it drained. Call it only
+// after a successful Read; the inbox tool never calls it.
+func (e *Endpoint) MarkRead(seq MsgRef) bool {
+	return e.delivery.hl.MarkRead(seq, e.serveCtx, e.log.Printf)
 }
 
 // NoteSpoolUnbound records that serve could not create or bind the spool folder, so StorageState says failing until a
 // later bind succeeds. It changes nothing about delivery.
 func (e *Endpoint) NoteSpoolUnbound(err error) {
 	if err != nil {
-		e.delivery.hl.noteUnbound(err)
+		e.delivery.hl.NoteUnbound(err)
 	}
 }
 
 // StorageState is StorageOK or StorageFailing for the folder this session spools to: failing when serve reports the
 // folder it requires as failing, or when a try at writing to it fails now. Before the spool is bound there is no folder.
 func (e *Endpoint) StorageState() string {
-	e.delivery.hl.mu.Lock()
-	sp, bound, unbound := e.delivery.hl.sp, e.delivery.hl.bound, e.delivery.hl.unbound
-	e.delivery.hl.mu.Unlock()
+	sp, _, bound, unbound := e.delivery.hl.Binding()
 	if !bound && unbound != "" {
 		return delivery.StorageFailing
 	}
@@ -96,9 +107,7 @@ func (e *Endpoint) StorageState() string {
 func (e *Endpoint) RecordHookState() { e.recordHookState(e.serveCtx()) }
 
 func (e *Endpoint) recordHookState(ctx context.Context) {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	if !bound {
 		return
 	}
@@ -150,7 +159,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
-	switch e.delivery.hl.state(time.Time{}) {
+	switch e.delivery.hl.State(time.Time{}) {
 	case delivery.HooklessProven:
 		rec.Hooks = delivery.HookDegraded
 	case delivery.HooklessSuspected:
@@ -222,9 +231,7 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 // clearHookState removes the record when it is this serve's own: a newer serve of the session may already have written its
 // own, which stays. The spool's lock is held across the check and the removal.
 func (e *Endpoint) clearHookState() {
-	e.delivery.hl.mu.Lock()
-	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, _, bound, _ := e.delivery.hl.Binding()
 	if !bound {
 		return
 	}
@@ -251,8 +258,6 @@ func (e *Endpoint) clearHookState() {
 // NoHookSinceWake is delivery.NoHookSinceWake for this session, whose serve has written writes mail wakes, the last at
 // last. Before the spool is bound it is false: there is no record of hook runs to read.
 func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
-	e.delivery.hl.mu.Lock()
-	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, _, bound, _ := e.delivery.hl.Binding()
 	return bound && delivery.NoHookSinceWake(sp, e.HookState(), writes, last, time.Now())
 }

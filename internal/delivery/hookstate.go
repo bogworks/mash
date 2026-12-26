@@ -48,15 +48,6 @@ type HookRecord struct {
 	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
 }
 
-// Hookless is how sure serve is that no mash hook runs in this session.
-type Hookless int
-
-const (
-	HooklessNone      Hookless = iota // a hook has run, or too little is known
-	HooklessSuspected                 // HooklessWakes wakes and no hook run
-	HooklessProven                    // two tool calls HookGrace apart and no hook run
-)
-
 // HookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
 // main session's or its subagent's) wins; then the detector's proven verdict, a refusal since the bind, and the
 // suspected verdict, in the order 0.5.5's delivery line used.

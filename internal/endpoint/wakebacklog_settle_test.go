@@ -37,10 +37,12 @@ func (r *backlogRig) oldTask() spool.Ref {
 func TestBacklogHonoursTheHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(16, kind.Result, 0)
-	r.e.delivery.hl.bind(r.sp, time.Now().Add(-time.Hour))
-	r.e.delivery.hl.fromStart()
-	r.e.delivery.hl.wakes = HooklessWakes
-	if st := r.e.delivery.hl.state(time.Time{}); st != delivery.HooklessSuspected {
+	r.e.delivery.hl.Bind(r.sp, time.Now().Add(-time.Hour))
+	r.e.delivery.hl.FromStart()
+	for range delivery.HooklessWakes {
+		r.e.delivery.hl.Woke(false)
+	}
+	if st := r.e.delivery.hl.State(time.Time{}); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	for range 5 {

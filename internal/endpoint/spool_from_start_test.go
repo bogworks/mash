@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -96,10 +97,10 @@ func TestSpoolFromStartReWakesWithoutDrain(t *testing.T) {
 		t.Fatalf("after the second wake: unread %d, waiting %d, want 1 and 1", n, len(waiting(t, sp)))
 	}
 	// The third wake is the last: no hook has run, so re-waking is stopped (suspected hookless).
-	ev.waitFor(t, HooklessWakes, 5*time.Second)
+	ev.waitFor(t, delivery.HooklessWakes, 5*time.Second)
 	time.Sleep(8 * IdleWake)
-	if got := ev.all(); len(got) != HooklessWakes {
-		t.Fatalf("%d wakes, want %d and then none: %q", len(got), HooklessWakes, got)
+	if got := ev.all(); len(got) != delivery.HooklessWakes {
+		t.Fatalf("%d wakes, want %d and then none: %q", len(got), delivery.HooklessWakes, got)
 	}
 	if n := unread(t, ep); n != 1 || len(waiting(t, sp)) != 1 {
 		t.Fatalf("after the last wake: unread %d, waiting %d, want 1 and 1", n, len(waiting(t, sp)))

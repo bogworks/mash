@@ -15,9 +15,9 @@ import (
 // hooklessKnobs shortens the idle wake and the grace for a test, and puts them back.
 func hooklessKnobs(t *testing.T) {
 	t.Helper()
-	oi, oc, og, ow := IdleWake, SpoolCheck, HookGrace, HooklessWakes
-	IdleWake, SpoolCheck, HookGrace = 200*time.Millisecond, 20*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { IdleWake, SpoolCheck, HookGrace, HooklessWakes = oi, oc, og, ow })
+	oi, oc, og, ow := IdleWake, SpoolCheck, delivery.HookGrace, delivery.HooklessWakes
+	IdleWake, SpoolCheck, delivery.HookGrace = 200*time.Millisecond, 20*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { IdleWake, SpoolCheck, delivery.HookGrace, delivery.HooklessWakes = oi, oc, og, ow })
 }
 
 func sendTask(t *testing.T, f *fixture, body string) {
@@ -30,7 +30,7 @@ func sendTask(t *testing.T, f *fixture, body string) {
 // twoToolCalls is two ended tool calls HookGrace apart, as the serve's tool-call hook records them.
 func twoToolCalls(ep *Endpoint) {
 	ep.ToolCalled(time.Now())
-	time.Sleep(HookGrace + 50*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
 	ep.ToolCalled(time.Now())
 }
 
@@ -87,10 +87,10 @@ func TestToolCallsWithoutHooksProveHookless(t *testing.T) {
 	if st, _ := a.Hookless(); st == delivery.HooklessProven {
 		t.Fatal("one tool call proved it")
 	}
-	time.Sleep(HookGrace + 50*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
 	a.ToolCalled(time.Now())
 	got := ev.waitFor(t, 2, 5*time.Second)
-	if !strings.HasSuffix(got[1], HooklessReadHint) || !strings.HasPrefix(got[1], "1 message from "+tdot("b")+" (task)") {
+	if !strings.HasSuffix(got[1], delivery.HooklessReadHint) || !strings.HasPrefix(got[1], "1 message from "+tdot("b")+" (task)") {
 		t.Fatalf("the notice %q, want the summary line and the read hint", got[1])
 	}
 	if strings.Contains(got[0], "hooks are not running") {
@@ -176,8 +176,8 @@ func TestReadOfOneSlowCallDoesNotProveHookless(t *testing.T) {
 	sendTask(t, f, "the body")
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	seq := waiting(t, sp)[0].Seq
-	a.ToolCalled(time.Now())                    // the read call ends
-	time.Sleep(HookGrace + 50*time.Millisecond) // its result is written
+	a.ToolCalled(time.Now())                             // the read call ends
+	time.Sleep(delivery.HookGrace + 50*time.Millisecond) // its result is written
 	if a.MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained after one tool call")
 	}
@@ -283,10 +283,10 @@ func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	if st, _ := a.Hookless(); st == delivery.HooklessProven {
 		t.Fatal("one tool call proved it")
 	}
-	time.Sleep(HookGrace + 50*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
 	a.ToolCalled(time.Now())
 	got := ev.waitFor(t, 1, 5*time.Second)
-	if !strings.HasSuffix(got[0], HooklessReadHint) || !strings.HasPrefix(got[0], "2 messages from "+tdot("b")+"") {
+	if !strings.HasSuffix(got[0], delivery.HooklessReadHint) || !strings.HasPrefix(got[0], "2 messages from "+tdot("b")+"") {
 		t.Fatalf("the notice %q, want the summary line and the read hint", got[0])
 	}
 	time.Sleep(10 * IdleWake)
