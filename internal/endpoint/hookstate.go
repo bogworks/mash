@@ -58,23 +58,23 @@ type HookRecord struct {
 func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
 	next := &chanWrites{n: n, at: at}
 	for {
-		cur := e.chanSnap.Load()
+		cur := e.delivery.chanSnap.Load()
 		if cur != nil && cur.n >= n { // a later call with a lower count came out of order: keep the larger
 			break
 		}
-		if e.chanSnap.CompareAndSwap(cur, next) {
+		if e.delivery.chanSnap.CompareAndSwap(cur, next) {
 			break
 		}
 	}
 	select {
-	case e.chanKick <- struct{}{}:
+	case e.delivery.chanKick <- struct{}{}:
 	default: // a record is already due
 	}
 }
 
 // ChannelWrites is how many mail wakes serve has written since it started, and when the last was (zero if none).
 func (e *Endpoint) ChannelWrites() (int64, time.Time) {
-	c := e.chanSnap.Load()
+	c := e.delivery.chanSnap.Load()
 	if c == nil || c.n == 0 {
 		return 0, time.Time{}
 	}
@@ -110,21 +110,21 @@ func hookStateOf(sp spool.Spool, since time.Time, det Hookless) string {
 // HookState is this session's hook state now: HookRan, HookNotRun, HookSuspected, HookDegraded or HookRefused. Before the
 // spool is bound no hook can have run.
 func (e *Endpoint) HookState() string {
-	e.hl.mu.Lock()
-	sp, since, bound := e.hl.sp, e.hl.since, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	if !bound {
 		return HookNotRun
 	}
-	return hookStateOf(sp, since, e.hl.state(time.Time{}))
+	return hookStateOf(sp, since, e.delivery.hl.state(time.Time{}))
 }
 
 // MainHookRan reports whether a hook of the main session itself has run since the spool was bound. A subagent's hook
 // (which also makes HookState say ran) does not count.
 func (e *Endpoint) MainHookRan() bool {
-	e.hl.mu.Lock()
-	sp, since, bound := e.hl.sp, e.hl.since, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	return bound && sp.HookedSince(since)
 }
 
@@ -132,16 +132,16 @@ func (e *Endpoint) MainHookRan() bool {
 // later bind succeeds. It changes nothing about delivery.
 func (e *Endpoint) NoteSpoolUnbound(err error) {
 	if err != nil {
-		e.hl.noteUnbound(err)
+		e.delivery.hl.noteUnbound(err)
 	}
 }
 
 // StorageState is StorageOK or StorageFailing for the folder this session spools to: failing when serve reports the
 // folder it requires as failing, or when a try at writing to it fails now. Before the spool is bound there is no folder.
 func (e *Endpoint) StorageState() string {
-	e.hl.mu.Lock()
-	sp, bound, unbound := e.hl.sp, e.hl.bound, e.hl.unbound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, bound, unbound := e.delivery.hl.sp, e.delivery.hl.bound, e.delivery.hl.unbound
+	e.delivery.hl.mu.Unlock()
 	if !bound && unbound != "" {
 		return StorageFailing
 	}
@@ -157,9 +157,9 @@ func (e *Endpoint) StorageState() string {
 func (e *Endpoint) RecordHookState() { e.recordHookState(e.serveCtx()) }
 
 func (e *Endpoint) recordHookState(ctx context.Context) {
-	e.hl.mu.Lock()
-	sp, since, bound := e.hl.sp, e.hl.since, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	if !bound {
 		return
 	}
@@ -167,7 +167,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	// overwrite the record of the one that took it over. A serve that does not hold it forgets what it wrote: if it
 	// regains the lease, the record is rewritten.
 	if !e.holdsLease() {
-		e.hookRecorded.Store(nil)
+		e.delivery.hookRecorded.Store(nil)
 		return
 	}
 	unlock, err := sp.LockContext(ctx)
@@ -184,7 +184,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		return
 	}
 	if !e.holdsLease() { // the lease may have been lost while waiting for the lock
-		e.hookRecorded.Store(nil)
+		e.delivery.hookRecorded.Store(nil)
 		return
 	}
 	// What is on disk must be this serve's own record, or the cache is stale (another serve's record, or none: removed
@@ -195,7 +195,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		own = json.Unmarshal(b, &cur) == nil && cur.PID == strconv.Itoa(os.Getpid())
 	}
 	if !own {
-		e.hookRecorded.Store(nil)
+		e.delivery.hookRecorded.Store(nil)
 	}
 	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
 	rec.Host, _ = os.Hostname()
@@ -211,14 +211,14 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
-	switch e.hl.state(time.Time{}) {
+	switch e.delivery.hl.state(time.Time{}) {
 	case HooklessProven:
 		rec.Hooks = HookDegraded
 	case HooklessSuspected:
 		rec.Hooks = HookSuspected
 	}
 	kb, _ := json.Marshal(rec) // without At: the key of what was last written
-	if last := e.hookRecorded.Load(); last != nil && *last == string(kb) {
+	if last := e.delivery.hookRecorded.Load(); last != nil && *last == string(kb) {
 		return
 	}
 	rec.At = time.Now().UTC()
@@ -228,14 +228,14 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	if err = sp.NoteHookState(b); err != nil {
 		unlock() // a print to a blocked terminal does not return: it must not keep the spool locked
-		if e.log != nil && e.recFailLogged.CompareAndSwap(false, true) {
+		if e.log != nil && e.delivery.recFailLogged.CompareAndSwap(false, true) {
 			e.log.Printf("session record: %v (a status at a shell cannot show this session's state)", err)
 		}
 		return
 	}
-	e.recFailLogged.Store(false)
+	e.delivery.recFailLogged.Store(false)
 	key := string(kb)
-	e.hookRecorded.Store(&key)
+	e.delivery.hookRecorded.Store(&key)
 }
 
 // holdsLease is true while this serve holds the endpoint: always without a lease (tests, no-lease mode), otherwise until
@@ -275,7 +275,7 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case <-e.chanKick:
+		case <-e.delivery.chanKick:
 		}
 	}
 }
@@ -283,9 +283,9 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 // clearHookState removes the record when it is this serve's own: a newer serve of the session may already have written its
 // own, which stays. The spool's lock is held across the check and the removal.
 func (e *Endpoint) clearHookState() {
-	e.hl.mu.Lock()
-	sp, bound := e.hl.sp, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	if !bound {
 		return
 	}
@@ -306,7 +306,7 @@ func (e *Endpoint) clearHookState() {
 		}
 		_ = sp.NoteHookState(nil)
 	}
-	e.hookRecorded.Store(nil)
+	e.delivery.hookRecorded.Store(nil)
 }
 
 // WakeGrace is how long after a mail wake the lack of a hook run says nothing: a turn needs a moment to start, and
@@ -326,9 +326,9 @@ func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.
 // NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes mail wakes, the last at
 // last. Before the spool is bound it is false: there is no record of hook runs to read.
 func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
-	e.hl.mu.Lock()
-	sp, bound := e.hl.sp, e.hl.bound
-	e.hl.mu.Unlock()
+	e.delivery.hl.mu.Lock()
+	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
+	e.delivery.hl.mu.Unlock()
 	return bound && noHookSinceWake(sp, e.HookState(), writes, last, time.Now())
 }
 

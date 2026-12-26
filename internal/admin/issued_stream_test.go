@@ -99,6 +99,9 @@ func TestIssuedReadableManyEntriesAtATime(t *testing.T) {
 
 	const trip = 40 * time.Millisecond
 	p := testenv.NewRTTProxy(t, e.URL, trip/2)
+	// The proxy holds the answers until no request has come for this long, so that requests that do not wait for one
+	// another count as one round trip also on a busy machine.
+	p.HoldUntilQuiet(200 * time.Millisecond)
 	a, _ := adminAt(t, e, p.URL())
 	watch := e.Conn(t, e.AdminCreds)
 	sub, err := watch.SubscribeSync("$JS.API.STREAM.MSG.GET." + store.IssuedStreamName)
@@ -108,17 +111,17 @@ func TestIssuedReadableManyEntriesAtATime(t *testing.T) {
 	if err := watch.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
 	recs, present, damaged, err := a.IssuedReadable(ctx)
-	took := time.Since(start)
 	if err != nil || !present || len(damaged) != 0 {
 		t.Fatalf("present %v damaged %v err %v", present, damaged, err)
 	}
 	if !reflect.DeepEqual(recs, want) {
 		t.Errorf("%d records, not the %d that single gets return", len(recs), len(want))
 	}
-	if took > n*trip/4 {
-		t.Errorf("%d entries took %v, one after the other would take %v", n, took, n*trip)
+	// Read one after the other, every entry is a round trip of its own.
+	const maxTrips = n / 6
+	if got := p.Waves(); got > maxTrips {
+		t.Errorf("%d entries took %d dependent round trips, want at most %d\n%s", n, got, maxTrips, p.Describe())
 	}
 	total := 0
 	for {
