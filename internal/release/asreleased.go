@@ -11,10 +11,19 @@ import (
 )
 
 // A published release is re-verified with the toolchain and asset set it was made with, which its own commit declares:
-// Toolchain and Programs in build.go and Targets in checks.go, as this package's sources are at that commit.
+// Toolchain, Programs and VersionVar in build.go and Targets in checks.go, as this package's sources are at that commit.
 
 // buildToolchain is the toolchain builds use: Toolchain, except inside AsReleased's span.
 var buildToolchain = Toolchain
+
+// buildVersionVar is the variable builds stamp: VersionVar, except inside AsReleased's span.
+var buildVersionVar = VersionVar
+
+// endpointVersionVar is what a release whose build.go declares no VersionVar stamped.
+const endpointVersionVar = "github.com/bogworks/mash/internal/endpoint.Version"
+
+// versionVarRE is what a VersionVar read from a release's commit may be: it becomes part of -ldflags.
+var versionVarRE = regexp.MustCompile(`^github\.com/bogworks/mash/internal/[a-z0-9]+\.[A-Za-z0-9_]+$`)
 
 var toolchainRE = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?$`)
 
@@ -56,6 +65,12 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 			return nil, fmt.Errorf("no readable Programs: %q is not a plain name", p)
 		}
 	}
+	versionVar := endpointVersionVar
+	if e, ok := decl["VersionVar"]; ok {
+		if versionVar, err = stringLit(e); err != nil || !versionVarRE.MatchString(versionVar) {
+			return nil, fmt.Errorf("no readable VersionVar (got %q)", versionVar)
+		}
+	}
 	list, ok := decl["Targets"].(*ast.CompositeLit)
 	if !ok || len(list.Elts) == 0 {
 		return nil, errors.New("no readable Targets")
@@ -71,9 +86,9 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 		}
 		targets = append(targets, Target{pair[0], pair[1]})
 	}
-	oldTC, oldPrograms, oldTargets := buildToolchain, Programs, Targets
-	buildToolchain, Programs, Targets = tc, programs, targets
-	return func() { buildToolchain, Programs, Targets = oldTC, oldPrograms, oldTargets }, nil
+	oldTC, oldPrograms, oldTargets, oldVar := buildToolchain, Programs, Targets, buildVersionVar
+	buildToolchain, Programs, Targets, buildVersionVar = tc, programs, targets, versionVar
+	return func() { buildToolchain, Programs, Targets, buildVersionVar = oldTC, oldPrograms, oldTargets, oldVar }, nil
 }
 
 // stringLit is the value of a string literal.

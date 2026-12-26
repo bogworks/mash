@@ -60,6 +60,34 @@ func TestAsReleasedRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// A release stamps the variable its own build.go declares; one that declares none stamped internal/endpoint's.
+func TestAsReleasedStampsTheVariableTheReleaseDeclares(t *testing.T) {
+	checks := readSource(t, "checks.go")
+	old := "package release\nconst Toolchain = \"go1.20.1\"\nvar Programs = []string{\"mash\"}\n"
+	flags := func() string { return strings.Join(BuildFlags("0.1.0", "abc123"), " ") }
+	for src, want := range map[string]string{
+		old: "-X github.com/bogworks/mash/internal/endpoint.Version=0.1.0 ",
+		old + "const VersionVar = \"github.com/bogworks/mash/internal/other.V\"\n": "-X github.com/bogworks/mash/internal/other.V=0.1.0 ",
+	} {
+		restore, err := AsReleased([]byte(src), checks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := flags()
+		restore()
+		if !strings.Contains(got, want) {
+			t.Errorf("flags %q lack %q", got, want)
+		}
+		if now := flags(); !strings.Contains(now, "-X "+VersionVar+"=0.1.0 ") {
+			t.Errorf("not restored: %q", now)
+		}
+	}
+	if restore, err := AsReleased([]byte(old+"const VersionVar = \"main.v -s\"\n"), checks); err == nil {
+		restore()
+		t.Error("a VersionVar that is not a variable of mash was accepted")
+	}
+}
+
 // The names become parts of output paths, so anything but a plain name is refused and nothing changes.
 func TestAsReleasedRefusesNamesThatAreNotPlain(t *testing.T) {
 	want := Binaries()

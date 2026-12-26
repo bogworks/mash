@@ -14,7 +14,7 @@ import (
 
 func TestBuildFlags_neverTagsAndCarriesVersionAndCommit(t *testing.T) {
 	f := strings.Join(BuildFlags("0.1.0", "abc123"), " ")
-	for _, want := range []string{"-trimpath", "-buildvcs=false", "-mod=readonly", "-X github.com/bogworks/mash/internal/endpoint.Version=0.1.0", "-X main.commit=abc123"} {
+	for _, want := range []string{"-trimpath", "-buildvcs=false", "-mod=readonly", "-X github.com/bogworks/mash/internal/version.Version=0.1.0", "-X main.commit=abc123"} {
 		if !strings.Contains(f, want) {
 			t.Errorf("flags %q lack %q", f, want)
 		}

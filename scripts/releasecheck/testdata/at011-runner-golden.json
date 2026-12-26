@@ -17,7 +17,7 @@
           "-buildvcs=false",
           "-mod=readonly",
           "-ldflags",
-          "-X github.com/bogworks/mash/internal/endpoint.Version=0.6.0 -X main.commit=abababababababababababababababababababab"
+          "-X github.com/bogworks/mash/internal/version.Version=0.6.0 -X main.commit=abababababababababababababababababababab"
         ]
       }
     },
@@ -34,7 +34,7 @@
           "-buildvcs=false",
           "-mod=readonly",
           "-ldflags",
-          "-X github.com/bogworks/mash/internal/endpoint.Version=0.6.0 -X main.commit=abababababababababababababababababababab"
+          "-X github.com/bogworks/mash/internal/version.Version=0.6.0 -X main.commit=abababababababababababababababababababab"
         ]
       }
     }
