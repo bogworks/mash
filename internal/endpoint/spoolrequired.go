@@ -22,10 +22,10 @@ type spoolFault struct {
 // ReportSpoolFaults registers report, called with the plain-text notice each time a spool fault starts (not again for
 // the same spell), and makes a spool write failure a held message instead of a channel fallback. Call it before Run.
 func (e *Endpoint) ReportSpoolFaults(report func(msg string)) {
-	e.fault.mu.Lock()
-	e.fault.report = report
-	e.fault.mu.Unlock()
-	e.faultOn = true
+	e.delivery.fault.mu.Lock()
+	e.delivery.fault.report = report
+	e.delivery.fault.mu.Unlock()
+	e.delivery.faultOn = true
 }
 
 // SpoolFaultText is the notice for a spool failing with err.
@@ -36,14 +36,14 @@ func SpoolFaultText(err error) string {
 // NoteSpoolFault records that the spool is failing with err and reports it once per spell. It does nothing unless
 // ReportSpoolFaults was called.
 func (e *Endpoint) NoteSpoolFault(err error) {
-	if !e.faultOn || err == nil {
+	if !e.delivery.faultOn || err == nil {
 		return
 	}
-	e.fault.mu.Lock()
-	first := e.fault.err == ""
-	e.fault.err = err.Error()
-	report := e.fault.report
-	e.fault.mu.Unlock()
+	e.delivery.fault.mu.Lock()
+	first := e.delivery.fault.err == ""
+	e.delivery.fault.err = err.Error()
+	report := e.delivery.fault.report
+	e.delivery.fault.mu.Unlock()
 	if first && report != nil {
 		report(SpoolFaultText(err))
 	}
@@ -51,20 +51,20 @@ func (e *Endpoint) NoteSpoolFault(err error) {
 
 // ClearSpoolFault ends the spell: the spool works again.
 func (e *Endpoint) ClearSpoolFault() {
-	e.fault.mu.Lock()
-	e.fault.err = ""
-	e.fault.mu.Unlock()
+	e.delivery.fault.mu.Lock()
+	e.delivery.fault.err = ""
+	e.delivery.fault.mu.Unlock()
 }
 
 // SpoolFaultLine is the status tool's line for a failing spool. ok is false when the spool is not failing, and always
 // when fail-closed delivery is off.
 func (e *Endpoint) SpoolFaultLine() (line string, ok bool) {
-	e.fault.mu.Lock()
-	defer e.fault.mu.Unlock()
-	if e.fault.err == "" {
+	e.delivery.fault.mu.Lock()
+	defer e.delivery.fault.mu.Unlock()
+	if e.delivery.fault.err == "" {
 		return "", false
 	}
-	return "spool: FAILING - " + SpoolFaultText(fmt.Errorf("%s", e.fault.err)), true
+	return "spool: FAILING - " + SpoolFaultText(fmt.Errorf("%s", e.delivery.fault.err)), true
 }
 
 type spoolBind struct {
@@ -81,7 +81,7 @@ type spoolBind struct {
 func (e *Endpoint) BindSpool(ctx context.Context, s spool.Spool, owner string, fromStart bool) error {
 	req := spoolBind{ctx: ctx, s: s, owner: owner, fromStart: fromStart, res: make(chan error, 1)}
 	select {
-	case e.spoolReq <- req:
+	case e.delivery.spoolReq <- req:
 	case <-ctx.Done():
 		return ctx.Err()
 	}

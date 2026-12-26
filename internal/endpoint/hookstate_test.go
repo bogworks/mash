@@ -126,8 +126,8 @@ func boundEndpoint(t *testing.T, since time.Time) (*Endpoint, spool.Spool) {
 	t.Helper()
 	sp := spool.Spool{Dir: t.TempDir()}
 	e := &Endpoint{}
-	e.hl.bind(sp, since)
-	e.hl.fromStart()
+	e.delivery.hl.bind(sp, since)
+	e.delivery.hl.fromStart()
 	return e, sp
 }
 
@@ -212,7 +212,7 @@ func TestRecordHookStateOnlyWhileHoldingTheLease(t *testing.T) {
 	if got, _ := sp.HookState(); string(got) != string(want) {
 		t.Errorf("A overwrote B's record:\n%s\n%s", got, want)
 	}
-	if a.hookRecorded.Load() != nil {
+	if a.delivery.hookRecorded.Load() != nil {
 		t.Error("A kept its cache after losing the lease")
 	}
 	// A regains the lease: it rewrites, though its detector state is unchanged.
@@ -278,7 +278,7 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 	if got := e.StorageState(); got != StorageFailing {
 		t.Fatalf("after NoteSpoolUnbound: %s, want %s", got, StorageFailing)
 	}
-	e.hl.bind(spool.Spool{Dir: t.TempDir()}, time.Now())
+	e.delivery.hl.bind(spool.Spool{Dir: t.TempDir()}, time.Now())
 	if got := e.StorageState(); got != StorageOK {
 		t.Fatalf("after a bind: %s, want %s", got, StorageOK)
 	}
