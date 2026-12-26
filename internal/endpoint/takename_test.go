@@ -329,12 +329,16 @@ func TestTakeNameAsTheSameSession(t *testing.T) {
 	if err := e.TakeNameAs(context.Background(), other); !errors.As(err, &held) || held.SameSession {
 		t.Fatalf("TakeNameAs another session: %v", err)
 	}
+	if e.session != (SessionIdent{}) {
+		t.Fatalf("the first refused call left the identity %+v", e.session)
+	}
 	if err := e.TakeName(context.Background()); !errors.As(err, &held) || held.SameSession {
 		t.Fatalf("TakeName of this session's name: %v", err)
 	}
 	if e.session != (SessionIdent{}) {
 		t.Fatalf("a failed call left the identity %+v", e.session)
 	}
+	needMachine(t) // the same session is known only on the same machine
 	if err := e.TakeNameAs(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
