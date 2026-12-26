@@ -334,7 +334,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `another run is writing PATH; run this again later` | 1 | create and reissue: another run holds the lock of the output file or of the creds file. Nothing was changed. A `.lock` directory made by an earlier mash is reported with its name; if no run is going, remove it once by hand. |
 | `PATH.pending is another run's staged key or marker` | 1 | reissue with `--public-key`: the file is not the marker of this rotation. It is kept and nothing was changed. Finish the run it belongs to, or move the file aside. |
 | `the creds file ... is not this endpoint's current creds`, `... exists but ...` | 1 | reissue: the creds file here is not this endpoint's. Move it aside, as the hint says. |
-| `another reissue changed ADDRESS's key while this one ran` | 1 | The file this run wrote was removed. Run the command again. |
+| `another reissue changed ADDRESS's key while this one ran` | 1 | The file this run wrote was removed, and so was the `.pending` file of its key. Run the command again. |
 | `... issued in the future` | 1 | reissue: the old key's JWT was issued after now. Fix the clock. Nothing was changed. |
 | `only N of M servers answered` | 1 | Fewer servers answered than the count says. Nothing was revoked. |
 | `... cannot tell whether the public key ... is revoked` | 1 | A server did not answer, or the endpoint's record or issue record could not be read. Nothing was changed. |

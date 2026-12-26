@@ -209,6 +209,36 @@ func TestEndpointPublicCreateWaitsForTheOutput(t *testing.T) {
 	}
 }
 
+// The other order: while a create --public-key runs, after it looked for <out>.pending, no run stages a key there, so
+// there is none to keep the output for (#3059).
+func TestEndpointNoKeyIsStagedDuringAPublicCreate(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "s.join")
+	mustWrite(t, out, []byte("an old file\n"))
+	_, pubFile, _ := epKey(t, dir, "k")
+	ran := false
+	prev := enrollCreate
+	enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
+		enrollCreate = prev
+		ran = true
+		_, se, code := h.run("endpoint", "create", ad("po2").String(), "--out", out)
+		if code != 1 || !strings.Contains(squeezed(se), "anotherruniswriting") || !gone(t, out+".pending") {
+			t.Errorf("second: %d %q", code, se)
+		}
+		return prev(ctx, d, r)
+	}
+	t.Cleanup(func() { enrollCreate = prev })
+	if _, se, code := h.run("endpoint", "create", ad("po1").String(), "--out", out, "--public-key", pubFile); code != 0 || !ran {
+		t.Fatalf("first: %v %d %q", ran, code, se)
+	}
+	if baks := bakFiles(t, out); len(baks) != 1 || string(mustRead(t, baks[0])) != "an old file\n" {
+		t.Errorf("the old file was not backed up: %v", baks)
+	}
+}
+
 // A run that is refused and leaves nothing to finish removes the .pending file it made. It keeps it after an
 // unclear failure, and a run keeps the file an earlier run left, refused or not.
 func TestEndpointRefusedRunRemovesOnlyWhatItMade(t *testing.T) {

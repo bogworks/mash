@@ -148,7 +148,8 @@ func TestEndpointReissueMakeKeyChecksCreds(t *testing.T) {
 	}
 }
 
-// A reissue whose key was replaced by another run before the check removes its output and reports superseded.
+// A reissue whose key was replaced by another run before the check removes its output and the pending file of its dead
+// key, and reports superseded.
 func TestEndpointReissueSupersededRemovesOutput(t *testing.T) {
 	for _, mode := range []string{"public-key", "installed-here", "out"} {
 		t.Run(mode, func(t *testing.T) {
@@ -183,8 +184,8 @@ func TestEndpointReissueSupersededRemovesOutput(t *testing.T) {
 			if _, err := os.Lstat(target); !os.IsNotExist(err) {
 				t.Errorf("the output file was kept: %v", err)
 			}
-			if _, err := os.Lstat(target + ".pending"); err != nil {
-				t.Errorf("the pending file was not kept: %v", err)
+			if _, err := os.Lstat(target + ".pending"); !os.IsNotExist(err) {
+				t.Errorf("the pending file of the superseded key stayed: %v", err)
 			}
 		})
 	}
