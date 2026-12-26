@@ -68,6 +68,9 @@ func apiErr(err error) error {
 		return &UncertainError{Key: timeout.Key, Err: timeout.Err, ambiguous: timeout.Ambiguous}
 	case errors.As(err, &publish) && mayBeStored(publish.Err):
 		return &UncertainError{Key: publish.Key, Err: publish.Err}
+	case errors.As(err, &refused) && refused.Prompt:
+		return &apiError{text: "mash: the server does not allow a prompt to " + sap.Display(refused.To) +
+			"; ask the administrator what the endpoint may do", kind: ErrNotAllowed, cause: err}
 	case errors.As(err, &refused):
 		return &apiError{text: fmt.Sprintf("mash: the server does not allow mail to %s; ask the administrator what the "+
 			"endpoint may do. A refusal can rarely belong to an earlier send, so this mail may still have been stored: "+
