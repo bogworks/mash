@@ -69,6 +69,8 @@ type Endpoint struct {
 	duplicateWindow time.Duration
 
 	cfg config.Config
+	// session is who takes and holds the lease, as TakeNameAs was told.
+	session SessionIdent
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
 	// owner_group_instance. Every key and subject of the endpoint derives from these.
 	ident   sap.Address
@@ -245,7 +247,7 @@ type leaseValue struct {
 	// holder; absent before this field, or where the OS gives none.
 	Start string `json:"start,omitempty"`
 	// PPID, PStart and Session identify the session the serving process belongs to (SessionIdent): its parent pid, that
-	// parent's start time and CLAUDE_CODE_SESSION_ID. A new serve of the same session takes the lease from this one;
+	// parent's start time and the host's session id. A new serve of the same session takes the lease from this one;
 	// each is absent when unknown, and then no takeover is made on it (ADR 0092).
 	PPID    string `json:"ppid,omitempty"`
 	PStart  string `json:"pstart,omitempty"`
@@ -310,7 +312,7 @@ func (e *Endpoint) lease() []byte {
 func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
-	id := OurSession()
+	id := e.session
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
 		Since: time.Now().UTC().Format(time.RFC3339), Started: started.UTC().Format(time.RFC3339Nano), LaunchToken: e.cfg.LaunchToken,
@@ -610,13 +612,19 @@ func (e *Endpoint) AdoptLaunchInstance(ctx context.Context) error {
 	return nil
 }
 
-// Open connects, checks the identity and takes the endpoint's lease.
+// Open is OpenSession with no session identity: a held name is taken over only from a holder that is gone.
 func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
+	return OpenSession(ctx, cfg, SessionIdent{})
+}
+
+// OpenSession connects, checks the identity and takes the endpoint's lease as the session who, which may take it over
+// from an earlier serve of that same session (ADR 0092).
+func OpenSession(ctx context.Context, cfg config.Config, who SessionIdent) (*Endpoint, error) {
 	e, err := OpenClientWith(ctx, cfg, ClientOptions{FullDirectory: true, holding: true})
 	if err != nil {
 		return nil, err
 	}
-	if err := e.TakeName(ctx); err != nil {
+	if err := e.TakeNameAs(ctx, who); err != nil {
 		e.Close()
 		return nil, err
 	}
@@ -627,19 +635,28 @@ func Open(ctx context.Context, cfg config.Config) (*Endpoint, error) {
 // holds nothing, the connection stays up and can still send, and TakeName may be called again. It is an error to call
 // it while the name is held, or after the name was taken and lost.
 //
-// Sends and directory reads may run at the same time. Close, Run and another TakeName may not: the caller keeps them
-// apart, and calls Run only after TakeName has returned.
+// Sends and directory reads may run at the same time. Close, Run and another TakeName or TakeNameAs may not: the caller
+// keeps them apart, and calls Run only after TakeName has returned.
+//
+// It gives no session identity: a held name is taken over only from a holder that is gone.
 func (e *Endpoint) TakeName(ctx context.Context) error {
+	return e.TakeNameAs(ctx, SessionIdent{})
+}
+
+// TakeNameAs is TakeName as the session who, which may take the name over from an earlier serve of that same session
+// (ADR 0092). After an error the endpoint keeps no identity: each call gives its own.
+func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 	if e.leaseKV != nil {
 		if e.leaseGone.Load() {
 			return fmt.Errorf("mash: %s's name was lost; the endpoint must be opened again", e.Display())
 		}
 		return fmt.Errorf("mash: %s already holds its name", e.Display())
 	}
+	e.session = who
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV = nil
+		e.leaseKV, e.session = nil, SessionIdent{}
 		return err
 	}
 	if afterLeaseHook != nil {
@@ -650,6 +667,7 @@ func (e *Endpoint) TakeName(ctx context.Context) error {
 	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
 		e.stopLease() // gives the lease back
 		e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+		e.session = SessionIdent{}
 		e.leaseGone.Store(false) // a loss seen during this attempt does not count against the next
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())

@@ -35,7 +35,7 @@ func (f *fixture) runSpooledHooked(t *testing.T, name string) (*Endpoint, *event
 func (f *fixture) startSpooled(t *testing.T, name string, hooked bool) (*Endpoint, *events, spool.Spool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	ep, err := Open(ctx, f.cfg(name))
+	ep, err := OpenSession(ctx, f.cfg(name), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}

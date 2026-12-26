@@ -47,11 +47,11 @@ func TestFenceEarlierServeDeliversAndAcksNothingBeforeItsWatchNotices(t *testing
 	bigRefresh(t)
 	setVar(t, &LeaseWatchEvery, time.Hour)
 	setVar(t, &takeoverGrace, func() time.Duration { return 300 * time.Millisecond })
-	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")
+	f.who = ours(t)
 	first, oldEv := f.run(t, "a")
-	second, err := Open(context.Background(), f.cfg("a"))
+	second, err := OpenSession(context.Background(), f.cfg("a"), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +96,9 @@ func TestFenceEarlierServeAckOfDrainedMailRefusedBeforeItsWatchNotices(t *testin
 	bigRefresh(t)
 	setVar(t, &LeaseWatchEvery, time.Hour)
 	setVar(t, &takeoverGrace, func() time.Duration { return 300 * time.Millisecond })
-	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")
+	f.who = ours(t)
 	first, _, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestFenceEarlierServeAckOfDrainedMailRefusedBeforeItsWatchNotices(t *testin
 		}
 	}
 	until(t, "held", func() bool { return len(waiting(t, sp)) == n })
-	second, err := Open(context.Background(), f.cfg("a"))
+	second, err := OpenSession(context.Background(), f.cfg("a"), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,16 +211,16 @@ func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
 		t.Helper()
 		bigRefresh(t)
 		setVar(t, &LeaseWatchEvery, watchEvery) // the grace is 2 x this
-		setSession(t, ours(t))
 		stubHolderGone(t, func(string, string) bool { return false })
 		f := newFixture(t, "a", "snd")
-		first, err := Open(context.Background(), f.cfg("a"))
+		f.who = ours(t)
+		first, err := OpenSession(context.Background(), f.cfg("a"), f.who)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(first.Close)
 		before = time.Now()
-		second, err = Open(context.Background(), f.cfg("a"))
+		second, err = OpenSession(context.Background(), f.cfg("a"), f.who)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,17 +298,17 @@ func TestNoTakeoverGraceOnFreeOrDeadHolder(t *testing.T) {
 // long Open went on).
 func takeoverPair(t *testing.T, f *fixture, name string, grace time.Duration) (first, second *Endpoint, opened time.Time) {
 	t.Helper()
+	f.who = ours(t)
 	bigRefresh(t)
 	setVar(t, &takeoverGrace, func() time.Duration { return grace })
-	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
-	first, err := Open(context.Background(), f.cfg(name))
+	first, err := OpenSession(context.Background(), f.cfg(name), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(first.Close)
 	before := time.Now()
-	second, err = Open(context.Background(), f.cfg(name))
+	second, err = OpenSession(context.Background(), f.cfg(name), f.who)
 	if err != nil {
 		t.Fatal(err)
 	}
