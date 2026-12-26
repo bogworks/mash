@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -168,6 +169,43 @@ func TestAKeyHiddenBeforeTheRaiseIsRefused(t *testing.T) {
 			t.Errorf("%d unsigned: the write: %v", unsigned, err)
 		}
 	}
+}
+
+// An entry that comes while a key's entries are read may push out one that was not read yet: the history then counts as
+// pushed out. It is not read again.
+func TestIssuedHistoryUnderAWriter(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	signed, unsigned := userKey(t), userKey(t)
+	recordN(t, a, signed, 1)
+	put := func(key string) {
+		if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+			t.Error(err)
+		}
+	}
+	put(signed)
+	put(unsigned)
+	check := func(want bool) {
+		t.Helper()
+		for _, key := range []string{signed, unsigned} {
+			if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found != (key == signed) || h.PushedOut != want {
+				t.Errorf("history: %+v %v %v, want PushedOut %v", h, found, err, want)
+			}
+		}
+		if _, keys, _, err := a.IssuedUnsignedKeys(ctx); err != nil || len(keys) != 1 || keys[0].Full != want {
+			t.Errorf("the list: %+v %v, want Full %v", keys, err, want)
+		}
+	}
+	check(false)
+	var reads atomic.Int32
+	prev := admin.SetIssuedScanned(func(key string) { reads.Add(1); put(key) })
+	t.Cleanup(func() { admin.SetIssuedScanned(prev) })
+	check(true)
+	if n := reads.Load(); n > 4 {
+		t.Errorf("%d reads", n)
+	}
+	admin.SetIssuedScanned(prev)
+	check(false)
 }
 
 // Init writes raised:<N>:<S> when it raises a bucket with no marker, once, and keeps the hardening.

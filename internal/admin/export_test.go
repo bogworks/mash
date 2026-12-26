@@ -99,6 +99,13 @@ func SetIssuedStatusFault(f func() error) (prev func() error) {
 	return
 }
 
+// SetIssuedScanned installs a hook called when the entries of a key of the issue record were read; it returns the previous
+// one.
+func SetIssuedScanned(f func(key string)) (prev func(key string)) {
+	prev, issuedScanned = issuedScanned, f
+	return
+}
+
 // SetIssuedMarkerFault installs a hook whose error stops init between the history raise and the marker write; it
 // returns the previous one.
 func SetIssuedMarkerFault(f func() error) (prev func() error) {
