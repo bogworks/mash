@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
-	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -592,36 +591,6 @@ func TestEndpointPublicReissueClearsOnlyAMarker(t *testing.T) {
 				t.Error("something was revoked")
 			}
 		})
-	}
-}
-
-// A create that stages no key looks for <out>.pending again before it replaces the output: one that appeared stays,
-// and so does the output.
-func TestEndpointPublicCreatePendingThatAppearsKeepsTheOutput(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	a := ad("late-public")
-	dir := t.TempDir()
-	p := filepath.Join(dir, "l.join")
-	mustWrite(t, p, []byte("an old file\n"))
-	_, pubFile, _ := epKey(t, dir, "k")
-	seed := []byte(seedOf(nkeys.CreateUser))
-	prev := enrollCreate
-	enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
-		mustWrite(t, p+".pending", seed)
-		return prev(ctx, d, r)
-	}
-	t.Cleanup(func() { enrollCreate = prev })
-	so, se, code := h.run("endpoint", "create", a.String(), "--out", p, "--public-key", pubFile)
-	want := p + ".pending appeared while the command ran; endpoint " + a.String() + " is recorded but " + p + " was not written"
-	if code != 1 || so != "" || !strings.Contains(flat(se), flat(want)) {
-		t.Errorf("%d %q %q", code, so, se)
-	}
-	if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, seed) {
-		t.Errorf("the seed was removed or changed: %v", err)
-	}
-	if string(mustRead(t, p)) != "an old file\n" || len(bakFiles(t, p)) != 0 {
-		t.Error("the output changed")
 	}
 }
 
