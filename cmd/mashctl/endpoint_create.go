@@ -1140,7 +1140,7 @@ var pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)
 func holdsSeed(raw []byte) bool {
 	notBase32 := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '2' || r > '7') }
 	for _, w := range bytes.FieldsFunc(raw, notBase32) {
-		if _, seed, err := nkeys.DecodeSeed(w); err == nil {
+		if _, _, seed, err := nkeys.DecodeSeedWithAlg(w); err == nil { // DecodeSeed refuses a post-quantum seed
 			clear(seed)
 			return true
 		}
