@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	agents "github.com/bogworks/synadia-agents.go"
 	"github.com/nats-io/nats.go"
@@ -145,18 +146,17 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	}
 	ended := ctx.Err()
 	type prompted struct {
+		was uint64
 		err error
-		cut bool
 	}
 	_, before := e.ep.ConnState()
 	// The client is asked, as the count of ConnState can lag behind: its callbacks may be held up in a log line.
 	p, ok := beside(ctx, func() prompted {
 		_, was := e.ep.ClientState()
-		err := e.ep.Prompt(ctx, r.subject, text, answer)
-		up, now := e.ep.ClientState()
-		return prompted{err, now != was || (!up && err != nil)}
+		return prompted{was, e.ep.Prompt(ctx, r.subject, text, answer)}
 	})
 	err = p.err
+	var cut bool
 	switch {
 	case !ok && ended != nil:
 		return &endpoint.PromptUnsentError{Err: ended}
@@ -164,17 +164,48 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 		// Whether the prompt was published is not known.
 		err = &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
 		down, after := e.ep.ConnState()
-		p.cut = down || after != before
+		cut = down || after != before
+	default:
+		cut = e.cutSince(ctx, before, p.was, err)
 	}
 	// Prompt returns nil or a PromptSilentError once it has published. Pieces of the answer may have gone with a lost
 	// connection, also when Prompt saw the end. No second prompt. A whole answer after whose last piece the connection
 	// was made anew at once cannot be told apart from one with a piece missing. With no new connection, an end that
 	// Prompt saw means every piece came, although the connection may be down by now.
 	var silent *endpoint.PromptSilentError
-	if p.cut && (err == nil || errors.As(err, &silent)) {
+	if cut && (err == nil || errors.As(err, &silent)) {
 		return &cutError{err}
 	}
 	return err
+}
+
+// askedAfterWait is how long the NATS client has to say, after a prompt, whether the connection was lost during it.
+const askedAfterWait = 2 * time.Second
+
+// cutSince is whether the connection was lost during a prompt that ended with err; before and was are the counts of
+// ConnState and ClientState from before it. The client is asked apart from the prompt, and not for long: it holds its
+// lock while it dials, and what Prompt returned must not be lost with that wait. Then ConnState has to do.
+func (e *Endpoint) cutSince(ctx context.Context, before, was uint64, err error) bool {
+	ctx, cancel := context.WithTimeout(ctx, askedAfterWait)
+	defer cancel()
+	type state struct {
+		up  bool
+		now uint64
+	}
+	s, ok := beside(ctx, func() state {
+		if e.beforeAskedAfter != nil {
+			e.beforeAskedAfter()
+		}
+		up, now := e.ep.ClientState()
+		return state{up, now}
+	})
+	// The connection was made anew, or it is down and the prompt failed.
+	lost := func(down bool, before, after uint64) bool { return after != before || down && err != nil }
+	if ok {
+		return lost(!s.up, was, s.now)
+	}
+	down, after := e.ep.ConnState()
+	return lost(down, before, after)
 }
 
 // askError is err, from the core's discovery or prompt of to, as Ask returns it.

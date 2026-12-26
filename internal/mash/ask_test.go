@@ -688,3 +688,52 @@ func TestAskNameRuleWhileTheConnectionIsDown(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// The whole answer came and the client, asked whether the connection was lost, is held up as while it dials: the answer
+// is not lost with that wait, and Ask does not wait for it for long.
+func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, "yes", true) })
+	for _, ended := range []bool{true, false} {
+		e := openOK(t, a)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		asked, open := make(chan time.Time, 1), make(chan struct{})
+		defer close(open)
+		e.beforeAskedAfter = func() {
+			asked <- time.Now()
+			if ended {
+				cancel()
+			}
+			<-open
+		}
+		type res struct {
+			answer string
+			err    error
+		}
+		out := make(chan res, 1)
+		go func() {
+			answer, err := e.Ask(ctx, peer, "x")
+			out <- res{answer, err}
+		}()
+		select {
+		case r := <-out:
+			if r.answer != "yes" || r.err != nil {
+				t.Errorf("context ended %t: %q %v", ended, r.answer, r.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("context ended %t: Ask did not return", ended)
+		}
+		select {
+		case at := <-asked:
+			if took := time.Since(at); took > 3*time.Second {
+				t.Errorf("context ended %t: Ask waited %v for the client", ended, took)
+			}
+		default:
+			t.Errorf("context ended %t: the client was not asked, nothing was tested", ended)
+		}
+	}
+}

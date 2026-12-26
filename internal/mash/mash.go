@@ -81,6 +81,8 @@ type Endpoint struct {
 	holdMu   sync.Mutex    // guards kept and lost
 	kept     chan struct{} // nil until a Hold succeeded; closed when the keeping of the name has ended
 	lost     error         // why the name was lost
+
+	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
