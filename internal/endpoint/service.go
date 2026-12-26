@@ -541,7 +541,7 @@ func discoverSubject(ctx context.Context, nc *nats.Conn, want, name string) (str
 			}
 		}
 	}
-	return "", fmt.Errorf("mash: %s is not online (no SAP registration answered)", sap.Display(name))
+	return "", &NotOnlineError{Name: name}
 }
 
 // Prompt sends a signed live prompt to subject and writes the streamed reply
@@ -602,7 +602,7 @@ func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsd
 			}
 		}()
 		defer func() {
-			if err != nil && errors.Is(err, nats.ErrTimeout) {
+			if err != nil && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.Canceled)) {
 				settled = false
 				refs.markDirty(subject)
 			}
@@ -621,17 +621,22 @@ func promptChunks(ctx context.Context, nc *nats.Conn, refused <-chan struct{}, s
 		if d, ok := ctx.Deadline(); ok && time.Until(d) < wait {
 			wait = time.Until(d)
 		}
-		r, err := sub.NextMsg(wait)
+		silence, cancel := context.WithTimeout(ctx, wait)
+		r, err := sub.NextMsgWithContext(silence)
+		cancel()
 		if err != nil {
 			select {
 			case <-refused: // nil when not tracked: never ready
 				return refusedPrompt(m.Subject)
 			default:
 			}
-			return fmt.Errorf("mash: prompt: no reply chunk within %s: %w", wait, err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = nats.ErrTimeout // the text the commands have always printed
+			}
+			return &PromptSilentError{Wait: wait, Err: err, Ctx: ctx.Err()}
 		}
 		if code := r.Header.Get("Nats-Service-Error-Code"); code != "" {
-			return fmt.Errorf("mash: prompt refused: %s %s", code, r.Header.Get("Nats-Service-Error"))
+			return &PromptRefusedError{Code: code, Desc: r.Header.Get("Nats-Service-Error")}
 		}
 		if len(r.Data) == 0 && len(r.Header) == 0 {
 			return nil

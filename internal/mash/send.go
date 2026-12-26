@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/kind"
-	"github.com/bogworks/mash/internal/sap"
 )
 
 var errClosed = errors.New("mash: this Endpoint is closed; Open a new one")
@@ -17,11 +15,10 @@ func (e *Endpoint) send(ctx context.Context, to, text string, o SendOptions) (ui
 	if e.closed.Load() {
 		return 0, errClosed
 	}
-	// The core words these for the mash command; here they name the argument or the field.
-	if _, err := sap.AddressFromFlat(sap.KeyOf(to)); err != nil {
-		return 0, fmt.Errorf("mash: the argument to (%s) is not an endpoint address: write owner.group.name",
-			echo.Quote(to))
+	if err := checkTo(to); err != nil {
+		return 0, err
 	}
+	// The core words these for the mash command; here they name the argument or the field.
 	if o.Key != "" && endpoint.ValidateSendID(o.Key) != nil {
 		return 0, fmt.Errorf("mash: SendOptions.Key: use 1 to %d printable ASCII characters without spaces",
 			endpoint.MaxSendIDLen)
@@ -48,11 +45,26 @@ func (e *Endpoint) send(ctx context.Context, to, text string, o SendOptions) (ui
 // sendError is apiErr, and ErrCredentials for a send that found no server because the server refuses the credentials.
 func (e *Endpoint) sendError(err error) error {
 	out := apiErr(err)
-	if !errors.Is(out, ErrUnreachable) {
-		return out
+	if errors.Is(out, ErrUnreachable) {
+		if refused := e.refusedCredentials(); refused != nil {
+			return refused
+		}
 	}
+	return out
+}
+
+// refusedCredentials is ErrCredentials when the connection is down because the server refuses them, else nil.
+func (e *Endpoint) refusedCredentials() error {
 	if down := e.ep.Disconnected(); down != nil && endpoint.IsAuthFailure(down) {
 		return apiErr(down)
 	}
-	return out
+	return nil
+}
+
+// downError is the error of a call that failed with err while the connection was down.
+func (e *Endpoint) downError(err error) error {
+	if refused := e.refusedCredentials(); refused != nil {
+		return refused
+	}
+	return &apiError{text: "mash: " + cannotReach + ": " + said(err), kind: ErrUnreachable, cause: err}
 }

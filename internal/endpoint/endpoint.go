@@ -67,6 +67,7 @@ type Endpoint struct {
 
 	// duplicateWindow overrides store.InboxDuplicateWindow for the seen set (tests that shorten the stream's window).
 	duplicateWindow time.Duration
+	endDiscovery    bool // ClientOptions.EndDiscoveryWithContext
 
 	cfg config.Config
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
@@ -566,9 +567,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	}
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
 		log: elog, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
-		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")),
-		delivery:      deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
-		dir:           map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
+		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), endDiscovery: opts.EndDiscoveryWithContext,
+		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
+		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {
 		// Asked before anything else, so the answers arrive while the rest of the open is under way.
 		e.pre.probe = e.startPresence()

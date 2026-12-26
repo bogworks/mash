@@ -157,7 +157,7 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		defer cancel()
 	}
 	ep, err := endpoint.OpenClientWith(octx, cfg,
-		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, Log: o.coreLog()})
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog()})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, apiErr(context.Canceled)
@@ -171,5 +171,5 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		}
 		return nil, apiErr(err)
 	}
-	return &Endpoint{ep: ep, callTimeout: cfg.CallTimeout}, nil
+	return &Endpoint{ep: ep, owner: cfg.Owner, callTimeout: cfg.CallTimeout, whoTurn: make(chan struct{}, 1)}, nil
 }

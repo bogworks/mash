@@ -1,0 +1,293 @@
+package mash
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
+
+	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/testenv"
+)
+
+// askFails also checks the text, which is for a caller of this package.
+func askFails(t *testing.T, e *Endpoint, ctx context.Context, to, text string, want error, says ...string) (string, error) {
+	t.Helper()
+	type res struct {
+		answer string
+		err    error
+	}
+	out := make(chan res, 1)
+	go func() {
+		a, err := e.Ask(ctx, to, text)
+		out <- res{a, err}
+	}()
+	var r res
+	select {
+	case r = <-out:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Ask did not end")
+	}
+	if r.err == nil {
+		t.Fatalf("%q answered %q", to, r.answer)
+	}
+	if want == context.Canceled || want == context.DeadlineExceeded {
+		if !errors.Is(r.err, want) {
+			t.Fatalf("got %v, want %v", r.err, want)
+		}
+	} else {
+		wantKind(t, r.err, want)
+	}
+	for _, s := range says {
+		if !strings.Contains(r.err.Error(), s) {
+			t.Errorf("%q does not say %q", r.err, s)
+		}
+	}
+	return r.answer, r.err
+}
+
+// notPublished checks that the text does not say that the other side may have the prompt.
+func notPublished(t *testing.T, err error) {
+	t.Helper()
+	if strings.Contains(err.Error(), mayHaveIt) {
+		t.Errorf("%q: nothing was published", err)
+	}
+}
+
+func TestAsk(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		_ = ep.Reply(p.RequestID, p.From+" asked "+p.Text[:min(len(p.Text), 5)], false)
+		_ = ep.Reply(p.RequestID, "; done", true)
+	})
+	e := openOK(t, a)
+	for _, to := range []string{peer, "alice_dev_review"} {
+		got, err := e.Ask(context.Background(), to, "hello")
+		if err != nil || got != "alice_dev_design asked hello; done" {
+			t.Errorf("%q %v", got, err)
+		}
+	}
+	if _, err := e.Ask(context.Background(), peer, strings.Repeat("x", endpoint.MaxPromptBytes)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAskNamesTheArgument(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	d.add(t, peer)
+	e := openOK(t, a)
+	ctx := context.Background()
+	const secret = "SUAIBDPBAUTWCWBKIO6XHQNINK5FWJW4OHLXC3HQ2KFE4PEJUA44CNHTC4"
+	for _, to := range []string{"", "bob", "a.b.c.d"} {
+		askFails(t, e, ctx, to, "x", nil, "the argument to")
+	}
+	if _, err := askFails(t, e, ctx, secret, "x", nil, "the argument to"); strings.Contains(err.Error(), secret) {
+		t.Errorf("%q shows the value", err)
+	}
+	askFails(t, e, ctx, peer, "", nil, "the argument text is empty")
+	askFails(t, e, ctx, peer, strings.Repeat("x", endpoint.MaxPromptBytes+1), ErrTooLarge, "Send")
+}
+
+func TestAskNobody(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	other, _ := d.add(t, "alice.dev.other")
+	e := openOK(t, a)
+
+	_, err := askFails(t, e, context.Background(), "alice.dev.nobody", "x", ErrNoEndpoint, "alice.dev.nobody", "Who")
+	notPublished(t, err)
+	_, err = askFails(t, e, context.Background(), peer, "x", ErrNotOnline, peer, "takes no prompts", "Send")
+	notPublished(t, err)
+	// With no registration at all the server says so at once; with another's, the discovery waits.
+	answering(t, other, silent)
+
+	_, err = askFails(t, e, within(t, 300*time.Millisecond), peer, "x", context.DeadlineExceeded)
+	if errors.Is(err, ErrNotOnline) {
+		t.Errorf("%v: it did not wait long enough to know", err)
+	}
+
+	// The context ends the wait for the discovery: a good answer that comes after that is not waited for.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	md, subject := d.registration(t, b, "")
+	late, err := json.Marshal(micro.Info{ServiceIdentity: micro.ServiceIdentity{Metadata: md},
+		Endpoints: []micro.EndpointInfo{{Name: "prompt", Subject: subject}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := d.env.Conn(t, b.Credentials)
+	if _, err := nc.Subscribe("$SRV.INFO.agents", func(m *nats.Msg) {
+		cancel()
+		time.Sleep(200 * time.Millisecond) // for the wait to notice
+		_ = m.Respond(late)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = askFails(t, e, ctx, peer, "x", context.Canceled, "looked for "+peer)
+	notPublished(t, err)
+}
+
+// The key of the other side is replaced after this Endpoint first asked it.
+func TestAskAfterTheKeyWasReplaced(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, old := d.add(t, peer)
+	reply := func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, "yes", true) }
+	first := answering(t, b, reply)
+	e := openOK(t, a)
+	if _, err := e.Ask(context.Background(), peer, "x"); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	creds, user := d.env.Mint(t, address(t, peer))
+	if _, err := d.adm["alice"].SetUser(context.Background(), address(t, peer), d.env.Account, old, user); err != nil {
+		t.Fatal(err)
+	}
+	b.Credentials = creds
+	answering(t, b, reply)
+	if got, err := e.Ask(context.Background(), peer, "x"); err != nil || got != "yes" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+func TestAskRefusedByTheServer(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	// alice may do all that an endpoint does, but send no prompt.
+	p := *admin.Permissions(address(t, alice))
+	n := len(p.Pub.Allow)
+	p.Pub.Allow = slices.DeleteFunc(p.Pub.Allow, func(s string) bool { return strings.HasPrefix(s, "agents.prompt.") })
+	if len(p.Pub.Allow) != n-1 {
+		t.Fatalf("permissions %v", p.Pub.Allow)
+	}
+	creds, user := d.env.MintRaw(t, "alice", p)
+	was, _, err := d.adm["alice"].UserOf(context.Background(), address(t, alice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.adm["alice"].SetUser(context.Background(), address(t, alice), d.env.Account, was, user); err != nil {
+		t.Fatal(err)
+	}
+	a.Credentials = creds
+	answering(t, b, func(*endpoint.Endpoint, endpoint.PromptEvent) { t.Error("the prompt arrived") })
+	_, err = askFails(t, openOK(t, a), context.Background(), peer, "x", ErrNotAllowed, "a prompt to "+peer)
+	if strings.Contains(err.Error(), "mail") {
+		t.Errorf("%q speaks of mail", err)
+	}
+}
+
+func TestAskRefusedByTheOtherSide(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	d.forged(t, b, "", func(nc *nats.Conn, r micro.Request) {
+		code, text := "500", "no \x1b[31mway"
+		if string(r.Data()) == "long" {
+			code, text = endpoint.PromptTooLargeCode, "shorter"
+		}
+		_ = nc.Publish(r.Reply(), []byte(`{"type":"response","data":"part"}`))
+		m := nats.NewMsg(r.Reply())
+		m.Header.Set("Nats-Service-Error-Code", code)
+		m.Header.Set("Nats-Service-Error", text)
+		_ = nc.PublishMsg(m)
+	})
+	e := openOK(t, a)
+	got, err := askFails(t, e, context.Background(), peer, "x", nil, peer+" refused the prompt: 500", `no \x1b[31mway`)
+	if got != "part" || strings.Contains(err.Error(), "\x1b") {
+		t.Errorf("answer %q, error %q", got, err)
+	}
+	askFails(t, e, context.Background(), peer, "long", ErrTooLarge, "413 shorter")
+}
+
+// waiting is alice and a peer that sends a part of an answer to each prompt, then nothing; got says that it has one.
+func waiting(t *testing.T, through func(*deployment) string) (*deployment, *Endpoint, <-chan struct{}) {
+	t.Helper()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	got := make(chan struct{}, 1)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		_ = ep.Reply(p.RequestID, "part", false)
+		got <- struct{}{}
+	})
+	if through != nil {
+		a.Servers = []string{through(d)}
+	}
+	return d, openOK(t, a), got
+}
+
+func TestAskCancelledWhileItWaits(t *testing.T) {
+	t.Parallel()
+	_, e, got := waiting(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-got
+		cancel()
+	}()
+	askFails(t, e, ctx, peer, "x", context.Canceled, mayHaveIt)
+}
+
+func TestAskDeadlineKeepsThePart(t *testing.T) {
+	t.Parallel()
+	_, e, _ := waiting(t, nil)
+	// Long, so that the part is here before the deadline on a slow machine too.
+	answer, _ := askFails(t, e, within(t, 8*time.Second), peer, "x", context.DeadlineExceeded, mayHaveIt)
+	if answer != "part" {
+		t.Errorf("answer %q", answer)
+	}
+}
+
+func TestAskClosedWhileItWaits(t *testing.T) {
+	t.Parallel()
+	_, e, got := waiting(t, nil)
+	go func() {
+		<-got
+		_ = e.Close()
+	}()
+	_, err := askFails(t, e, context.Background(), peer, "x", nil, mayHaveIt)
+	if !errors.Is(err, errClosed) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAskServerLost(t *testing.T) {
+	t.Parallel()
+	_, e, _ := waiting(t, func(d *deployment) string { return cutting(t, d.env.URL, "PUB agents.prompt.") })
+	_, err := askFails(t, e, within(t, 5*time.Second), peer, "x", ErrUnreachable, mayHaveIt)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v", err)
+	}
+}
+
+// The ends of a wait that a test with a server would take a minute to reach.
+func TestAskErrors(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	e := openOK(t, a)
+	silence := e.askError(context.Background(), peer,
+		&endpoint.PromptSilentError{Wait: time.Minute, Err: nats.ErrTimeout})
+	wantKind(t, silence, nil)
+	if s := silence.Error(); !strings.Contains(s, "60 seconds") || !strings.Contains(s, mayHaveIt) {
+		t.Errorf("%q", s)
+	}
+	gone := e.askError(context.Background(), peer,
+		&endpoint.PromptSilentError{Wait: time.Minute, Err: nats.ErrNoResponders})
+	wantKind(t, gone, ErrNotOnline)
+	wantKind(t, e.askError(context.Background(), peer, nats.ErrMaxPayload), ErrTooLarge)
+}
