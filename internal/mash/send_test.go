@@ -22,6 +22,9 @@ import (
 
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/namerule"
+	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -44,6 +47,20 @@ func (d *deployment) stored(t *testing.T, s string, seq uint64) *jetstream.RawSt
 		t.Fatal(err)
 	}
 	return m
+}
+
+// mails is how many mails the mailbox at s holds.
+func (d *deployment) mails(t *testing.T, s string) uint64 {
+	t.Helper()
+	js, err := jetstream.New(d.env.Conn(t, d.env.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(context.Background(), address(t, s).InboxStream())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream.CachedInfo().State.Msgs
 }
 
 func sendOK(t *testing.T, e *Endpoint, to, text string, o SendOptions) uint64 {
@@ -85,12 +102,22 @@ func TestSend(t *testing.T) {
 	if string(m.Data) != "hello" || m.Header.Get(endpoint.KindHeader) != "task" || m.Header.Get(endpoint.UrgentHeader) != "" {
 		t.Errorf("stored %q %v", m.Data, m.Header)
 	}
-	mine := sendOK(t, be, "alice_dev_design", "to forward", SendOptions{}) // the flat form
-	n := sendOK(t, ae, peer, "all", SendOptions{Kind: Question, Urgent: true, InReplyTo: first, Forwards: mine, Key: "k1"})
+	answered := sendOK(t, be, "alice_dev_design", "to answer", SendOptions{}) // the flat form
+	forwarded := sendOK(t, be, "alice_dev_design", "to forward", SendOptions{})
+	n := sendOK(t, ae, peer, "all",
+		SendOptions{Kind: Question, Urgent: true, InReplyTo: answered, Forwards: forwarded, Key: "k1"})
 	m = d.stored(t, peer, n)
-	if m.Header.Get(endpoint.KindHeader) != "question" || m.Header.Get(endpoint.UrgentHeader) == "" ||
-		m.Header.Get(endpoint.InReplyToHeader) == "" || m.Header.Get(endpoint.ViaHeader) == "" {
-		t.Errorf("headers %v", m.Header)
+	h, trust := sapsdk.VerifyStored(m.Header.Values(sap.HeaderName), m.Subject, m.Data)
+	if trust != sap.TrustVerified || m.Header.Get(endpoint.KindHeader) != "question" ||
+		!sap.VerifyUrgent(m.Header.Get(endpoint.UrgentHeader), h) {
+		t.Errorf("trust %v, headers %v", trust, m.Header)
+	}
+	if seq, ok := sap.VerifyInReplyTo(h, m.Header.Get(endpoint.InReplyToHeader)); !ok || seq != answered {
+		t.Errorf("in reply to %d %v, want %d", seq, ok, answered)
+	}
+	from, seq, ok := sap.VerifyVia(h, m.Header.Get(endpoint.ViaHeader))
+	if !ok || from != address(t, peer).Flat() || seq != forwarded {
+		t.Errorf("forwards %q %d %v, want %d", from, seq, ok, forwarded)
 	}
 	if again := sendOK(t, ae, peer, "all", SendOptions{Key: "k1"}); again != n {
 		t.Errorf("a second send with the Key stored %d, the first %d", again, n)
@@ -237,12 +264,19 @@ func TestSendDeadline(t *testing.T) {
 	e := openOK(t, o)
 	_, err := e.Send(within(t, time.Second), peer, "once", SendOptions{})
 	key := uncertain(t, err, context.DeadlineExceeded)
+	// The first send stored the mail; without this the second could be the one that stores it.
+	if got := string(d.stored(t, peer, 1).Data); got != "once" {
+		t.Fatalf("mail 1 is %q", got)
+	}
 
 	direct := o
 	direct.Servers = []string{d.env.URL}
 	n := sendOK(t, openOK(t, direct), peer, "once", SendOptions{Key: key})
 	if n != 1 {
 		t.Errorf("the send with the Key of the error stored number %d, want the one of the first", n)
+	}
+	if count := d.mails(t, peer); count != 1 {
+		t.Errorf("the mailbox holds %d mails, want 1", count)
 	}
 }
 
@@ -395,6 +429,45 @@ func TestSendAfterRenewedCredentials(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatalf("still %v", err)
 		}
+	}
+}
+
+// A new key in the file: the connection does not come back with it, so no mail is signed with the old one.
+func TestSendAfterNewKey(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, user := d.add(t, alice)
+	d.add(t, peer)
+	e := openOK(t, a)
+
+	creds, newUser := d.env.Mint(t, address(t, alice))
+	raw, err := os.ReadFile(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, a.Credentials, raw)
+	_, err = d.adm["alice"].SetUser(context.Background(), address(t, alice), d.env.Account, user, newUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.env.Revoke(t, user)
+	for end := time.Now().Add(30 * time.Second); !errors.Is(e.ep.Disconnected(), natsauth.ErrOtherUser); {
+		if time.Now().After(end) {
+			t.Fatalf("the connection says %v", e.ep.Disconnected())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	sendFails(t, e, peer, "after", SendOptions{}, ErrCredentials,
+		"the credentials file has another key now; Close this Endpoint and Open a new one")
+	if count := d.mails(t, peer); count != 0 {
+		t.Errorf("the mailbox holds %d mails, want none", count)
+	}
+
+	n := sendOK(t, openOK(t, a), peer, "new", SendOptions{})
+	m := d.stored(t, peer, n)
+	h, trust := sapsdk.VerifyStored(m.Header.Values(sap.HeaderName), m.Subject, m.Data)
+	if trust != sap.TrustVerified || h.User != newUser {
+		t.Errorf("trust %v, signed by %q, want %q", trust, h.User, newUser)
 	}
 }
 

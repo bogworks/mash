@@ -532,11 +532,13 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		}
 	}
 	var more []nats.Option
+	creds := natsauth.UserCredentials(cfg.Creds)
 	if opts.IgnoreAuthErrorAbort {
 		more = append(more, nats.IgnoreAuthErrorAbort())
+		creds = natsauth.UserCredentialsOf(cfg.Creds, id.User)
 	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
-		natsauth.UserCredentials(cfg.Creds),
+		creds,
 		nats.Name("mash "+ident.String()),
 		storedmsg.PrivateInboxes(ident.InboxPrefix()), // what peers receive takes secretInbox
 		nats.MaxReconnects(-1),

@@ -52,7 +52,8 @@ type ClientOptions struct {
 	// Presence asks who is online at once, for Refresh to wait on.
 	Presence bool
 	// IgnoreAuthErrorAbort keeps the connection trying after the server refused the credentials twice, for a program
-	// that runs on while its credentials file is renewed. Without it the NATS client closes for good.
+	// that runs on while its credentials file is renewed. Without it the NATS client closes for good. With it the
+	// connection also never signs in with another user key than the one it was opened with, which signs its mail.
 	IgnoreAuthErrorAbort bool
 	// Log is where the endpoint reports what it does by itself; nil: standard error, as the commands do.
 	Log *log.Logger

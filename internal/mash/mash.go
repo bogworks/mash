@@ -38,9 +38,9 @@ type Options struct {
 	Address string   // owner.group.name
 	Servers []string // such as tls://nats.example.com:4222
 
-	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file is used
-	// from the next one on. A renewal that the administrator sends by mail is written to it while the program holds its
-	// name, as mash serve does.
+	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
+	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
+	// administrator sends by mail is written to it while the program holds its name, as mash serve does.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -218,6 +218,8 @@ var (
 type UncertainError struct {
 	Key string
 	Err error
+
+	ambiguous bool // a refusal was seen that may or may not be this send's; only the text says so
 }
 
 func (e *UncertainError) Error() string { return uncertainText(e) }

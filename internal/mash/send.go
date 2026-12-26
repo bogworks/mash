@@ -8,6 +8,7 @@ import (
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/kind"
+	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -32,6 +33,11 @@ func (e *Endpoint) send(ctx context.Context, to, text string, o SendOptions) (ui
 	if text == "" {
 		return 0, errors.New("mash: the argument text is empty")
 	}
+	// Not sent at all: a publish would wait for a connection that cannot come back while the file has another key, and
+	// the mail would be uncertain for no reason.
+	if down := e.ep.Disconnected(); errors.Is(down, natsauth.ErrOtherUser) {
+		return 0, apiErr(down)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -45,13 +51,15 @@ func (e *Endpoint) send(ctx context.Context, to, text string, o SendOptions) (ui
 	return r.Seq, nil
 }
 
-// sendError is apiErr, and ErrCredentials for a send that found no server because the server refuses the credentials.
+// sendError is apiErr, and ErrCredentials for a send that found no server because the server refuses the credentials
+// or the credentials file has another key.
 func (e *Endpoint) sendError(err error) error {
 	out := apiErr(err)
 	if !errors.Is(out, ErrUnreachable) {
 		return out
 	}
-	if down := e.ep.Disconnected(); down != nil && endpoint.IsAuthFailure(down) {
+	down := e.ep.Disconnected()
+	if down != nil && (endpoint.IsAuthFailure(down) || errors.Is(down, natsauth.ErrOtherUser)) {
 		return apiErr(down)
 	}
 	return out
