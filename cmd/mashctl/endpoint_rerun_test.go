@@ -97,7 +97,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				} else {
 					args = append(args, "--public-key", pubFile(t, pub))
 					what, hint, more = "the public key "+pub[:8]+"...", "mash key create --out NAME.seed", ""
-					if c.verb == "reissue" && c.named { // the marker of a stopped run
+					if c.verb == "create" || c.named { // the marker of a stopped run
 						mustWrite(t, pending, epMarker(pub, a, false))
 					}
 				}
@@ -113,8 +113,9 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 						hint = reissue
 					}
 				}
-				if c.verb == "reissue" && c.named && !c.staged { // the marker is this key's: it is moved aside
-					hint = "mv -n " + pending + " " + pending + ".old && mashctl key create --out NAME.seed"
+				// the marker is this key's: it is moved aside, by create and by reissue
+				if !c.staged && (c.verb == "create" || c.named) {
+					hint = "mv -n " + pending + " " + pending + ".old && " + hint
 				}
 				if old {
 					hint, more = setupFix, ""
@@ -156,11 +157,12 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				case c.staged:
 					mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
 				default:
-					if c.verb == "reissue" && c.named { // the hint's first step
-						mustMove(t, pending, pending+".old")
+					dir := t.TempDir()
+					t.Chdir(dir)
+					if so, se, code := followHint(t, h, hint); code != 0 {
+						t.Fatalf("the hint: %d %q %q", code, so, se)
 					}
-					_, file, _ := epKey(t, t.TempDir(), "new")
-					args[len(args)-1] = file
+					args[len(args)-1] = filepath.Join(dir, "NAME.seed.pub")
 				}
 				so, se, code := h.run(args...)
 				if code != 0 || !gone(t, pending) || gone(t, out) {

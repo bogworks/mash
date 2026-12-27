@@ -43,6 +43,7 @@ func epNoteKept(err error, pending string) error {
 		}
 		c := *b
 		c.lines = append(slices.Clone(b.lines), "  the .pending file was kept:", "  "+pending)
+		c.whole = pending
 		return &c
 	}
 	var e *cliframe.Error
@@ -53,9 +54,10 @@ func epNoteKept(err error, pending string) error {
 	c.Msg = e.Msg + "; the .pending file " + pending + " was kept"
 	if wide(c.Msg) {
 		head := e.Text
-		if head == "" {
+		if head == "" || e.Wrap {
 			head = e.Msg
 		}
+		c.Wrap = false // wrapping would break a path with spaces; the text is folded around the whole path instead
 		return c.WithPathText(head+"\n  the .pending file was kept:\n  "+pending, pending)
 	}
 	return &c
