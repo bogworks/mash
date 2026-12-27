@@ -522,6 +522,11 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 					if staged != nil {
 						mustWrite(t, pending, staged)
 					}
+					// A create with a good credential in its creds file signs nothing and is not refused (#3156): without
+					// that file the run has to sign.
+					if verb == "create" && mode == "creds-staged" {
+						mustMove(t, out, out+".kept")
+					}
 					rev := h.issueRevision(pub)
 					before := epSnapshot(t, h, h.dir, dir)
 					want := "the issue record of " + what + " has no room for another entry: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and endpoint reissue and endpoint delete would then refuse the key; nothing was changed"

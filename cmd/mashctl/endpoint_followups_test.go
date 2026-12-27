@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // A supplied key that the run which held the lock cancelled is not signed by the run that waited for it.
@@ -170,6 +172,30 @@ func TestEndpointStoppedReissueWithItsStagedKeyMovedAsideEnds(t *testing.T) {
 	}
 	if code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
 		t.Fatalf("after the hints: %d %q", code, se)
+	}
+}
+
+// The same stop with no room left in the staged key's record: the one hint moves the creds file of the previous key
+// aside too, so the command it runs is not refused for that file.
+func TestEndpointStoppedReissueWithNoRoomMovesTheCredsAsideToo(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("halffull")
+	h.seed(a)
+	args := []string{"endpoint", "reissue", a.String()}
+	if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	staged := userOf(t, h, a)
+	for h.issuedHistory0(staged) < store.IssuedMinHistory-1 {
+		h.recordAt(a, staged, time.Now().Add(-time.Hour))
+	}
+	h.unmarkIssuedStream()
+	_, se, code := h.run(args...)
+	if code != 1 || !strings.Contains(squeezed(se), squeezed("move that file and "+h.creds(a)+" aside")) {
+		t.Fatalf("%d %q", code, se)
+	}
+	if _, se, code = followHint(t, h, hintLine(t, se)); code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
+		t.Fatalf("after the hint: %d %q", code, se)
 	}
 }
 
