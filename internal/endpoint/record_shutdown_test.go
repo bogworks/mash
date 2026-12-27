@@ -65,9 +65,6 @@ func TestRunRemovesTheSessionRecordBeforeItReturns(t *testing.T) {
 
 // Shutdown's clear does not wait without limit for a held spool lock: it gives up and leaves the record.
 func TestClearHookStateGivesUpOnAHeldLock(t *testing.T) {
-	old := cleanupLockWait
-	cleanupLockWait = 100 * time.Millisecond
-	t.Cleanup(func() { cleanupLockWait = old })
 	sp := spool.Spool{Dir: t.TempDir()}
 	e := &Endpoint{}
 	e.delivery.hl.Bind(sp, time.Now().Add(-time.Minute))
