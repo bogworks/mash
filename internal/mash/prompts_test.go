@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -476,18 +477,39 @@ func TestPromptCloseRefusesWhatWasTaken(t *testing.T) {
 	answerFails(t, p, context.Background(), "late", errClosed)
 }
 
+// heldDeadline is a context that runs hold the first time its deadline is asked for, which Answer does before it
+// publishes anything.
+type heldDeadline struct {
+	context.Context
+	once *sync.Once
+	hold func()
+}
+
+func (c heldDeadline) Deadline() (time.Time, bool) {
+	c.once.Do(c.hold)
+	return c.Context.Deadline()
+}
+
 // Close comes while Answer is under way and has not sent: the asker is refused and Answer says closed.
 func TestPromptCloseWhileAnswerIsUnderWay(t *testing.T) {
 	_, e, other := takes(t)
 	res := askLater(t, other, "ping")
 	p := nextOK(t, e)
-	e.closed.Store(true)
-	e.ep.RefusePrompt(p.id, unanswered)
-	if err := e.answerError(context.Background(), &endpoint.NoOpenPromptError{}); !errors.Is(err, errClosed) ||
-		strings.Contains(err.Error(), mayHave) {
-		t.Errorf("got %v", err)
+	held, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	ctx := heldDeadline{within(t, 20*time.Second), new(sync.Once), func() { close(held); <-goOn }}
+	out := make(chan error, 1)
+	go func() { out <- p.Answer(ctx, "late") }()
+	end(t, held)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
 	}
 	refused(t, res, "ended before it answered the prompt")
+	release()
+	if err := end(t, out); !errors.Is(err, errClosed) || strings.Contains(err.Error(), mayHave) {
+		t.Errorf("Answer: %v", err)
+	}
 }
 
 // The server does not get the answer, and the connection stays up: no nil.
