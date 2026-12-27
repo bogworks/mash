@@ -147,6 +147,70 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			if code != 0 || !gone(t, out+".pending") {
 				t.Fatalf("after the hints: %d %q", code, se)
 			}
+			if user := userOf(t, h, a); !epOutHolds(out, a, out != h.creds(a), user) {
+				t.Fatalf("%s does not hold the directory's key %s", out, user)
+			}
+		})
+	}
+}
+
+// A .pending file that cannot be looked at is not taken for a gone one: the failure says so, and the hint is the same
+// command, which leads to an end once the folder can be read.
+func TestEndpointPendingFileThatCannotBeLookedAtIsNotGone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks into any folder")
+	}
+	for _, c := range []string{"create", "reissue", "reissue-public-key"} {
+		t.Run(c, func(t *testing.T) {
+			h, _, _ := keptEnv(t)
+			a := ad("nolook")
+			dir := filepath.Join(t.TempDir(), "o")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "n.join")
+			verb, supplied, _ := strings.Cut(c, "-")
+			args := []string{"endpoint", verb, a.String(), "--out", out}
+			if supplied != "" {
+				_, file, _ := epKey(t, t.TempDir(), "p")
+				args = append(args, "--public-key", file)
+			}
+			chmod := func(mode os.FileMode) {
+				if err := os.Chmod(dir, mode); err != nil {
+					t.Error(err)
+				}
+			}
+			spoil := func() {
+				mustWrite(t, out, []byte("not creds\n"))
+				chmod(0o600) // no search permission: Lstat of a file in it fails, and not with "does not exist"
+			}
+			if verb == "create" {
+				epAfterWrite = spoil
+			} else {
+				h.seed(a)
+				epBeforeVerify = spoil
+			}
+			t.Cleanup(func() { epBeforeVerify, epAfterWrite = nil, nil; chmod(0o700) })
+			so, se, code := h.run(args...)
+			epBeforeVerify, epAfterWrite = nil, nil
+			chmod(0o700)
+			want := "endpoint " + a.String() + " was " + strings.TrimSuffix(verb, "e") + "ed, but " + out + ", read back, does not hold its key, and " +
+				out + ".pending cannot be looked at: permission denied"
+			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if hint := hintLine(t, se); hint != "mashctl "+strings.Join(args, " ") {
+				t.Fatalf("hint %q", hint)
+			}
+			for range 3 {
+				_, se, code = followHint(t, h, hintLine(t, se))
+				if code == 0 {
+					break
+				}
+			}
+			if code != 0 || !gone(t, out+".pending") || !epOutHolds(out, a, true, userOf(t, h, a)) {
+				t.Fatalf("after the hints: %d %q", code, se)
+			}
 		})
 	}
 }
@@ -478,5 +542,37 @@ func TestEndpointKeptNoteKeepsPathsWhole(t *testing.T) {
 		if strings.Contains(got.Error, ":;") || name == "bare" && !strings.HasSuffix(got.Error, note+" "+pending) {
 			t.Errorf("%s: %q", name, got.Error)
 		}
+	}
+}
+
+// The same when the last room is taken after the reissue has looked, so that the write is what refuses.
+func TestEndpointLastRoomTakenAfterTheLookMovesTheCredsAsideToo(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("lastroom")
+	h.seed(a)
+	args := []string{"endpoint", "reissue", a.String()}
+	if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	staged := userOf(t, h, a)
+	for h.issuedHistory0(staged) < store.IssuedMinHistory-2 {
+		h.recordAt(a, staged, time.Now().Add(-time.Hour))
+	}
+	h.unmarkIssuedStream()
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev })
+	ran := false
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		ran = true
+		h.recordAt(a, staged, time.Now().Add(-time.Hour))
+		return prev(ctx, d, a, pub)
+	}
+	_, se, code := h.run(args...)
+	enrollReissue = prev
+	if !ran || code != 1 || !strings.Contains(squeezed(se), squeezed("move that file and "+h.creds(a)+" aside")) {
+		t.Fatalf("%d %q, seam ran %v", code, se, ran)
+	}
+	if _, se, code = followHint(t, h, hintLine(t, se)); code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
+		t.Fatalf("after the hint: %d %q", code, se)
 	}
 }

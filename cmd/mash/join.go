@@ -38,11 +38,13 @@ const joinCAFile = "ca.pem"
 const maxJoinFile = 1 << 20
 
 // joinSvc installs a join file into the configuration folder. It reads no endpoint and connects to nothing.
-// The rename and remove the install steps and their rollback use; tests replace them to fail a step.
+// The rename and remove the install steps and their rollback use, and the backup of what they overwrite; tests replace
+// them to fail a step or to look between two.
 var (
-	joinRename = os.Rename
-	joinLink   = os.Link
-	joinRemove = os.Remove
+	joinRename     = os.Rename
+	joinLink       = os.Link
+	joinRemove     = os.Remove
+	joinBackupCopy = config.BackupCopy
 )
 
 type joinSvc struct {
@@ -182,7 +184,7 @@ func credsText(j joinfile.File, req cmds.JoinRequest) ([]byte, error) {
 	}
 	if req.Key == "" {
 		return nil, cliframe.Failf("this join file holds no seed; it was made for your own key").
-			WithHint("mash join " + req.File + " --key <your seed file>")
+			WithHint("mash join " + req.File + " --key <your seed file>" + preview(req))
 	}
 	seed, kp, err := readSeed(req.Key)
 	if err != nil {
@@ -341,7 +343,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 	}
 	dir := config.ConfigDir(s.env, s.home)
 	if dir == "" {
-		return cmds.JoinOutcome{}, cliframe.Usagef("there is no configuration folder: HOME is not set").WithHint("mash join " + req.File + " --config-dir <folder>")
+		return cmds.JoinOutcome{}, cliframe.Usagef("there is no configuration folder: HOME is not set").WithHint("mash join " + req.File + " --config-dir <folder>" + preview(req))
 	}
 	// one folder serves one mesh: a different server or certificate authority is refused, with or without --replace
 	if !req.DryRun {
@@ -356,7 +358,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 	}
 	otherFolder := func(what string) error {
 		return cliframe.Failf("%s was set up with a different %s;\n       nothing was changed", s.shown(dir), what).
-			WithHint("mash join " + req.File + " --config-dir <another folder>")
+			WithHint("mash join " + req.File + " --config-dir <another folder>" + preview(req))
 	}
 
 	// config.json: one folder serves one mesh and one certificate authority.
@@ -430,7 +432,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 		// a join file that brings a ca is refused with its own line (#1062, the Gate 1 text), and nothing is changed.
 		// Only the first join into an empty folder (no servers, no endpoint) sets the ca.
 		return cmds.JoinOutcome{}, cliframe.Failf("this folder has a server but no endpoint").
-			WithHint("mash join " + req.File + " --config-dir <folder>")
+			WithHint("mash join " + req.File + " --config-dir <folder>" + preview(req))
 	}
 
 	out := cmds.JoinOutcome{Endpoint: address, Servers: strings.Split(config.RedactURL(strings.Join(j.Servers, ",")), ","), Creds: s.shown(credsPath), CredsPath: absPath(credsPath), Finished: finishing}
@@ -448,7 +450,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 		defer unlock()
 	}
 	if credsExist && !req.Replace && !finishing {
-		return cmds.JoinOutcome{}, cliframe.Failf("%s is already installed here", address).WithHint("mash join " + req.File + " --replace")
+		return cmds.JoinOutcome{}, cliframe.Failf("%s is already installed here", address).WithHint("mash join " + req.File + " --replace" + preview(req))
 	}
 	if req.Replace && credsExist {
 		if err := s.replaceable(req, credsPath); err != nil {
@@ -561,7 +563,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 		} else if err != nil {
 			return err
 		}
-		bak, err := config.BackupCopy(path)
+		bak, err := joinBackupCopy(path)
 		if bak != "" {
 			saved = append(saved, [2]string{path, bak})
 		}
@@ -589,7 +591,7 @@ func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutco
 			return fail(err)
 		}
 		temps = append(temps, backup)
-		err = os.Rename(credsTmp, credsPath)
+		err = joinRename(credsTmp, credsPath)
 	} else if err = os.Link(credsTmp, credsPath); errors.Is(err, fs.ErrExist) { // made since the check above
 		return cmds.JoinOutcome{}, cliframe.Failf("%s is already installed here", address).WithHint("mash join " + req.File + " --replace")
 	}
@@ -711,6 +713,15 @@ func (s joinSvc) again(req cmds.JoinRequest) string {
 	return cmd
 }
 
+// preview ends a hint of a --dry-run that names the join: following it previews too, and installs nothing. The hint of
+// cannotReadCreds does not use it: it moves the creds aside, so the join after it has to install.
+func preview(req cmds.JoinRequest) string {
+	if req.DryRun {
+		return " --dry-run"
+	}
+	return ""
+}
+
 // cannotReadCreds is the refusal of creds that cannot be read; the hint moves them aside and runs the join again.
 func (s joinSvc) cannotReadCreds(req cmds.JoinRequest, path string, err error) error {
 	var pe *fs.PathError
@@ -793,70 +804,66 @@ func (w *joinWrote) stillMade(path string) bool {
 }
 
 // joinUndo removes what a join run made (by exact path) and puts a replaced creds file back from its backup. It returns
-// the paths it could not clean up. When the backup cannot be restored the new creds stay in place and the old ones are
-// kept: the backup is linked to <creds>.old (never over an existing file), and kept is that path; if that cannot be
-// done the backup keeps its own name and kept is that.
+// the paths it could not clean up and, when the old creds could not be put back, where they are kept (joinRestore).
 //
-// The creds path is first captured by renaming it to <creds>.join-undo-<random>, so what is checked is what is removed
-// or restored: a file put at the path after the capture is never touched. A captured file that is not the one this run
-// installed (wrote: the same file by os.SameFile and the same bytes) is linked back, never over an existing file; if
-// the path is taken again both stay and the captured one is named in left. A nil wrote means nothing was recorded and
-// the captured file counts as the run's own. The backup is restored by link too, so it never overwrites a file that
-// appeared at the path; then the backup is kept, as for any restore that fails.
+// With no backup there was no creds file before the run. The creds path is then captured by renaming it to
+// <creds>.join-undo-<random>, so what is checked is what is removed: a file put at the path after the capture is never
+// touched. A captured file that is not the one this run installed (wrote: the same file by os.SameFile and the same
+// bytes) is linked back, never over an existing file; if the path is taken again both stay and the captured one is
+// named in left. A nil wrote means nothing was recorded and the file counts as the run's own.
 func joinUndo(made []string, backup, credsPath string, wrote *joinWrote) (left []string, kept string) {
 	left = joinRemoveAll(made)
-	keep := func() string {
-		if backup == "" {
-			return ""
-		}
-		if old := credsPath + ".old"; os.Link(backup, old) == nil {
-			os.Remove(backup)
-			return old
-		}
-		return backup
+	if backup != "" {
+		failed, kept := joinRestore(backup, credsPath, wrote)
+		return append(left, failed...), kept
 	}
 	tmp := credsPath + ".join-undo-" + strconv.FormatUint(rand.Uint64(), 36)
-	captured := true
 	if err := joinRename(credsPath, tmp); errors.Is(err, fs.ErrNotExist) {
-		captured = false
-	} else if err != nil {
-		return append(left, credsPath), keep()
-	}
-	if captured && !wrote.stillMade(tmp) { // not ours: put it back, never over a file that is there now
-		if err := joinLink(tmp, credsPath); err != nil {
-			return append(left, tmp), keep()
-		}
-		if err := joinRemove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			left = append(left, tmp)
-		}
-		return append(left, credsPath), keep()
-	}
-	dropOwn := func() {
-		if captured {
-			if err := joinRemove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				left = append(left, tmp)
-			}
-		}
-	}
-	if backup == "" {
-		dropOwn()
 		return left, ""
+	} else if err != nil {
+		return append(left, credsPath), ""
 	}
-	if err := joinLink(backup, credsPath); err != nil {
-		if captured && !errors.Is(err, fs.ErrExist) { // the run's own creds stay in place
-			if joinLink(tmp, credsPath) == nil {
-				os.Remove(tmp)
-			} else {
-				left = append(left, tmp)
-			}
-		} else {
-			dropOwn()
+	ours := wrote.stillMade(tmp)
+	if !ours { // put it back, never over a file that is there now
+		if err := joinLink(tmp, credsPath); err != nil {
+			return append(left, tmp), ""
 		}
-		return append(left, credsPath), keep()
 	}
-	os.Remove(backup)
-	dropOwn()
+	if err := joinRemove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		left = append(left, tmp)
+	}
+	if !ours {
+		left = append(left, credsPath)
+	}
 	return left, ""
+}
+
+// joinRestore puts replaced creds back with a file at the creds path at every moment, so that a running endpoint never
+// finds it empty (ADR 0316): the backup is renamed over this run's file in one step, and only after the file there is
+// seen to be still that one. The run holds the creds lock, so no other writer that takes it changes the file between
+// the look and the rename. A path that is empty is filled by link, which overwrites nothing. A file that is not this
+// run's, or a restore that fails, stays at the path, and the old creds are kept: linked to <creds>.old (never over an
+// existing file), else under the backup's own name. kept is where they are, and left then names the creds path.
+func joinRestore(backup, credsPath string, wrote *joinWrote) (left []string, kept string) {
+	_, err := os.Lstat(credsPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err = joinLink(backup, credsPath); err == nil {
+			os.Remove(backup)
+		}
+	case err == nil && wrote.stillMade(credsPath):
+		err = joinRename(backup, credsPath)
+	case err == nil:
+		err = fs.ErrExist
+	}
+	if err == nil {
+		return nil, ""
+	}
+	if old := credsPath + ".old"; os.Link(backup, old) == nil {
+		os.Remove(backup)
+		return []string{credsPath}, old
+	}
+	return []string{credsPath}, backup
 }
 
 // undoFailure is the failure for a rollback that left paths behind: it names each by exact path and, when a replaced

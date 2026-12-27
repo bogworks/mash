@@ -263,9 +263,16 @@ var errEpUnverified = errors.New("the output does not hold the key")
 func epPendingLeft(addr sap.Address, done, outPath, bak, again string, err error) error {
 	pending := outPath + ".pending"
 	if errors.Is(err, errEpUnverified) {
-		if _, lerr := os.Lstat(pending); lerr != nil {
+		if _, lerr := os.Lstat(pending); errors.Is(lerr, fs.ErrNotExist) {
 			return cliframe.Failf("endpoint %s was %s, but %s, read back, does not hold its key%s",
 				addr, done, outPath, oldFileNote(bak)).WithWrap().WithHint(again)
+		} else if lerr != nil {
+			var pe *fs.PathError
+			if errors.As(lerr, &pe) {
+				lerr = pe.Err // the path is named already
+			}
+			return cliframe.Failf("endpoint %s was %s, but %s, read back, does not hold its key, and %s cannot be looked at: %v%s",
+				addr, done, outPath, pending, lerr, oldFileNote(bak)).WithWrap().WithHint(again)
 		}
 		return cliframe.Failf("endpoint %s was %s, but %s, read back, does not hold its key, so %s was kept%s",
 			addr, done, outPath, pending, oldFileNote(bak)).WithWrap().WithHint(again)
@@ -1563,6 +1570,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				did := strings.Join(strings.Fields(reissueAgain("this run cancelled", n, addr.String(), "accepted")), " ")
 				f.detail = strings.Replace(f.detail, "nothing was changed", did, 1)
 			}
+			r.bothAside(f, addr, pending, makeKey) // a resumed rotation: the creds file may hold the key before
 			return "", 0, nil, f
 		}
 		if ref, ok := epRefusalOf(err); ok {
@@ -1667,7 +1675,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		again := r.again
 		// With the marker of a supplied key gone, the reissue is refused: the directory names that key already. A create
 		// with the same key writes the output.
-		if _, lerr := os.Lstat(pending); lerr != nil && !makeKey && errors.Is(err, errEpUnverified) {
+		if _, lerr := os.Lstat(pending); errors.Is(lerr, fs.ErrNotExist) && !makeKey && errors.Is(err, errEpUnverified) {
 			again = r.createSame
 		}
 		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, again, err)}
