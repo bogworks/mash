@@ -834,6 +834,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()
+	limit := &stepLimit{cfg: cfg, cur: ctx}
+	defer limit.close()
 	servers := serverCount(cfg)
 	// Live and dry run, before anything is written: a --public-key run beside another run's .pending is refused.
 	if !t.makeKey {
@@ -900,8 +902,16 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	newKey := func() string {
 		return t.createNext(func(a sap.Address) (string, error) { return epEndpointKey(ctx, adm, a) }, t.reissueOut)
 	}
+	// changed is the refusal when another run changed the output or the staged key since this one read them.
+	changed := func() error {
+		return epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
+			WithWrap().WithHint(t.again)
+	}
+	// full is the refusal of a staged key with no room in its issue record, kept until it is known whether the run signs.
+	var full error
 	// stagedCutoff judges what was read of the staged key's revocations: the cutoff for its credentials, or the refusal.
 	stagedCutoff := func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) (time.Time, error) {
+		full = nil
 		revoked, after, unsure, rerr := epRevokedBy(ctx, adm, addr, pendingKey, rev, rerr)
 		if rerr != nil {
 			return time.Time{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
@@ -910,7 +920,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			detail, hint := epStagedUnsure(pending, unsure, newKey())
 			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 			if unsure.noRoom() {
-				e = e.WithWrap()
+				full = e.WithWrap()
+				return after, nil
 			}
 			return time.Time{}, e
 		}
@@ -935,14 +946,22 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			epBeforeKeepCheck()
 		}
 		var ferr error
+		// A step of its own, as reissue has it: the wait for the lock does not use up the time of the run.
+		ctx = limit.next()
 		err := epUnderNameLock(ctx, adm, cfg, env, servers, addr, pendingKey, func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) {
 			cutoff, ferr = stagedCutoff(ctx, rev, rerr)
 		})
-		if ferr != nil {
-			return false, ferr
-		}
+		// The answer counts only if the lock was held to the end.
 		if err != nil {
-			return false, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed").WithHint(t.again)
+			hint, _ := limit.hint(t.again)
+			return false, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed").WithHint(hint)
+		}
+		if ferr != nil {
+			// The hint of the refusal moves the file of the key this run read; another one there is not that file.
+			if epStagedPub(pending) != pendingKey {
+				return false, changed()
+			}
+			return false, ferr
 		}
 		return enroll.IssuedLater(iat, cutoff), nil
 	}
@@ -1006,6 +1025,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return f
 	}
 
+	// What gets here signs for the staged key, except a dry run that finds the earlier run finished.
+	if !dry && full != nil {
+		return t, epResult{}, full
+	}
+
 	if dry {
 		burned, err := adm.IsBurned(ctx, addr)
 		if err != nil {
@@ -1026,6 +1050,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			finished = credsArePending
 		}
 		if !finished {
+			if full != nil {
+				return t, epResult{}, full
+			}
 			if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
 				return t, epResult{}, serr
 			}
@@ -1061,11 +1088,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, serr
 	}
 
-	// otherRun is the refusal when another run changed the output or the staged key since this one read them.
-	otherRun := func() (epTarget, epResult, error) {
-		return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
-			WithWrap().WithHint(t.again)
-	}
+	otherRun := func() (epTarget, epResult, error) { return t, epResult{}, changed() }
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
 	gen, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys)

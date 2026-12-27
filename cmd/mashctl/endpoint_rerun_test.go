@@ -678,16 +678,26 @@ func TestEndpointReissueKeptJoinFileUnknown(t *testing.T) {
 // A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
 // rerun refuses. The join file and the .pending file stay.
 func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
-	for _, staged := range []bool{false, true} {
-		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+	// revoked: the judgment made under the lost lock is a refusal, and does not count either.
+	for _, c := range []struct {
+		mode    string
+		revoked bool
+	}{{"public-key", false}, {"public-key", true}, {"staged", false}, {"staged", true}, {"create", false}, {"create", true}} {
+		t.Run(fmt.Sprintf("%s revoked-%v", c.mode, c.revoked), func(t *testing.T) {
 			h := newFleetEnv(t)
 			fakeRevoke(t, nil)
 			a := ad("lost")
-			args, out, _ := keptRun(t, h, a, staged)
+			var args []string
+			var out string
+			if c.mode == "create" {
+				args, out = stoppedRun(t, h, "create", a, true)
+			} else {
+				args, out, _ = keptRun(t, h, a, c.mode == "staged")
+			}
 			epBeforeKeepCheck = func() {
 				fakeKeyRevoked(t, func(string) (bool, error) {
 					h.holdNameLock(a)
-					return false, nil
+					return c.revoked, nil
 				})
 			}
 			t.Cleanup(func() { epBeforeKeepCheck = nil })
@@ -700,6 +710,43 @@ func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
 				t.Error("a file changed")
 			}
 		})
+	}
+}
+
+// The second look of a create has a time limit of its own: the time the run used before it does not count.
+func TestEndpointCreateSecondLookHasItsOwnTime(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("slow")
+	args, out := stoppedRun(t, h, "create", a, true)
+	h.env["MASH_ADMIN_TIMEOUT"] = "3s"
+	epBeforeKeepCheck = func() { time.Sleep(3500 * time.Millisecond) }
+	t.Cleanup(func() { epBeforeKeepCheck = nil })
+	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+}
+
+// The second look of a create refuses a revoked key with a hint that moves the .pending file aside. With another file
+// there by then, that hint would be for a file the run did not read: the same command reads it.
+func TestEndpointCreateSecondLookAtAChangedPendingFile(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("changed")
+	args, out := stoppedRun(t, h, "create", a, true)
+	other := []byte(seedOf(nkeys.CreateUser))
+	epBeforeKeepCheck = func() {
+		mustWrite(t, out+".pending", other)
+		fakeKeyRevoked(t, func(string) (bool, error) { return true, nil })
+	}
+	t.Cleanup(func() { epBeforeKeepCheck = nil })
+	so, se, code := h.run(args...)
+	if code != 1 || so != "" || !strings.Contains(flat(se), "another run changed") || strings.Contains(se, "mv ") ||
+		!hinted(se, "mashctl "+strings.Join(args, " ")) {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if !bytes.Equal(mustRead(t, out+".pending"), other) {
+		t.Error("the other file was changed")
 	}
 }
 
@@ -1081,7 +1128,7 @@ func TestEndpointReissueNoRoomAfterACancelledKey(t *testing.T) {
 // A renewed key whose record has no room is refused only by a run that must sign: a rerun that finds its join file
 // written and good is finished. With the file gone, or its credential cancelled, the refusal is the one as before.
 func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
-	for _, mode := range []string{"public-key", "staged"} {
+	for _, mode := range []string{"public-key", "staged", "create"} {
 		for _, file := range []string{"good", "gone", "cancelled", "cancelled meanwhile"} {
 			t.Run(mode+" "+file, func(t *testing.T) {
 				h := newFleetEnv(t)
@@ -1089,18 +1136,23 @@ func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
 				a := ad("fnr")
 				var args []string
 				var out string
-				if mode == "staged" {
-					args, out = stoppedRun(t, h, "reissue", a, true)
+				staged := mode != "public-key"
+				if staged {
+					verb := "reissue"
+					if mode == "create" {
+						verb = "create"
+					}
+					args, out = stoppedRun(t, h, verb, a, true)
 				} else {
 					args, out, _ = stoppedPublicKeyReissue(t, h, a)
 				}
 				pub := userOf(t, h, a)
 				what := fmt.Sprintf("the public key %.8s...", pub)
-				if mode == "staged" {
+				if staged {
 					what = "the staged key " + out + ".pending"
 				}
 				var at int64 // the issue time of the credential in the file
-				if mode == "staged" {
+				if staged {
 					var err error
 					if _, at, err = epOutUser(out, a, true); err != nil {
 						t.Fatal(err)

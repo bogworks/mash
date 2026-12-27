@@ -1055,11 +1055,12 @@ func (r *epRun) checkKept(addr sap.Address, makeKey bool, pub, pending string, k
 			cutoff, f = epKeyRevokedFail(ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
 		}
 	})
-	if f != nil && !f.noRoom {
-		return f
-	}
+	// The answer counts only if the lock was held to the end.
 	if err != nil {
 		return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+	}
+	if f != nil && !f.noRoom {
+		return f
 	}
 	k.cutoff = cutoff
 	if enroll.IssuedLater(k.iat, cutoff) {
