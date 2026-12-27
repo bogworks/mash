@@ -1,0 +1,42 @@
+// Package mashdoor is how this module's commands reach the core behind a mash.Endpoint (ADR 0308).
+// internal/mash fills Open and Of in its init; a user of this package must import internal/mash.
+package mashdoor
+
+import (
+	"context"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/render"
+)
+
+// Endpoint is a handle that Open returned: a *mash.Endpoint.
+type Endpoint interface{ Close() error }
+
+// Spec is how to open. Config and Options reach the core unchanged.
+//
+// A handle opened with a Spec is held and received from through the Core only: its Hold, Receive, Fetch and NextPrompt
+// return an error, so there is never a second holder of the name.
+type Spec struct {
+	Config  config.Config
+	Options endpoint.ClientOptions // with NoRecords false the command keeps its records
+	// TakeName also takes the lease, as Session (endpoint.OpenSessionWith); else endpoint.OpenClientWith.
+	TakeName bool
+	Session  endpoint.SessionIdent
+}
+
+// Core is what the commands take from the core. Every method added here is a name taken through the door.
+type Core interface {
+	Run(ctx context.Context, deliver endpoint.Deliverer) error
+	ReadRef(ctx context.Context, r endpoint.MsgRef) (render.Mail, error)
+	ReadInbox(ctx context.Context, q endpoint.InboxQuery) (endpoint.InboxRead, error)
+	OwnLease(ctx context.Context) (endpoint.LeaseInfo, bool)
+	SendDetailed(ctx context.Context, to, text string, o endpoint.SendOptions) (endpoint.SendResult, error)
+}
+
+var (
+	// Open connects. Its errors are the core's, not reworded.
+	Open func(ctx context.Context, s Spec) (Endpoint, error)
+	// Of is the core behind e, on the same connection.
+	Of func(e Endpoint) Core
+)
