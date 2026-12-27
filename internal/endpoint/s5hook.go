@@ -209,7 +209,9 @@ func (e *Endpoint) ensureRecord(ctx context.Context, key string) {
 	_, ok := e.dir[key]
 	e.mu.RUnlock()
 	if !ok {
-		e.learn(e.fetchRecords(ctx, []string{key}))
+		e.readAgain([]string{key}, func(keys []string, seen uint64) []string {
+			return e.learnAfter(e.fetchRecords(ctx, keys), seen)
+		})
 	}
 }
 

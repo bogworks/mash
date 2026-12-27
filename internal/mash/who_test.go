@@ -547,13 +547,21 @@ func TestWhoAndAskDownAtTheEndOfTheQuestion(t *testing.T) {
 	o := a
 	o.Servers = flaky(t, d.env.URL, once)[:1]
 	want := []Peer{{Address: alice}, {Address: peer, Online: true}}
-	if got, err := openOK(t, o).Who(context.Background()); err != nil || !slices.Equal(got, want) {
+	e := openOK(t, o)
+	if got, err := e.Who(context.Background()); err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+	if n := e.ep.Conn().Stats().Reconnects; n != 1 {
+		t.Errorf("%d reconnects: nothing was tested", n)
 	}
 
 	o.Servers = flaky(t, d.env.URL, once)[:1]
-	if got, err := openOK(t, o).Ask(context.Background(), peer, "echo"); err != nil || got != "echo" {
+	e = openOK(t, o)
+	if got, err := e.Ask(context.Background(), peer, "echo"); err != nil || got != "echo" {
 		t.Errorf("%q %v", got, err)
+	}
+	if n := e.ep.Conn().Stats().Reconnects; n != 1 {
+		t.Errorf("%d reconnects: nothing was tested", n)
 	}
 }
 

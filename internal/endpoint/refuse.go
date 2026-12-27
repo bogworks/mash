@@ -70,6 +70,10 @@ func (e *Endpoint) refuses(t sap.Trust) bool {
 // without the body. A failure to write is logged and reported: the message is then not acknowledged. It reports whether the
 // refusal is recorded and whether this call added it.
 func (e *Endpoint) refuse(seq uint64, claimed string, trust sap.Trust) (recorded, added bool) {
+	if e.noRecords { // only the log line, and the message counts as recorded
+		_ = e.Refuse(seq, claimed, fmt.Sprintf("not verified (%s)", trust))
+		return true, true
+	}
 	line := fmt.Sprintf("refused message %d from %s: not verified (%s)", seq, refusedSender(claimed), trust)
 	_, added, err := e.recordRefusalNew(seq)
 	if err != nil {
@@ -696,7 +700,7 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 // a redelivery (its ack was lost, or serve restarted with the setting off) keeps that verdict and is not refused now,
 // the way a recorded refusal stays refused.
 func (e *Endpoint) deliveredEarlier(seq uint64) bool {
-	if e.cfg.StateDir == "" {
+	if e.cfg.StateDir == "" || e.noRecords {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -177,9 +177,16 @@ func (s *service) unlessStopped(do func() error) error {
 // promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
 var promptAddedHook atomic.Pointer[func()]
 
+// serviceAddedHook, set only by tests, runs after micro has added a service and before it is installed.
+var serviceAddedHook atomic.Pointer[func()]
+
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
-	if s := e.svc(); s != nil {
+	e.mu.Lock()
+	e.svcStops++
+	s := e.service
+	e.mu.Unlock()
+	if s != nil {
 		s.stop()
 	}
 }
@@ -293,8 +300,13 @@ type Agent struct {
 
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
 // starts the signed heartbeat. Prompts that pass verification go to onPrompt. With a nil onPrompt the service takes none:
-// such a prompt is refused before the ack, with 503.
+// such a prompt is refused before the ack, with 503. When ctx has ended, or StopService was called, by the time micro
+// has added the service, it is stopped again, the service installed before is not replaced, and the error wraps ctx's
+// error or errServiceStopped.
 func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
+	e.mu.RLock()
+	stops := e.svcStops
+	e.mu.RUnlock()
 	idSig, err := e.sid.IDSig(agent.Name, e.ident.Owner, e.subj.Prompt)
 	if err != nil {
 		return err
@@ -315,9 +327,25 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 		return fmt.Errorf("mash: SAP registration: %w", err)
 	}
 	s.svc = svc
+	if hp := serviceAddedHook.Load(); hp != nil {
+		(*hp)()
+	}
+	// A registration that was given up or stopped must not be installed. StopService counts and reads e.service in one
+	// hold of e.mu: it finds s, or the count has changed here. The caller of a given up one ends ctx before it drops the
+	// name, so a later service is not replaced either.
 	e.mu.Lock()
-	e.service = s
+	ended := ctx.Err()
+	if ended == nil && e.svcStops != stops {
+		ended = errServiceStopped
+	}
+	if ended == nil {
+		e.service = s
+	}
 	e.mu.Unlock()
+	if ended != nil {
+		s.stop()
+		return fmt.Errorf("mash: SAP registration given up: %w", ended)
+	}
 	// Any failure from here stops the service, as StopService does: it would otherwise take prompts with no
 	// heartbeat, and the endpoint would look offline while it answered (codex H1 on #20). It stays installed, stopped,
 	// so a prompt callback still running from before the stop finds it (codex H1 on #20, round 2).

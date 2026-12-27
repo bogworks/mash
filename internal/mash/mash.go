@@ -14,10 +14,8 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
-// The names come first: so far only OptionsFromEnv, Open, Hold, Send, Ask, Who, Close and the Error of an UncertainError
-// work, and every other call panics. Until Receive works, mail stays in the mailbox, and a renewal that the administrator
-// sends by mail is not taken. The package becomes public, at the root of the module, when the mash commands run on it
-// (ADR 0300).
+// The names come first: NextPrompt and Answer are not built yet and panic. The package becomes public, at the root of
+// the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
@@ -41,7 +39,8 @@ type Options struct {
 
 	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
-	// administrator sends by mail is written to it while the program holds its name, as mash serve does.
+	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
+	// file beside it (<path>.lock) that stays. The package writes no other file.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -77,10 +76,11 @@ type Endpoint struct {
 
 	life     context.Context // ends at Close; what lasts as long as the Endpoint runs under it
 	endLife  context.CancelFunc
-	holdTurn chan struct{} // holds one value while a Hold runs, and for good once Close has it
-	holdMu   sync.Mutex    // guards kept and lost
-	kept     chan struct{} // nil until a Hold succeeded; closed when the keeping of the name has ended
-	lost     error         // why the name was lost
+	holdTurn chan struct{}      // holds one value while a Hold runs, and for good once Close has it
+	holdMu   sync.Mutex         // guards kept, rcv and lost
+	kept     chan struct{}      // nil until a Hold succeeded; closed when the keeping of the name has ended
+	rcv      *endpoint.Receiver // set with kept
+	lost     error              // why the name was lost
 
 	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
 }
@@ -119,6 +119,8 @@ type Mail struct {
 	Forwarded *Origin // set when the sender says that it passes on another's mail; nil proves nothing
 
 	Signed Signed // what the sender signed, to keep as evidence
+
+	got *endpoint.Received // nil: not from Receive or Fetch
 }
 
 // Trust is how well a sender is proven. The check cannot be switched off: mail that is not verified is refused, as by
@@ -157,21 +159,28 @@ type Signed struct {
 
 // Receive waits for the next mail that this program has not been given yet. It needs Hold. It rides out a lost
 // connection. When ctx has ended it can be called again; any other error is final, unless its text here says otherwise.
+// A connection lost for longer than about 90 seconds can end in ErrNameHeld though nobody else holds the name: Close,
+// Open and Hold again, and mail not confirmed comes again.
 //
 // A mail stays with the program until Confirm or Close, however long the work takes. Up to 1000 can be unconfirmed at
 // once; then Receive waits, and Fetch returns none, until one is confirmed.
-func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { panic(notBuilt) }
+func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receive(ctx) }
 
 // Fetch returns up to max mails that are waiting now, oldest first, and none when there are none. It needs Hold. Mail
-// that a program held when it was killed can take 30 seconds to be waiting again.
-func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { panic(notBuilt) }
+// that a program held when it was killed can take 30 seconds to be waiting again. A context without a deadline gets the
+// configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name or the Endpoint is
+// gone it can be called again.
+func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
 // is saved. A mail that is never confirmed comes again after the next Hold, unless the mailbox has dropped it by then
 // because the mailbox was full or the mail too old. A confirmed one can come again only to a program that took the name
 // while this one's connection was lost, or after a crash in which the server lost its latest writes. The sender can also
 // send it again, as a new mail with the same Key.
-func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { panic(notBuilt) }
+//
+// While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
+// without a deadline gets the configuration's call_timeout, or 15 seconds.
+func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.
 type SendOptions struct {
@@ -187,8 +196,8 @@ type SendOptions struct {
 // Send stores a mail in the mailbox of the endpoint at address to, online or not, and returns its number there. An
 // error that is an *UncertainError leaves open whether the mail is stored; a context without a deadline gets the
 // configuration's call_timeout, or 15 seconds. A Send whose context ends while it waits for the NATS client returns an
-// *UncertainError also when it had not got as far as publishing. The package writes no files, so a session that shares
-// this endpoint's address is not woken by the answer to a mail sent here.
+// *UncertainError also when it had not got as far as publishing. The package keeps no record of what it sent, so a
+// session that shares this endpoint's address is not woken by the answer to a mail sent here.
 func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
 	return e.send(ctx, to, text, o)
 }

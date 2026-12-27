@@ -37,7 +37,7 @@ func TestUnknownSignerLookupIsCachedForAPollInterval(t *testing.T) {
 	// The table is bounded: when full of unexpired entries, a new key is still looked up, the oldest entry making room.
 	a.mu.Lock()
 	for i := 0; len(a.failedLookups) < maxFailedLookups; i++ {
-		a.failedLookups[time.Duration(i).String()] = time.Now().Add(time.Minute)
+		a.failedLookups[time.Duration(i).String()] = failedLookup{until: time.Now().Add(time.Minute)}
 	}
 	a.mu.Unlock()
 	before := lookups.Load()

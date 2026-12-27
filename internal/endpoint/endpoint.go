@@ -110,6 +110,7 @@ type Endpoint struct {
 	warnedToken bool // the shared-launch-token warning was printed
 	leaseCancel context.CancelFunc
 	leaseDone   chan struct{}
+	hadName     atomic.Bool // set once the name has been held, also after it was given back (verdict)
 	leaseLost   chan error
 	// giveUpLease makes a loss that the current lease's goroutines report from now on count for nothing (keepLease).
 	giveUpLease func()
@@ -124,12 +125,16 @@ type Endpoint struct {
 	refusedHook func()
 	// firstSeqFn, when set, stands for the inbox stream's first sequence (tests); nil reads it from the stream.
 	firstSeqFn func(context.Context) (uint64, error)
-	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
-	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
-	failedLookups map[string]time.Time
-	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed: a
-	// load that began before it installs nothing.
-	loadStarted, loadInstalled uint64
+	// failedLookups remembers a sender lookup (name, key) that installed nothing, so a flood of mail from one unknown
+	// signer costs one directory read per poll interval (reloadSender). Guarded by mu.
+	failedLookups map[string]failedLookup
+	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed, and
+	// fullInstalled the highest full load installed. A load that began before loadInstalled installs nothing: a full
+	// load is stale when a later full load was installed, and is made again when only one-message loads were.
+	loadStarted, loadInstalled, fullInstalled uint64
+	// fullLoads counts the full loads installed. A full load forgets the revision of a purged record, so a read of one
+	// record that was begun before it cannot be judged by revision (readAgain). Guarded by mu.
+	fullLoads uint64
 	// loadPartial is the error of the last installed full load that could not read every record, else nil.
 	loadPartial *partialLoadError
 	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
@@ -145,6 +150,7 @@ type Endpoint struct {
 	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
 	givenUp atomic.Pointer[chan struct{}]
 	// confirms holds, under confirmMu, the context of each Confirm in progress, by the channel closed when it returns.
+	// confirmMu also guards every write of leaseKV, leaseDone and loseOwn, and the reads of them that heldLease makes.
 	confirmMu sync.Mutex
 	confirms  map[chan struct{}]context.Context
 	runCtx    atomic.Pointer[context.Context] // the Run in progress, see serveCtx
@@ -152,6 +158,18 @@ type Endpoint struct {
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
 	live liveLease
+	// loss is the loss of the lease held now, for any number of readers, and renew asks for its renewal at once (both set
+	// by keepLease). Only a Receiver reads them (receive.go).
+	loss  *leaseLoss
+	renew chan struct{}
+	// receivable is loss while a Receiver may be started for the lease, nil once stopLease has begun. receiveMu guards
+	// it, renew where StartReceiving reads it, and the registering of a Receiver.
+	receiveMu  sync.Mutex
+	receivable *leaseLoss
+	// receiver is the Receiver of the lease held now, if any. nameFree is set from when a refresh found the name free
+	// until the receiver has seen that nobody else received meanwhile: nothing counts as held while it is set.
+	receiver atomic.Pointer[Receiver]
+	nameFree atomic.Bool
 	// graceUntil: set when the lease was taken from a live same-session holder; consume waits for it (lease_fence.go).
 	graceMu    sync.Mutex
 	graceUntil time.Time
@@ -176,6 +194,7 @@ type Endpoint struct {
 	// It counts only while the S5 hook is set (s5hook.go).
 	notVerified atomic.Int64
 	service     *service
+	svcStops    uint64 // the calls of StopService, under mu: a start that one of them overtook installs nothing
 
 	// credReport and credLast: the credential delivery handler's notice callback and its last report (credential.go), under credMu.
 	credMu     sync.Mutex
@@ -704,7 +723,7 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV = nil
+		e.setLeaseKV(nil)
 		e.setSession(SessionIdent{})
 		return err
 	}
@@ -745,10 +764,25 @@ func (e *Endpoint) dropLease() {
 	if e.giveUpLease != nil {
 		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
 	}
-	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+	e.setLeaseKV(nil)
+	e.setLeaseCancel(nil)
+	e.leaseLost = nil
 	e.setSession(SessionIdent{})
 	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
+}
+
+func (e *Endpoint) setLeaseKV(kv jetstream.KeyValue) {
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	e.leaseKV = kv
+}
+
+// setLeaseCancel writes leaseCancel: a Receiver reads it (startedFor).
+func (e *Endpoint) setLeaseCancel(cancel context.CancelFunc) {
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	e.leaseCancel = cancel
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -789,7 +823,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	}
 	defer func() {
 		if err != nil && (ctx.Err() != nil || unknown) && e.leaseKV != nil {
-			e.dropOwnLease()
+			e.dropOwnLease(nil)
 		}
 	}()
 	kv := e.hold.kv
@@ -799,7 +833,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			return fmt.Errorf("mash: lease bucket: %w", err)
 		}
 	}
-	e.leaseKV = kv
+	e.setLeaseKV(kv)
 	// Each attempt is stamped with the time just before its write; the stamp of the write that wins is kept as the
 	// serve's start (started), so a slow or retried write does not use up the start window before the lease is held.
 	stamped := func(do func(wctx context.Context, val []byte) (uint64, error)) func(wctx context.Context) (uint64, error) {
@@ -870,7 +904,8 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// The endpoint's own lease, left by a failed earlier call, is taken back with no grace and no log line. So is one
 			// left by a write of this call whose reply was lost, unless the session is known: the reason is then "same",
 			// and it is treated as a takeover from the same session, with the grace and the log line.
-			if e.leaseMayBeStored && lv.Instance == e.instance && (earlier || reason == "") {
+			mine := e.leaseMayBeStored && lv.Instance == e.instance
+			if mine && (earlier || reason == "") {
 				reason = "own"
 			}
 			if reason == "" {
@@ -890,7 +925,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				e.keepLease()
 				return nil
 			}
-			if reason == "own" {
+			if mine { // whatever the reason: the holder read is this process, not another
 				ownErr = uerr
 			}
 			if ctx.Err() != nil {
@@ -937,18 +972,23 @@ func (e *Endpoint) writeRefused(err error) bool {
 // the lease write before the reply was lost, and Close is not called on a failed Open. The key is read again and, if it
 // holds this process's lease, deleted at that revision, so the name is free at once instead of after the TTL. Errors are
 // ignored: the lease then expires.
-func (e *Endpoint) dropOwnLease() {
+// still, unless nil, is asked after the read: while it is true, the revision read is of no later lease.
+func (e *Endpoint) dropOwnLease(still func() bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 	defer cancel()
-	cur, err := e.leaseKV.Get(ctx, e.key)
+	kv, _, _ := e.heldLease() // a Receiver calls this too
+	if kv == nil {
+		return
+	}
+	cur, err := kv.Get(ctx, e.key)
 	if err != nil || cur == nil {
 		return
 	}
 	var lv leaseValue
-	if json.Unmarshal(cur.Value(), &lv) != nil || lv.Instance != e.instance {
+	if json.Unmarshal(cur.Value(), &lv) != nil || lv.Instance != e.instance || still != nil && !still() {
 		return
 	}
-	_ = e.leaseKV.Delete(ctx, e.key, jetstream.LastRevision(cur.Revision()))
+	_ = kv.Delete(ctx, e.key, jetstream.LastRevision(cur.Revision()))
 }
 
 // keepLease refreshes the lease from the moment it is taken until Close, so a
@@ -959,7 +999,9 @@ func (e *Endpoint) keepLease() {
 	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
 	done, lost := make(chan struct{}), make(chan error, 1)
 	kv := e.leaseKV // DropName sets the field to nil
-	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, done, lost
+	e.hadName.Store(true)
+	e.setLeaseCancel(cancel)
+	e.leaseLost = lost
 	var mu sync.Mutex // so that no loss is stored once givenUp is set
 	givenUp := false
 	e.giveUpLease = func() {
@@ -968,12 +1010,14 @@ func (e *Endpoint) keepLease() {
 		givenUp = true
 	}
 	var watching sync.WaitGroup
+	told := &leaseLoss{done: make(chan struct{})}
 	// lose marks the lease lost once, whoever saw it first: no more delivery or acks from this instant, the refresh and
 	// the watch stop, and Run is told.
 	lose := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !givenUp {
+			told.set(err) // first: who sees leaseGone finds why
 			e.leaseGone.Store(true)
 			select {
 			case lost <- err:
@@ -982,7 +1026,15 @@ func (e *Endpoint) keepLease() {
 		}
 		cancel()
 	}
-	e.loseOwn = lose
+	e.confirmMu.Lock()
+	e.leaseDone, e.loseOwn = done, lose
+	e.confirmMu.Unlock()
+	renew := make(chan struct{}, 1)
+	e.receiveMu.Lock()
+	e.loss, e.renew, e.receivable = told, renew, told
+	e.receiver.Store(nil)
+	e.receiveMu.Unlock()
+	e.nameFree.Store(false)
 	watching.Add(1)
 	go func() {
 		defer watching.Done()
@@ -1025,6 +1077,10 @@ func (e *Endpoint) keepLease() {
 				if !write() {
 					return
 				}
+			case <-renew:
+				if !write() {
+					return
+				}
 			case <-e.waking.notify:
 				// A change: write once the burst has settled, and no sooner than WakingWriteMin after the last write.
 				if later == nil {
@@ -1039,6 +1095,15 @@ func (e *Endpoint) keepLease() {
 		}
 	}()
 }
+
+// leaseLoss is why one lease was lost: err is set before done is closed.
+type leaseLoss struct {
+	once sync.Once
+	done chan struct{}
+	err  error
+}
+
+func (l *leaseLoss) set(err error) { l.once.Do(func() { l.err = err; close(l.done) }) }
 
 // LeaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease). It is a
 // variable so tests can shorten it, like LeaseRefresh. It is 5 s: a takeover is noticed within 5 s and takeoverGrace, 2x this, is 10 s, while delivery and ack stay fenced by a
@@ -1133,6 +1198,8 @@ func (e *Endpoint) refreshKey(ctx context.Context, kv jetstream.KeyValue, key st
 		e.log.Printf("lease check: %v (will retry)", gerr)
 		return nil
 	}
+	// Before the Create, also after another's value, whose holder may let go first: somebody else may have held it.
+	e.markNameFree(key)
 	rev, cerr := kv.Create(ctx, key, val)
 	if cerr == nil {
 		revp.Store(rev)
@@ -1274,15 +1341,20 @@ func (e *Endpoint) Disconnected() error {
 // Close releases the lease and closes the connection.
 func (e *Endpoint) Close() {
 	e.delivery.stopWake()
-	if svc := e.svc(); svc != nil {
-		svc.stop()
-	}
+	e.StopService()
 	e.stopLease()
 	e.nc.Close()
 }
 
 // stopLease stops the lease's refresh and releases the lease, where there is one.
 func (e *Endpoint) stopLease() {
+	e.receiveMu.Lock()
+	e.receivable = nil // a StartReceiving still under way registers nothing
+	r := e.receiver.Load()
+	e.receiveMu.Unlock()
+	if r != nil {
+		r.Stop() // first: the unconfirmed mail goes back before the name does
+	}
 	done := e.leaseDone
 	e.givenUp.Store(&done) // before the release: a verdict kept from before it no longer counts for Confirm
 	e.awaitConfirms()      // the ones already past their check acknowledge while the lease is still held

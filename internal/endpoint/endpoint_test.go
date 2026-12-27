@@ -1395,7 +1395,7 @@ func TestTakeLeaseOwnLeaseNotTakenBackIsNotHeld(t *testing.T) {
 			fail := failLeaseKV{KeyValue: kv, readFails: tc.readFails, updates: &updates}
 			if tc.other {
 				fail.before = func() {
-					other := []byte(`{"instance":"other","host":"elsewhere","pid":"1"}`)
+					other := []byte(`{"instance_id":"other","host":"elsewhere","pid":"1"}`)
 					if _, err := admin.Put(ctx, tkey("a"), other); err != nil {
 						t.Error(err)
 					}
@@ -1416,5 +1416,52 @@ func TestTakeLeaseOwnLeaseNotTakenBackIsNotHeld(t *testing.T) {
 				t.Errorf("%d updates, want %d", updates, tc.updates)
 			}
 		})
+	}
+}
+
+// firstReplyLostKV stores the first Update and loses its reply; the later ones fail as failLeaseKV's do.
+type firstReplyLostKV struct{ failLeaseKV }
+
+func (k firstReplyLostKV) Update(ctx context.Context, key string, val []byte, rev uint64) (uint64, error) {
+	if *k.updates > 0 {
+		return k.failLeaseKV.Update(ctx, key, val, rev)
+	}
+	*k.updates++
+	if _, err := k.KeyValue.Update(ctx, key, val, rev); err != nil {
+		return 0, err
+	}
+	return 0, errUpdateLost
+}
+
+// With a session, the lease that this call stored and got no reply for reads as one of the same session. When it cannot
+// be taken back it is still the endpoint's own, not held by another.
+func TestTakeLeaseOwnLeaseOfASessionNotTakenBackIsNotHeld(t *testing.T) {
+	needMachine(t)
+	f := newFixture(t, "a")
+	ctx := context.Background()
+	e, err := OpenClient(ctx, f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.nc.Close()
+	e.setSession(SessionIdent{PPID: "4242", PStart: "1", Session: "s"})
+	rev, err := putLeaseKV(t, f).Put(ctx, tkey("a"), []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := e.js.KeyValue(ctx, store.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := 0
+	// As a delete marker that the open saw: the first write is the update over it.
+	e.hold = holdProbe{kv: firstReplyLostKV{failLeaseKV{KeyValue: kv, updates: &updates}}, err: jetstream.ErrKeyDeleted, rev: rev}
+	err = e.takeLease(ctx)
+	var held *LeaseHeldError
+	if errors.As(err, &held) || !errors.Is(err, errUpdateLost) || !strings.HasPrefix(err.Error(), "mash: lease: ") {
+		t.Errorf("got %v, want mash: lease: %v", err, errUpdateLost)
+	}
+	if updates != 3 {
+		t.Errorf("%d updates, want 3", updates)
 	}
 }
