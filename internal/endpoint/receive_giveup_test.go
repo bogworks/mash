@@ -106,6 +106,7 @@ func TestReceiveGiveUpAfterDropName(t *testing.T) {
 					p.ep.setLeaseKV(stuckGet{KeyValue: p.ep.leaseKV, h: held})
 				}
 				old := p.r
+				lost := p.ep.leaseLost // DropName sets the field to nil
 				gaveUp := held.start(t, func() error { old.giveUp(); return nil })
 				within(t, receiveStopWait+5*time.Second, "DropName", p.ep.DropName)
 				if then == "dropped" {
@@ -115,7 +116,7 @@ func TestReceiveGiveUpAfterDropName(t *testing.T) {
 						t.Error("the name that was given back counts as lost")
 					}
 					select {
-					case err := <-p.ep.leaseLost:
+					case err := <-lost:
 						t.Errorf("reported: %v", err)
 					default:
 					}

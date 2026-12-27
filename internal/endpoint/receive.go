@@ -41,6 +41,8 @@ const (
 	receivePoll = 200 * time.Millisecond
 	// receiveStopWait bounds Stop's waits, all together, as consume's stop bounds its own.
 	receiveStopWait = 5 * time.Second
+	// unreadWaitDeliveries is the last delivery after which the second try is near enough (4 s) for Fetch to wait.
+	unreadWaitDeliveries = 3
 )
 
 var (
@@ -99,10 +101,11 @@ type Receiver struct {
 	list    map[uint64]*receiveEntry
 	waiting []*receiveEntry // not taken yet, oldest first
 	open    int             // entries not done
-	// aside is the stream sequences judged, or not checked at two tries, and not acknowledged, so handed back or left
-	// alone: the server still counts them and nothing on the list stands for them.
+	// aside is the stream sequences judged, or not checked and not waited for, and not acknowledged, so handed back or
+	// left alone: the server still counts them and nothing on the list stands for them.
 	aside map[uint64]bool
-	// unchecked is the stream sequences that one try here could not check. After a second such try they are aside.
+	// unchecked is the stream sequences that one try here could not check and Fetch waits for. After a second such try
+	// they are aside.
 	unchecked map[uint64]bool
 	// renewals is the stream sequences of credential deliveries that arrived and were not acknowledged, or that a look
 	// could not install yet, and that no look has settled: the cursor passes them, so each is read by itself.
@@ -616,8 +619,9 @@ func (m *judgedMsg) TermWithReason(why string) error {
 func (r *Receiver) arrive(m jetstream.Msg) bool {
 	e := r.e
 	jm := &judgedMsg{Msg: m, r: r}
+	var delivered uint64
 	if meta, err := m.Metadata(); err == nil {
-		jm.seq = meta.Sequence.Stream
+		jm.seq, delivered = meta.Sequence.Stream, meta.NumDelivered
 		r.told.Store(false)
 		r.mu.Lock()
 		if meta.Sequence.Consumer > r.top+1 {
@@ -662,8 +666,8 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	defer r.wakeLocked()
 	if !ok {
 		r.settled++ // judge may have acknowledged it
-		// Not acknowledged, the server still has it. One that could not be checked is waited for once: after the second
-		// such try it is aside, so that Fetch is not held up, and the server goes on sending it.
+		// Not acknowledged, the server still has it. One that could not be checked is waited for once, and only if the
+		// second try is near: else, and after that try, it is aside, and the server goes on sending it.
 		if !jm.acked && len(m.Headers().Values(CredentialHeader)) > 0 {
 			r.renewals[jm.seq] = true
 		}
@@ -671,7 +675,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		case jm.acked:
 			delete(r.unchecked, jm.seq)
 			delete(r.renewals, jm.seq)
-		case checked || jm.aside || r.aside[jm.seq] || r.unchecked[jm.seq]:
+		case checked || jm.aside || r.aside[jm.seq] || r.unchecked[jm.seq] || delivered > unreadWaitDeliveries:
 			if !jm.aside && !r.aside[jm.seq] {
 				r.judged++
 			}
@@ -880,12 +884,12 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 }
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first within one call: a mail that is being
-// sent again can come in a later call than a newer one. It returns none when nothing waits, or
-// when the server sends no more until a mail is confirmed. A mail that cannot be checked, because its sender cannot be
-// looked up or it cannot be read back, is left out (Fetch waits for its second try): it is tried again by itself, the
-// log names it (one line a minute for each sender), and it comes with a later call once it can be checked. An error
-// means that no mail was taken. Once the receiver has
-// ended it is that error, also after some were taken: the server has those again. The end of ctx alone leaves them.
+// sent again can come in a later call than a newer one. It returns none when nothing waits, or when the server sends
+// no more until a mail is confirmed. A mail that cannot be checked, because its sender cannot be looked up or it cannot
+// be read back, is left out (Fetch waits for its second try if that is near): it is tried again by itself, the log
+// names it (one line a minute for each sender), and it comes with a later call once it can be checked. An error means
+// that no mail was taken. Once the receiver has ended it is that error, also after some were taken: the server has
+// those again. The end of ctx alone leaves them.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
 	err := r.failedLocked()

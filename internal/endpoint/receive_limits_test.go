@@ -441,6 +441,7 @@ func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
 func TestReceiveFetchWaitsForTheSecondTry(t *testing.T) {
 	shortUnread(t)
 	setVar(t, &unreadRetryFirst, 2*time.Second)
+	setVar(t, &unreadRetryMax, 2*time.Second)
 	g := newRig(t, 0)
 	p := g.hold()
 	failing, reads := failReads(t, tkey("b"))
@@ -452,6 +453,41 @@ func TestReceiveFetchWaitsForTheSecondTry(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Fetch: %d mails, %v; want the one tried again\nlog:\n%s", len(got), err, p.log)
 	}
+}
+
+// A mail already sent several times does not hold Fetch up after one failed try: the second is far off.
+func TestReceiveFetchPastAMailSentOften(t *testing.T) {
+	shortUnread(t)
+	setVar(t, &unreadRetryFirst, 5*time.Second)
+	setVar(t, &unreadRetryMax, 5*time.Second)
+	g := newRig(t, 0)
+	p := g.open(g.line.url())
+	seq := g.send("often")
+	ctx := context.Background()
+	cons, err := g.js.Consumer(ctx, taddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range unreadWaitDeliveries { // sent and handed back before the program receives
+		m, err := cons.Next(jetstream.FetchMaxWait(5 * time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Nak(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failing, _ := failReads(t, tkey("b"))
+	forget(p.ep, tkey("b"), identity(t, g.f.creds["b"]).User)
+	p = g.take(p)
+	start := time.Now()
+	got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
+	if d := time.Since(start); err != nil || len(got) != 0 || d > 3*time.Second {
+		t.Fatalf("Fetch: %d mails, %v after %v; want none, at once\nlog:\n%s", len(got), err, d, p.log)
+	}
+	failing.Store(false)
+	g.confirm(p, g.next(p, seq))
+	g.wantUnconfirmed(0)
 }
 
 // A mail put back twice waits once.

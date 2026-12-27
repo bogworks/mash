@@ -1342,6 +1342,7 @@ func noAckAfterDropName(t *testing.T, again bool) {
 	free := func() { freed.Do(func() { close(l.free) }) }
 	p.ep.log.SetOutput(l)
 	p = g.take(p)
+	p.log = &l.logBuf // where the endpoint logs now
 	t.Cleanup(free)
 	subj := taddr("a").MailSubject()
 	h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
