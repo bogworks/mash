@@ -980,6 +980,14 @@ func TestRelease_notesAreTheChangeLogSectionWithTheCompareLink(t *testing.T) {
 		}
 		g("add", "scripts/"+n)
 	}
+	// The public package's list of names, new since v0.1.0: the notes have to name what it lists.
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "mash", "testdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal", "mash", "testdata", "api.txt"), []byte("func Open() error\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g("add", "internal/mash/testdata/api.txt")
 	g("commit", "-q", "-m", "second change")
 	g("tag", "-s", "v0.2.0", "-m", "two", "HEAD")
 	// The runner is Linux and has sha256sum; the test also runs where only shasum exists (macOS).
@@ -1069,7 +1077,12 @@ echo '[{"tagName":"v0.1.0","isDraft":false,"isPrerelease":false}]'
 			t.Fatalf("%s passed:\n%s", name, out)
 		}
 	}
-	good := "### Summary\n\n" + words + "\n\n### Upgrading\n\nNothing to do.\n\n### Added\n\n- Two.\n"
+	good := "### Summary\n\n" + words + "\n\n### Upgrading\n\nNothing to do.\n\n### Added\n\n- Two: `Open`.\n"
+	// Notes that do not name a new public name stop the step.
+	setChangelog("## [0.2.0] - 2026-11-12\n\n" + strings.Replace(good, ": `Open`", "", 1) + "\n")
+	if out, err := runScript(); err == nil || !strings.Contains(string(out), "the public name `Open` was added") {
+		t.Fatalf("notes without a new public name passed: %v\n%s", err, out)
+	}
 	setChangelog("## [0.2.0] - 2026-11-12\n\n" + good + "\n")
 	if out, err := runScript(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -1094,7 +1107,7 @@ echo '[{"tagName":"v0.1.0","isDraft":false,"isPrerelease":false}]'
 	entry := "### Summary\n\n" + words + "\n\n### Upgrading\n\nNothing to do.\n\n### Added\n\n- Two. [#2](https://github.com/bogworks/mash/pull/2)\n\n" +
 		"Known issues: 1, [the list](https://github.com/bogworks/mash/issues/9)\n" +
 		"Links: [release notes](https://github.com/bogworks/mash/blob/v0.5.7/docs/release-notes/0.5.7.md), [compare](https://github.com/bogworks/mash/compare/v0.1.0...v0.5.7), [verify](https://github.com/bogworks/mash#verify-what-you-download)\n"
-	pageText := "### Summary\n\n" + words + "\n\n### Why\n\nBecause.\n\n### Upgrading\n\nNothing to do.\n"
+	pageText := "### Summary\n\n" + words + "\n\n### Why\n\nBecause of `Open`.\n\n### Upgrading\n\nNothing to do.\n"
 	if err := os.MkdirAll(filepath.Join(dir, "docs", "release-notes"), 0o755); err != nil {
 		t.Fatal(err)
 	}

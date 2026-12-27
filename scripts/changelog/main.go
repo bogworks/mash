@@ -7,6 +7,7 @@
 //	changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]
 //	changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]
 //	changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]
+//	changelog check-api FILE --prev TAG [--root r]
 //
 // check lints the fragments and prints one "file: message" line per violation. A fragment is named <slug>.<kind>.md,
 // the slug being lower-case letters, digits, hyphens and underscores and the kind one of added, changed, deprecated,
@@ -49,6 +50,11 @@
 // and releasenotes.ReleaseNotesFile to the file, which refuses a Summary or Upgrading that differs from the entry's
 // (ADR 0156). A missing section is a failure, with the message section prints. Below that version the change log is not
 // read. It prints one line per failure and exits 1.
+//
+// check-api requires that the notes file names every exported name of the public package that was added or changed since
+// the tag --prev (ADR 0300), in backticks: `Open`, `Mail.Key`, `Endpoint.Send` (a "mash." in front and "()" behind are
+// allowed). The names are those of the list apiList, compared between the tree and the tag; with an empty --prev, or a
+// tag that has no list, every name counts as added. A tree without the list fails.
 //
 // Exit 0: ok. Exit 1: check found violations, or assemble refused. Exit 2: usage or an unreadable input.
 package main
@@ -111,12 +117,14 @@ func run(args []string, e env) int {
 		return runReleasePage(args[1:], e)
 	case "check-entry":
 		return runCheckEntry(args[1:], e)
+	case "check-api":
+		return runCheckAPI(args[1:], e)
 	}
 	return usage(e, "unknown mode "+args[0])
 }
 
 func usage(e env, msg string) int {
-	fmt.Fprintf(e.stderr, "changelog: %s\nusage: changelog check [--root r] [--dir changelog.d]\n       changelog assemble --version X.Y.Z --date YYYY-MM-DD [--root r] [--dir changelog.d] [--changelog CHANGELOG.md] [--dry-run]\n       changelog section --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n       changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]\n       changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]\n       changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n", msg)
+	fmt.Fprintf(e.stderr, "changelog: %s\nusage: changelog check [--root r] [--dir changelog.d]\n       changelog assemble --version X.Y.Z --date YYYY-MM-DD [--root r] [--dir changelog.d] [--changelog CHANGELOG.md] [--dry-run]\n       changelog section --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n       changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]\n       changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]\n       changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n       changelog check-api FILE --prev TAG [--root r]\n", msg)
 	return 2
 }
 
