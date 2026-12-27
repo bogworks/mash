@@ -1120,8 +1120,16 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{bare: lerr}
 	}
 	defer unlock()
-	// Asked before the lock too; the run that held it may have moved the directory or written the marker since.
+	// Asked before the lock too; the run that held it may have moved the directory, written the marker or cancelled the
+	// supplied key since.
 	if !makeKey {
+		r.ctx = r.limit.next()
+		rev, rerr := r.readToSign(addr, pub)
+		after, f := epKeyRevokedFail(r.ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
+		if f != nil && !f.noRoom {
+			return "", 0, nil, f
+		}
+		cutoff, r.full = after, f
 		ref, res, err := epKeyUnchanged(r.ctx, r.adm, addr, pub, outPath)
 		if err != nil {
 			return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
