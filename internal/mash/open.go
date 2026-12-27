@@ -192,8 +192,13 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		}
 		return nil, apiErr(err)
 	}
+	return wrap(ep, cfg), nil
+}
+
+// wrap is the handle on an opened core endpoint.
+func wrap(ep *endpoint.Endpoint, cfg config.Config) *Endpoint {
 	life, endLife := context.WithCancel(context.Background())
 	return &Endpoint{ep: ep, owner: cfg.Owner, callTimeout: cfg.CallTimeout, whoTurn: make(chan struct{}, 1),
 		life: life, endLife: endLife, holdTurn: make(chan struct{}, 1),
-		prompts: promptQueue{wake: make(chan struct{}, 1)}}, nil
+		prompts: promptQueue{wake: make(chan struct{}, 1)}}
 }
