@@ -50,16 +50,16 @@ func serveCfg(t *testing.T, cfg config.Config) (*Endpoint, *events, func()) {
 		default:
 		}
 		var waiting int
-		waiting, state = inboxState(ep)
+		waiting, state = inboxPulls(ep)
 		return waiting > 0
 	}, func() string { return state })
 	ev.began = time.Since(start)
 	return ep, ev, stop
 }
 
-// inboxState is how many pulls wait at the inbox consumer of ep's endpoint, and the consumer's state for a failure
+// inboxPulls is how many pulls wait at the inbox consumer of ep's endpoint, and the consumer's state for a failure
 // message.
-func inboxState(ep *Endpoint) (int, string) {
+func inboxPulls(ep *Endpoint) (int, string) {
 	c, err := ep.js.Consumer(context.Background(), ep.ident.InboxStream(), store.Consumer)
 	if err != nil {
 		return 0, "consumer: " + err.Error()
