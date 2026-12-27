@@ -1,4 +1,4 @@
-package endpoint
+package proc
 
 import (
 	"fmt"
@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// procStart is pid's start time as clock ticks since boot (field 22 of /proc/<pid>/stat).
-func procStart(pid int) (string, error) {
+// Start is pid's start time as clock ticks since boot (field 22 of /proc/<pid>/stat).
+func Start(pid int) (string, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return "", err
@@ -25,10 +25,10 @@ func procStart(pid int) (string, error) {
 	return f[19], nil
 }
 
-// procZombie reports whether pid is a zombie: it has exited and only waits for its parent to reap it. Where nothing
+// zombie reports whether pid is a zombie: it has exited and only waits for its parent to reap it. Where nothing
 // reaps (a container whose first process is not an init), a killed serve stays one, and kill(pid, 0) still succeeds
 // for it. An unreadable state is not a zombie.
-func procZombie(pid int) bool {
+func zombie(pid int) bool {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return false

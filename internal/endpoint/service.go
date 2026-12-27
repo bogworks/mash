@@ -144,7 +144,10 @@ type service struct {
 	nonces    sapsdk.NonceSet
 	startedAt time.Time     // a prompt signed before this cannot have been seen by this service's nonce set (#1829)
 	quit      chan struct{} // closed by stop: ends the heartbeat
-	stopOnce  sync.Once
+	// stopMu orders stop against what must not come after it: a new endpoint, which micro would still add, and a
+	// heartbeat.
+	stopMu  sync.Mutex
+	stopped bool // guarded by stopMu
 	// PromptKeepalive and PromptTimeout as they were when StartService ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
@@ -160,13 +163,32 @@ var serviceFlush = func(ctx context.Context, nc *nats.Conn) error {
 }
 
 func (s *service) stop() {
-	s.stopOnce.Do(func() {
-		close(s.quit)
-		if s.svc != nil {
-			_ = s.svc.Stop()
-		}
-	})
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.stopped = true
+	close(s.quit)
+	if s.svc != nil {
+		_ = s.svc.Stop()
+	}
 }
+
+var errServiceStopped = errors.New("the service was stopped")
+
+// unlessStopped runs do while the service cannot be stopped, or returns errServiceStopped if it was already.
+func (s *service) unlessStopped(do func() error) error {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	if s.stopped {
+		return errServiceStopped
+	}
+	return do()
+}
+
+// promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
+var promptAddedHook atomic.Pointer[func()]
 
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
@@ -183,7 +205,7 @@ func chunk(typ string, data any) []byte {
 	return b
 }
 
-// svc returns the SAP service once StartService has registered it.
+// svc returns the SAP service once StartServiceAs has registered it.
 func (e *Endpoint) svc() *service {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -266,7 +288,13 @@ func (e *Endpoint) publishHeartbeat() {
 	m := nats.NewMsg(e.subj.HB)
 	m.Data = payload
 	m.Header.Set(sap.HeaderName, h.Encode())
-	if err := e.nc.PublishMsg(m); err != nil {
+	publish := func() error { return e.nc.PublishMsg(m) }
+	if s := e.svc(); s != nil {
+		err = s.unlessStopped(publish)
+	} else {
+		err = publish()
+	}
+	if err != nil && !errors.Is(err, errServiceStopped) {
 		e.log.Printf("heartbeat: %v", err)
 	}
 }
@@ -274,11 +302,6 @@ func (e *Endpoint) publishHeartbeat() {
 // Agent is the agent a service shows.
 type Agent struct {
 	Name, Description string
-}
-
-// StartService is StartServiceAs for Claude Code.
-func (e *Endpoint) StartService(ctx context.Context, onPrompt func(PromptEvent)) error {
-	return e.StartServiceAs(ctx, Agent{Name: sap.AgentName, Description: "Claude Code (mash): " + e.ident.String()}, onPrompt)
 }
 
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
@@ -317,21 +340,32 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 			s.stop()
 		}
 	}()
-	if err := svc.AddEndpoint("prompt", micro.HandlerFunc(func(r micro.Request) { e.handlePrompt(r, s, onPrompt) }),
-		micro.WithEndpointSubject(e.subj.Prompt), micro.WithEndpointQueueGroup(sap.QueueGroup),
-		micro.WithEndpointMetadata(e.promptMetadata())); err != nil {
+	// micro lets an endpoint be added to a stopped service, and nothing would remove it: StopService can come from
+	// another goroutine while this one registers.
+	if err := s.unlessStopped(func() error {
+		return svc.AddEndpoint("prompt", micro.HandlerFunc(func(r micro.Request) { e.handlePrompt(r, s, onPrompt) }),
+			micro.WithEndpointSubject(e.subj.Prompt), micro.WithEndpointQueueGroup(sap.QueueGroup),
+			micro.WithEndpointMetadata(e.promptMetadata()))
+	}); err != nil {
 		return fmt.Errorf("mash: prompt endpoint: %w", err)
 	}
-	if err := svc.AddEndpoint("status", micro.HandlerFunc(func(r micro.Request) {
+	if hp := promptAddedHook.Load(); hp != nil {
+		(*hp)()
+	}
+	status := micro.HandlerFunc(func(r micro.Request) {
 		// Listed senders only record a nonce, as on the prompt path (REQ-020).
 		if res := sapsdk.VerifyLive(r.Headers().Values(sap.HeaderName), r.Subject(), r.Data(), time.Now(), s.nonces, e.listed); res.Trust != sap.TrustVerified && res.Trust != sap.TrustAbsent {
 			e.log.Printf("status probe with a %s sender header", res.Trust)
 		}
 		_ = r.Respond(e.heartbeat())
-	}), micro.WithEndpointSubject(e.subj.Status), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
+	})
+	if err := s.unlessStopped(func() error {
+		return svc.AddEndpoint("status", status, micro.WithEndpointSubject(e.subj.Status),
+			micro.WithEndpointQueueGroup(sap.QueueGroup))
+	}); err != nil {
 		return fmt.Errorf("mash: status endpoint: %w", err)
 	}
-	// The endpoints' subscriptions reach the server before StartService returns, so a prompt sent from another
+	// The endpoints' subscriptions reach the server before StartServiceAs returns, so a prompt sent from another
 	// connection right after it finds a responder (#19: "no responders" under load).
 	if err := serviceFlush(ctx, e.nc); err != nil {
 		return fmt.Errorf("mash: service registration: %w", err)

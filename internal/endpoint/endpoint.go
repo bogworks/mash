@@ -16,11 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+
+	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/natsauth"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
@@ -142,7 +144,10 @@ type Endpoint struct {
 	// givenUp holds the leaseDone of the lease stopLease gave up. Only Confirm reads it (givenUpLease): leaseGone would
 	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
 	givenUp atomic.Pointer[chan struct{}]
-	runCtx  atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// confirms holds, under confirmMu, the context of each Confirm in progress, by the channel closed when it returns.
+	confirmMu sync.Mutex
+	confirms  map[chan struct{}]context.Context
+	runCtx    atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -225,7 +230,7 @@ type deliveryState struct {
 	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
 	noChannel bool
 	// fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
-	fault    spoolFault
+	fault    delivery.SpoolFault
 	faultOn  bool
 	spoolReq chan spoolBind
 
@@ -502,24 +507,8 @@ func subjectsOf(id sap.Address) (sap.Subjects, error) {
 	return subj, nil
 }
 
-// StateLocation is where an endpoint's state (spool, relay counters) lives under the state directory: its owner and its
-// flat key, so two endpoints that share an instance token never share a directory. An invalid address is an error.
-func StateLocation(cfg config.Config) (owner, name string, err error) {
-	id, err := cfg.Identity()
-	if err != nil {
-		return "", "", err
-	}
-	return id.Owner, id.Flat(), nil
-}
-
-// SpoolDir is the spool directory of the endpoint cfg configures (see StateLocation).
-func SpoolDir(cfg config.Config) (string, error) {
-	o, n, err := StateLocation(cfg)
-	if err != nil {
-		return "", err
-	}
-	return spool.Dir(cfg.StateDir, o, n), nil
-}
+// SpoolDir is delivery.SpoolDir.
+func SpoolDir(cfg config.Config) (string, error) { return delivery.SpoolDir(cfg) }
 
 // EndpointTLS is the extra connection options an endpoint connection under cfg needs, or the refusal: a plain URL is
 // refused here, before anything is connected, unless MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 is set (natsauth.RequireTLS, REQ-014). It prints
@@ -859,6 +848,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	}
 	rev, err := write(stamped(func(wctx context.Context, val []byte) (uint64, error) { return kv.Create(wctx, e.key, val) }))
 	if errors.Is(err, jetstream.ErrKeyExists) {
+		var ownErr error // why the endpoint's own lease could not be taken back: it is not held by another
 		held := &LeaseHeldError{Name: e.key, Host: "?", PID: "?", Since: "?"}
 		// The compare-and-set loses to any write made since the lease was read, a refresh by the holder among them. It
 		// is then read once more and the takeover decided again, so a holder that refreshed in between is not mistaken
@@ -866,8 +856,12 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		for attempt := 0; attempt < 2; attempt++ {
 			cur, gerr := kv.Get(ctx, e.key)
 			if gerr != nil {
+				if ownErr != nil {
+					ownErr = gerr
+				}
 				break
 			}
+			ownErr = nil // what this read finds decides anew
 			if fenced(cur.Value()) {
 				return fmt.Errorf("%w: %s", ErrDeprovisioned, e.Display())
 			}
@@ -913,12 +907,18 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				e.keepLease()
 				return nil
 			}
+			if reason == "own" {
+				ownErr = uerr
+			}
 			if ctx.Err() != nil {
 				break
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err() // cancelled while looking up the holder: not "held"
+		}
+		if ownErr != nil {
+			return fmt.Errorf("mash: lease: %w", ownErr)
 		}
 		return held
 	}
@@ -1277,7 +1277,8 @@ func (e *Endpoint) ClientState() (up bool, reconnects uint64) {
 
 // KeepName is for a holder of the name that does not Run: it keeps the directory current until ctx ends (nil) or the name
 // is lost (why, as Run returns it). Call it after TakeName has returned. Only one of Run and KeepName may be used, one
-// call at a time; DropName may not run beside it.
+// call at a time; DropName may not run beside it. A loss is returned at once, while the directory poller, told to end,
+// may still be running.
 func (e *Endpoint) KeepName(ctx context.Context) error {
 	lost := e.leaseLost
 	ctx, cancel := context.WithCancel(ctx)
@@ -1285,19 +1286,16 @@ func (e *Endpoint) KeepName(ctx context.Context) error {
 	polled := make(chan struct{})
 	every := DirectoryPoll // read here, as in Run
 	go func() { e.pollDirectory(ctx, every); close(polled) }()
-	// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
-	defer func() {
-		cancel()
+	select {
+	case <-ctx.Done():
+		// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
 		select {
 		case <-polled:
 		case <-time.After(leaseStopWait):
 		}
-	}()
-	select {
-	case <-ctx.Done():
 		return nil
 	case err := <-lost:
-		return err
+		return err // not waited for: the caller stops answering for the name
 	}
 }
 
@@ -1334,6 +1332,7 @@ func (e *Endpoint) stopLease() {
 	}
 	done := e.leaseDone
 	e.givenUp.Store(&done) // before the release: a verdict kept from before it no longer counts for Confirm
+	e.awaitConfirms()      // the ones already past their check acknowledge while the lease is still held
 	if e.leaseCancel != nil {
 		e.leaseCancel()
 		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for

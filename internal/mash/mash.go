@@ -80,6 +80,8 @@ type Endpoint struct {
 	kept     chan struct{}      // nil until a Hold succeeded; closed when the keeping of the name has ended
 	rcv      *endpoint.Receiver // set with kept
 	lost     error              // why the name was lost
+
+	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another

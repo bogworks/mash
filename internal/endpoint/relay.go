@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
-	"github.com/bogworks/mash/internal/spool"
 )
 
 // Relay tracing (ADR 0064): from signed headers and timing only, mash records when an inbound mail declares a relay
@@ -27,7 +27,7 @@ const (
 	relayFlushEvery = time.Second
 	// relayStopWait bounds how long stop waits for the final write.
 	relayStopWait = 2 * time.Second
-	// RelayCountersFile is the counters file's name in the endpoint's state directory (spool.Dir).
+	// RelayCountersFile is the counters file's name in the endpoint's state directory (delivery.SpoolDirOf).
 	RelayCountersFile = "relay-counters.json"
 )
 
@@ -321,9 +321,9 @@ func writeJSONAtomic(path string, v any) error {
 }
 
 // relayCountersPath is where serve keeps its counters for the status command; "" without a state directory.
-// relayCountersPath is this endpoint's counters file, under its state location (StateLocation).
+// relayCountersPath is this endpoint's counters file, under its state location (delivery.StateLocation).
 func (e *Endpoint) relayCountersPath() string {
-	o, n, err := StateLocation(e.cfg)
+	o, n, err := delivery.StateLocation(e.cfg)
 	if err != nil {
 		return ""
 	}
@@ -334,7 +334,7 @@ func relayCountersPath(stateDir, owner, name string) string {
 	if stateDir == "" || owner == "" || name == "" {
 		return ""
 	}
-	return filepath.Join(spool.Dir(stateDir, owner, name), RelayCountersFile)
+	return filepath.Join(delivery.SpoolDirOf(stateDir, owner, name), RelayCountersFile)
 }
 
 // ReadRelayCounters reads the counters file of the serve of endpoint name, as the status command (another process) does.

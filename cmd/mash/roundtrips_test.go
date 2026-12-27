@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -87,7 +88,8 @@ func newRTTWorld(t *testing.T, n int) *rttWorld {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ep.StartService(ctx, func(endpoint.PromptEvent) {}); err != nil {
+		name, description := delivery.ClaudeAgent(ep.Display())
+		if err := ep.StartServiceAs(ctx, endpoint.Agent{Name: name, Description: description}, func(endpoint.PromptEvent) {}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(ep.Close)

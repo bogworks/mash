@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/delivery"
-	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
@@ -217,7 +216,7 @@ func (Claude) Present(p Presentation, waiting []spool.Entry) ([]byte, []spool.En
 		ms := make([]render.Mail, len(w))
 		ts := make([]sap.Trust, len(w))
 		for i, e := range w {
-			ms[i] = endpoint.MailOf(e)
+			ms[i] = delivery.MailOf(e)
 			ts[i] = ms[i].Trust
 		}
 		return delivery.HookFrame(p.Name, ts) + "\n" + render.HookBatch(p.Name, p.Owner, ms, p.BatchMsgs, maxBytes)
@@ -236,7 +235,7 @@ func (Claude) Present(p Presentation, waiting []spool.Entry) ([]byte, []spool.En
 	}
 	ms := make([]render.Mail, len(waiting))
 	for i, e := range waiting {
-		ms[i] = endpoint.MailOf(e)
+		ms[i] = delivery.MailOf(e)
 	}
 	digest := render.IsDigest(ms, p.BatchMsgs, maxBytes)
 	// What a digest lists the model has not read: mark those Listed (and the rest not), so the hook lists them instead of draining them

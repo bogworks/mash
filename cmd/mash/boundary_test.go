@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/delivery"
-	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -277,7 +276,7 @@ func renderedUnits(t *testing.T, bodies []string) int {
 	var ts []sap.Trust
 	for i, b := range bodies {
 		e := spool.Entry{Seq: uint64(i + 1), From: "b", Trust: "verified", At: time.Unix(0, 0), Body: []byte(b)}
-		m := endpoint.MailOf(e)
+		m := delivery.MailOf(e)
 		ms, ts = append(ms, m), append(ts, m.Trust)
 	}
 	text := delivery.HookFrame("a", ts) + "\n" + render.HookBatch("a", "o", ms, 10, 1<<30)

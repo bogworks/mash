@@ -710,9 +710,9 @@ All paths are in the mash repository (0.3.0 tree) unless marked otherwise.
 | 4 | ADRs 0003-0037; `internal/sap/subjects.go`; `internal/admin/permissions.go` |
 | 5 | `cmd/mash/{main,serve,hook,cli,status}.go`; package comments of every `internal/*` package |
 | 6.1 | `internal/endpoint/mail.go` (`SendDetailed`, `SendNonce`); `internal/endpoint/directory.go` |
-| 6.2 | `internal/endpoint/{mail,hook}.go`; `internal/spool/spool.go`; `cmd/mash/hook.go`; `internal/host/claude.go` |
+| 6.2 | `internal/endpoint/{mail,hook}.go`; `internal/spool/spool.go`; `internal/msgref`; `cmd/mash/hook.go`; `internal/host/claude.go` |
 | 6.3 | `internal/endpoint/service.go` (`handlePrompt`, `Prompt`, `Discover`); `cmd/mash/serve.go` |
-| 6.4 | `internal/endpoint/endpoint.go` (`takeLease`, `refreshLease`), `holder.go`, `machine_*.go`; `cmd/mash/serve.go` (`acquire`) |
+| 6.4 | `internal/endpoint/endpoint.go` (`takeLease`, `refreshLease`), `holder.go`, `machine_*.go`; `internal/proc`; `cmd/mash/serve.go` (`acquire`) |
 | 6.5 | `cmd/mash/hook.go`; `internal/spool/spool.go`; `cmd/mash/hook_crash_test.go` |
 | 7 settings | `internal/store/store.go`; `internal/endpoint/{hook,mail,endpoint,directory,service}.go`; `internal/config/config.go`; `internal/mcp/server.go`; `cmd/mash/serve.go`; `internal/kind/kind.go`; `internal/host/claude.go` |
 | 8.1 | `internal/sap/sender.go`; `internal/endpoint/mail.go`; `internal/render/render.go`, `testdata/contract.txt` |

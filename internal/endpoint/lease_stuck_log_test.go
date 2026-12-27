@@ -56,3 +56,39 @@ func TestLossIsToldWithTheLogStuck(t *testing.T) {
 		})
 	}
 }
+
+// KeepName tells a loss at once, also while its directory poller is stuck in a log line.
+func TestKeepNameTellsALossWithThePollerStuck(t *testing.T) {
+	setVar(t, &DirectoryPoll, 20*time.Millisecond)
+	f := newFixture(t, "a", "b")
+	e := f.client(t, "a")
+	w := &stuckWriter{wrote: make(chan struct{}), letGo: make(chan struct{})}
+	t.Cleanup(func() { close(w.letGo) }) // before Close
+	e.log = log.New(w, "", 0)
+	setFetchHook(t, func(key string) error {
+		if key == tkey("b") {
+			return errors.New("no read") // the poller logs the partial load
+		}
+		return nil
+	})
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	kept := make(chan error, 1)
+	go func() { kept <- e.KeepName(context.Background()) }()
+	select {
+	case <-w.wrote:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the poller wrote no line")
+	}
+	go e.loseOwn(&LeaseLostError{Key: e.key})
+	select {
+	case err := <-kept:
+		var lost *LeaseLostError
+		if !errors.As(err, &lost) {
+			t.Errorf("KeepName: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("KeepName did not return within a second of the loss")
+	}
+}

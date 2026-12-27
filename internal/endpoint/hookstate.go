@@ -9,8 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -379,40 +378,11 @@ func SessionOnDisk(sp spool.Spool) (DiskSession, bool) {
 	return d, true
 }
 
-// DirAccessible is whether this process can write to dir and search it (a directory it cannot search cannot take a new entry), by asking the system without writing anything (the hook record
-// lives in the same directory, so an unwritable one cannot say so itself). Exported as a var so that a test sets it: a chmod does
-// not block a root test.
-var DirAccessible = func(dir string) bool { return unix.Access(dir, unix.W_OK|unix.X_OK) == nil }
-
-// writableDir is true when the scan could make dir: the nearest existing path component at or above it is a directory
-// this process can write and search. A file in the way, whatever its mode, is not writable.
-func writableDir(dir string) bool { return !SpoolFolderUnwritable(dir) }
-
-// SpoolFolderUnwritable is true when this process cannot create or write dir, decided without writing anything: the
-// nearest existing path component is not a directory (a file or a dangling link in the way, where mkdir fails though
-// access on an ancestor would pass), or it is not writable.
-func SpoolFolderUnwritable(dir string) bool {
-	for p := dir; ; p = filepath.Dir(p) {
-		if fi, err := os.Stat(p); err == nil {
-			if !fi.IsDir() {
-				return true
-			}
-			return !DirAccessible(p)
-		}
-		if _, err := os.Lstat(p); err == nil { // a link that points nowhere
-			return true
-		}
-		if filepath.Dir(p) == p {
-			return true
-		}
-	}
-}
-
 // ScanSkipOnDisk is, at a shell, the state directory the stored-mail scan skips ("" when it does not): the scan is not
 // done (the list has no "scanned" line) and this process cannot write the directory, which is what makes serve skip it.
 // It is derived, not read from a record, because the record is kept in the very directory that is not writable.
 func ScanSkipOnDisk(sp spool.Spool) string {
-	if sp.Dir == "" || readSeqList(filepath.Join(sp.Dir, malformedSeqsFile)).Done || writableDir(sp.Dir) {
+	if sp.Dir == "" || readSeqList(filepath.Join(sp.Dir, malformedSeqsFile)).Done || !delivery.SpoolFolderUnwritable(sp.Dir) {
 		return ""
 	}
 	return sp.Dir
