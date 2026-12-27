@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // Mail removed unread is in plain status until 7 days after serve saw it (ADR 0319; #3098).
@@ -78,7 +79,26 @@ func smallInbox(t *testing.T, w *world) {
 	}
 }
 
-// serveAt runs a serve with the clock at now until done says what it recorded is there, then stops it.
+// stopDrained ends s once the server has every acknowledgement of a's inbox consumer. A serve that stops earlier naks
+// what it has not judged, and the redeliveries lower the lost number (ADR 0319).
+func stopDrained(t *testing.T, w *world, s *session) {
+	t.Helper()
+	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cons, err := js.Consumer(t.Context(), tAddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, testWait, "every message of a is acknowledged", func() bool {
+		ci, err := cons.Info(t.Context())
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == 0
+	})
+	stopServe(t, s)
+}
+
+// serveAt runs a serve with the clock at now until done says what it recorded is there, then stops it, drained.
 func serveAt(t *testing.T, w *world, now time.Time, done func(record []string) bool) {
 	t.Helper()
 	old := endpoint.LostClock
@@ -90,7 +110,7 @@ func serveAt(t *testing.T, w *world, now time.Time, done func(record []string) b
 		b, err := os.ReadFile(p)
 		return err == nil && done(strings.Fields(string(b)))
 	})
-	stopServe(t, s)
+	stopDrained(t, w, s)
 }
 
 // recorded is true once the record holds a count that is not yet told.
@@ -132,7 +152,7 @@ func TestStatusSaysLostMailFor7Days(t *testing.T) {
 	if got := resultText(s.call(t, 3, "status", `{}`)); !strings.Contains(strings.Join(strings.Fields(got), " "), fmt.Sprintf("at least %d messages were removed unread", first)) {
 		t.Fatalf("the status tool:\n%s", got)
 	}
-	stopServe(t, s)
+	stopDrained(t, w, s)
 
 	serveAt(t, w, start.Add(8*24*time.Hour), expired)
 	if got := lostIn(t, w); got != 0 {
