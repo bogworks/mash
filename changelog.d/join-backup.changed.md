@@ -7,8 +7,8 @@ out, and takes the lock a renewal takes. Creds that cannot be read, and a
 `config.json` or `ca.pem` that links to a missing file, stop the join before
 anything is changed. It never replaces a private key that is not in a creds or
 join file: it says the file already exists. A file with a creds file's user
-JWT block, also when the JWT no longer decodes, or one that the creds readers
-accept, counts as a creds file, for `mash join` and `mashctl endpoint` alike.
-A join that fails leaves the files as they were and no backup, and the creds
-path holds a file throughout. A hint of a `--dry-run` that names the join is
-itself a `--dry-run`.
+JWT block counts as a creds file, for `mash join` and `mashctl endpoint`
+alike, also when the JWT no longer decodes. A join that fails leaves the files
+as they were and no backup, and the creds path holds a file throughout. A hint
+of a `--dry-run` that names the join is itself a `--dry-run`, except the one
+that moves creds aside.

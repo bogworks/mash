@@ -710,10 +710,11 @@ func (s joinSvc) again(req cmds.JoinRequest) string {
 	if dir := s.env("MASH_CONFIG_DIR"); dir != "" {
 		cmd += " --config-dir " + cliframe.ShellWord(dir, "FOLDER")
 	}
-	return cmd + preview(req)
+	return cmd
 }
 
-// preview ends a hint of a --dry-run that names the join: following it previews too, and installs nothing.
+// preview ends a hint of a --dry-run that names the join: following it previews too, and installs nothing. The hint of
+// cannotReadCreds does not use it: it moves the creds aside, so the join after it has to install.
 func preview(req cmds.JoinRequest) string {
 	if req.DryRun {
 		return " --dry-run"

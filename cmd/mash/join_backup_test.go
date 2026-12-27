@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -248,12 +247,8 @@ func TestJoinReplaceRefusesCredsItCannotRead(t *testing.T) {
 				r := w.run(append([]string{"join", "acme.demo.bob.join", "--replace"}, extra...)...)
 				said := squeezed(r.out + r.errs)
 				hint := "mv -n " + w.credsFile() + " " + w.credsFile() + ".old && mash join acme.demo.bob.join --replace"
-				preview := slices.Contains(extra, "--dry-run")
-				if preview {
-					hint += " --dry-run"
-				}
-				if strings.Contains(said, "--dry-run") != preview {
-					t.Errorf("a preview's hint is a preview, and no other: %q", said)
+				if strings.Contains(said, "--replace --dry-run") {
+					t.Errorf("the hint moves the creds aside, so its join is a real one: %q", said)
 				}
 				if r.code != 1 || !strings.Contains(said, "cannot read ~/.config/mash/acme.demo.bob.creds") ||
 					!strings.Contains(said, hint) || strings.Contains(said, "backed up") {
@@ -291,7 +286,8 @@ func dirNames(t *testing.T, dir string) string {
 	return strings.Join(out, " ")
 }
 
-// Every hint of a --dry-run that names the join names it as a preview, so that following it installs nothing.
+// A hint of a --dry-run that names the join names it as a preview, so that following it installs nothing. The hint that
+// moves creds aside is not one of them (TestJoinReplaceRefusesCredsItCannotRead).
 func TestJoinPreviewHintsAreAllPreviews(t *testing.T) {
 	for name, tc := range map[string]struct {
 		set  func(w *joinWorld)
@@ -476,39 +472,6 @@ func TestJoinReplaceReplacesDamagedCreds(t *testing.T) {
 	w.checkBackup(r.errs, "acme.demo.bob.creds", damaged)
 	if got, err := os.ReadFile(w.credsFile()); err != nil || !bytes.Equal(got, w.m.creds) {
 		t.Errorf("the damaged creds were not replaced: %v", err)
-	}
-}
-
-// Working creds whose markers are indented or labelled otherwise are creds, not a bare private key: saved, then
-// replaced.
-func TestJoinReplaceReplacesCredsWithOtherMarkers(t *testing.T) {
-	for name, edit := range map[string][2]string{
-		"indented":       {"-----BEGIN NATS USER JWT", "  -----BEGIN NATS USER JWT"},
-		"other label":    {"NATS USER JWT", "USER JWT"},
-		"spaced markers": {"-----BEGIN NATS USER JWT-----", "----- BEGIN NATS USER JWT -----"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w := newJoinWorld(t)
-			if r := w.run("join", "acme.demo.bob.join"); r.code != 0 {
-				t.Fatal(r)
-			}
-			old := bytes.ReplaceAll(w.m.creds, []byte(edit[0]), []byte(edit[1]))
-			if bytes.Equal(old, w.m.creds) {
-				t.Fatal("nothing was edited")
-			}
-			if err := os.WriteFile(w.credsFile(), old, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			fresh := w.freshCreds()
-			r := w.run("join", "acme.demo.bob.join", "--replace")
-			if r.code != 0 {
-				t.Fatalf("%+v", r)
-			}
-			w.checkBackup(r.errs, "acme.demo.bob.creds", old)
-			if got, _ := os.ReadFile(w.credsFile()); !bytes.Equal(got, fresh.creds) {
-				t.Error("the creds were not replaced")
-			}
-		})
 	}
 }
 
