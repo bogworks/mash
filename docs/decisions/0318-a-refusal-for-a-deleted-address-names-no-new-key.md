@@ -6,7 +6,7 @@ decision-makers: the mash maintainers
 
 # A refusal of a key for a deleted address names no new key
 
-Amends: ADR-0297, ADR-0314
+Amends: ADR-0297, ADR-0311, ADR-0314
 
 ## Context and Problem Statement
 
@@ -43,7 +43,15 @@ Chosen: A.
 
 Other refusals are not covered: a file that is already there, creds that do not match, or a clock that is behind.
 
-The rest of ADR 0297 and ADR 0314 stays.
+It also amends [ADR 0311](0311-a-pending-file-stays-when-the-output-does-not-read-back-and-a-refused-keys-marker-is-moved-aside.md),
+which has the same command run again after an output that does not read back. Where `PATH.pending` is gone by then, that
+command cannot finish, and the hint is another one:
+
+* after a `create` that made its own key: `mashctl endpoint reissue`, since the seed is gone;
+* after a `reissue --public-key`: `mashctl endpoint create` with the same address, `--out` and `--public-key`, since the
+  directory already names the key.
+
+The rest of ADR 0297, ADR 0311 and ADR 0314 stays.
 
 ### Consequences
 
