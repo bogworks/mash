@@ -783,7 +783,7 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 				var text *string
 				if v, ok := keys["text"]; ok {
 					if err := json.Unmarshal(v, &text); err != nil {
-						return "", err
+						return "", cmdcore.ToolError(cliframe.Usagef("text has the wrong type: want string"))
 					}
 				}
 				if text == nil { // absent or null; "" is an answer. Refused before the prompt is touched.
