@@ -21,8 +21,15 @@ const (
 	answerStopped = "the connection was lost and no more of the answer came; part of it may be missing. The other side may have the prompt and may have acted on it"
 )
 
+// What mash prompt says when a signal ends it, before the prompt was sent and after.
+const (
+	interruptedUnsent = "interrupted; the prompt was not sent"
+	interruptedSent   = "interrupted; the other side may still work on the prompt"
+)
+
 // cli runs the one-shot commands that are not on the command table (prompt) as the endpoint (MASH_ENDPOINT, owner.group.name), without taking its lease.
-func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// sig is done when a signal asks the program to stop.
+func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if args[0] == "prompt" && len(args) < 3 { // before anything is opened, as send's usage errors are
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash prompt needs <to> and the message text").WithHint("mash prompt --help"), false)
 	}
@@ -34,12 +41,20 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 	if cfg.Inert() {
 		return cliframe.Report(stdout, stderr, cmdcore.NoEndpoint(cmdcore.NoneInstalled, args[0], nil), false)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cliDeadline(cfg))
+	ctx, cancel := context.WithTimeout(sig, cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
 	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{}))
 	openCancel()
 	fail := func(err error) int {
+		if sig.Err() != nil { // whatever failed, the signal is why
+			var sent *endpoint.PromptSilentError // published, and the wait for the answer ended
+			msg := interruptedUnsent
+			if errors.As(err, &sent) {
+				msg = interruptedSent
+			}
+			return cliframe.Report(stdout, stderr, cliframe.Failf("%s", msg), false)
+		}
 		if f := framedIn(cfg, cfg.DisplayName(), err); f != err {
 			return cliframe.Report(stdout, stderr, f, false)
 		}
@@ -60,6 +75,9 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 			return fail(err)
 		}
 		_, was := ep.ClientState()
+		if sig.Err() != nil { // nothing is sent once a signal has come
+			return fail(sig.Err())
+		}
 		err = ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout)
 		var silent *endpoint.PromptSilentError
 		if err != nil && !errors.As(err, &silent) {
@@ -72,6 +90,8 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 		}
 		fmt.Fprintln(stdout)
 		switch {
+		case err != nil && sig.Err() != nil: // the connection was made anew, and then the signal came
+			return fail(err)
 		case err != nil:
 			return fail(errors.New(answerStopped))
 		case now != was:

@@ -452,7 +452,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		}
 		return code
 	case "prompt":
-		return cli(cfg, args, stdin, stdout, stderr)
+		return cli(ctx, cfg, args, stdin, stdout, stderr)
 	}
 	return cliframe.Report(stdout, stderr, unknownTop(args), jsonOut)
 }

@@ -1,0 +1,1 @@
+**Ctrl-C stops a waiting `mash prompt`.** Ctrl-C or `kill` now ends it at once, with exit status 1, and it says whether the prompt was sent; if it was, the other side may still work on it. Before, it kept running until its time limit.

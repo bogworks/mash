@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -112,7 +113,7 @@ func TestPromptErrorLinesAreStyleA(t *testing.T) {
 func TestPromptUsageIsStyleAExit2(t *testing.T) {
 	for _, args := range [][]string{{"prompt"}, {"prompt", "o.dev.zed"}} {
 		var stdout, stderr bytes.Buffer
-		code := cli(config.Config{}, args, strings.NewReader(""), &stdout, &stderr)
+		code := cli(context.Background(), config.Config{}, args, strings.NewReader(""), &stdout, &stderr)
 		want := "error: mash prompt needs <to> and the message text\nhint: mash prompt --help\n"
 		if code != 2 || stderr.String() != want || stdout.Len() != 0 {
 			t.Errorf("%v: exit %d, stderr %q, stdout %q", args, code, stderr.String(), stdout.String())
