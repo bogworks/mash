@@ -219,7 +219,11 @@ func (Claude) Present(p Presentation, waiting []spool.Entry) ([]byte, []spool.En
 			ms[i] = delivery.MailOf(e)
 			ts[i] = ms[i].Trust
 		}
-		return delivery.HookFrame(p.Name, ts) + "\n" + render.HookBatch(p.Name, p.Owner, ms, p.BatchMsgs, maxBytes)
+		text := delivery.HookFrame(p.Name, ts) + "\n" + render.HookBatch(p.Name, p.Owner, ms, p.BatchMsgs, maxBytes)
+		if p.Notice != "" {
+			text = strings.TrimSuffix(text, "\n") + "\n" + p.Notice
+		}
+		return text
 	}
 	text := build(waiting, p.BatchBytes)
 	maxBytes := p.BatchBytes

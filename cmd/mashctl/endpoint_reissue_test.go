@@ -46,7 +46,7 @@ func TestEndpointReissue(t *testing.T) {
 	nj := filepath.Join(out, "new.join")
 	before := epSnapshot(t, h, out)
 	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", nj, "--public-key", newFile, "--dry-run")
-	if code != 0 || so != "Would reissue credentials for "+a.String()+"\n" {
+	if code != 0 || so != "Would reissue credentials for "+a.String()+"\nMail "+a.String()+" sent that is not read yet would be refused.\nLet the receivers read it first.\n" {
 		t.Fatalf("dry-run: %d %q %q", code, so, se)
 	}
 	if epSnapshot(t, h, out) != before || len(*calls) != 0 {
@@ -132,7 +132,7 @@ func TestEndpointReissueInstalledHere(t *testing.T) {
 	if so != "Reissued credentials for "+a.String()+"\n"+reissueNext(a.String())+"servers acknowledged: 3\n" {
 		t.Errorf("verbose %q", so)
 	}
-	if so, _, code := h.run("endpoint", "reissue", a.String(), "--dry-run"); code != 0 || so != "Would reissue credentials for "+a.String()+"\n" {
+	if so, _, code := h.run("endpoint", "reissue", a.String(), "--dry-run"); code != 0 || so != "Would reissue credentials for "+a.String()+"\nMail "+a.String()+" sent that is not read yet would be refused.\nLet the receivers read it first.\n" {
 		t.Errorf("dry-run %d %q", code, so)
 	}
 }

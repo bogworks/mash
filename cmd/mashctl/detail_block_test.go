@@ -16,20 +16,23 @@ func TestReissueDetailBlockOneWidth(t *testing.T) {
 	tg := epTarget{addr: a, join: true, makeKey: true, outPath: "acme.demo.bob.join"}
 	var w bytes.Buffer
 	epPrint(&w, "reissue", tg, epResult{acked: 2, rotated: true}, true, false)
-	if want := "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2\n"; w.String() != want {
+	if want := "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2\n"; w.String() != want {
 		t.Errorf("detail %q", w.String())
 	}
 	w.Reset()
 	epPrint(&w, "reissue", tg, epResult{acked: 2, rotated: true}, false, false)
-	if want := "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join\n"; w.String() != want {
+	if want := "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file: acme.demo.bob.join\n"; w.String() != want {
 		t.Errorf("plain %q", w.String())
 	}
 }
 
+// reissueUnread is the line about mail the endpoint sent (#3223, ADR 0319).
+const reissueUnread = "Mail it sent that is not read yet will be refused: send that once more.\n"
+
 // reissueNext is the line that tells the person what to do after a reissue that installed the creds here. The wording
 // is written out, not taken from the code; Fold is the folding of any other line.
 func reissueNext(addr string) string {
-	return cliframe.Fold("The old credentials no longer work. Restart any session using "+addr+" now.") + "\n"
+	return cliframe.Fold("The old credentials no longer work. Restart any session using "+addr+" now.") + "\n" + reissueUnread
 }
 
 // A reissue says what to do next, as its own line right after the success line; a dry run changed nothing and
@@ -40,7 +43,7 @@ func TestReissueSaysTheNextStep(t *testing.T) {
 	var w bytes.Buffer
 	epPrint(&w, "reissue", tg, epResult{rotated: true}, false, false)
 	want := "Reissued credentials for acme.demo.bob\n" +
-		"The old credentials no longer work. Restart any session using acme.demo.bob now.\n"
+		"The old credentials no longer work. Restart any session using acme.demo.bob now.\n" + reissueUnread
 	if w.String() != want {
 		t.Errorf("done %q", w.String())
 	}
@@ -67,7 +70,7 @@ func reissueNextOut(addr, file string) string {
 	// the quoted file is one word to the fold, also when the temporary folder has a space in its name
 	word := strings.ReplaceAll(shellQuote(file), " ", "\ue000")
 	line := cliframe.Fold("The old credentials no longer work. Run mash join " + word + " --replace on the machine that uses " + addr + " and restart its sessions.")
-	return strings.ReplaceAll(line, "\ue000", " ") + "\n"
+	return strings.ReplaceAll(line, "\ue000", " ") + "\n" + reissueUnread
 }
 
 // With --out the next step is mash join FILE --replace on the other machine, and a fold never leaves a full stop on
@@ -80,6 +83,7 @@ func TestReissueOutSaysJoinReplace(t *testing.T) {
 	want := "Reissued credentials for acme.demo.bob\n" +
 		"The old credentials no longer work. Run mash join acme.demo.bob.join --replace\n" +
 		"  on the machine that uses acme.demo.bob and restart its sessions.\n" +
+		reissueUnread +
 		"Join file: acme.demo.bob.join\n"
 	if w.String() != want {
 		t.Errorf("out %q", w.String())
@@ -123,6 +127,7 @@ func TestReissueOutPublicKeyLine(t *testing.T) {
 		"The old credentials no longer work. Run mash join acme.demo.bob.join --key\n" +
 		"  <your seed file> --replace on the machine that uses acme.demo.bob and restart\n" +
 		"  its sessions.\n" +
+		reissueUnread +
 		"Join file: acme.demo.bob.join\n"
 	if w.String() != want {
 		t.Errorf("public key %q", w.String())
