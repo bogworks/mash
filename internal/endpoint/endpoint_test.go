@@ -1395,7 +1395,7 @@ func TestTakeLeaseOwnLeaseNotTakenBackIsNotHeld(t *testing.T) {
 			fail := failLeaseKV{KeyValue: kv, readFails: tc.readFails, updates: &updates}
 			if tc.other {
 				fail.before = func() {
-					other := []byte(`{"instance":"other","host":"elsewhere","pid":"1"}`)
+					other := []byte(`{"instance_id":"other","host":"elsewhere","pid":"1"}`)
 					if _, err := admin.Put(ctx, tkey("a"), other); err != nil {
 						t.Error(err)
 					}
