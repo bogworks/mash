@@ -169,8 +169,8 @@ func epOthersFile(outPath string, addr sap.Address, pub string) bool {
 // of this rotation, or nil. A staged key is finished by a reissue that makes its own key (reissueOut), with a file at the
 // output path moved aside first. A marker holds no secret, and only the public key file of its run finishes it: it is
 // moved aside, and the same command (again) runs.
-// A create passes keyOf, the directory's user key of an address (a reissue passes nil): with no endpoint a staged key
-// is moved aside, and a marker whose key the directory names is left for its reissue, which is the hint.
+// keyOf is the directory's user key of an address: with no endpoint a staged key is moved aside, and a marker whose key
+// the directory names is left for its reissue, which is the hint.
 func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, keyOf func(sap.Address) (string, error)) error {
 	if !epOthersFile(outPath, addr, pub) {
 		return nil
@@ -185,13 +185,11 @@ func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut st
 	}
 	aside := epAsideHint(pending, again)
 	if staged := epStagedPub(pending); staged != "" {
-		if keyOf != nil {
-			switch key, err := keyOf(addr); {
-			case err != nil:
-				return unread(err)
-			case key == "":
-				return refusal(aside)
-			}
+		switch key, err := keyOf(addr); {
+		case err != nil:
+			return unread(err)
+		case key == "":
+			return refusal(aside)
 		}
 		if _, err := os.Lstat(outPath); err == nil && !epOutHolds(outPath, addr, true, staged) {
 			return refusal(epAsideHint(outPath, reissueOut))
@@ -199,7 +197,7 @@ func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut st
 		return refusal(reissueOut)
 	}
 	mpub, maddr, ok := epReadMarker(pending)
-	if !ok || keyOf == nil {
+	if !ok {
 		return refusal(aside)
 	}
 	key, err := keyOf(maddr)
@@ -722,6 +720,9 @@ type epRun struct {
 	read    map[string]apply.KeyRevocationTimes // what readToSign read, by key
 }
 
+// keyOf is epEndpointKey on the run's connection.
+func (r *epRun) keyOf(a sap.Address) (string, error) { return epEndpointKey(r.ctx, r.adm, a) }
+
 // epEarlierKeys lists the earlier keys for a reissue (earlierKeys); a test replaces it.
 var epEarlierKeys = earlierKeys
 
@@ -895,7 +896,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			}
 		}
 		// Only this rotation's own marker may be at the pending path: anything else is another run's.
-		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, nil); err != nil {
+		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, r.keyOf); err != nil {
 			return k, &epFail{bare: err}
 		}
 		if resume {

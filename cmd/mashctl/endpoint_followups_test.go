@@ -27,3 +27,35 @@ func TestEndpointReissueReadsRevocationAgainUnderTheLock(t *testing.T) {
 		t.Error("the refused run changed something")
 	}
 }
+
+// A reissue that meets the marker of a key the directory already names says which reissue finishes it, as create does,
+// and doing that works.
+func TestEndpointReissueLeavesALiveMarkerToItsReissue(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		t.Run(map[bool]string{false: "other-address", true: "same-address"}[same], func(t *testing.T) {
+			h, _, _ := keptEnv(t)
+			a, b := ad("live-a"), ad("live-b")
+			if same {
+				b = a
+			}
+			h.seed(a)
+			if !same {
+				h.seed(b)
+			}
+			dir := t.TempDir()
+			out := filepath.Join(dir, "m.join")
+			livePub, live, _ := epKey(t, dir, "live")
+			_, next, _ := epKey(t, dir, "next")
+			if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", b.String(), "--out", out, "--public-key", live); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			_, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", next)
+			want := "mashctl endpoint reissue " + b.String() + " --out " + out + " --public-key PATH"
+			if code != 1 || !strings.Contains(squeezed(se), "thatreissuefinishesit") || hintLine(t, se) != want {
+				t.Fatalf("%d %q, want hint %q", code, se, want)
+			}
+			_, se, code = followHint(t, h, strings.Replace(want, "--public-key PATH", "--public-key "+live, 1))
+			finished(t, h, b, out, livePub, se, code)
+		})
+	}
+}

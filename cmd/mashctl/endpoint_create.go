@@ -146,7 +146,7 @@ type epTarget struct {
 	// reissueOut is the reissue command that finishes with <outPath>.pending: it keeps --out and --dry-run.
 	reissueOut string
 	pubFile    string // the --public-key value
-	// keyOf is the directory's user key of an address, "" for one with no endpoint. Only a create has it.
+	// keyOf is the directory's user key of an address, "" for one with no endpoint.
 	keyOf   func(sap.Address) (string, error)
 	addr    sap.Address
 	cfg     config.Config
@@ -262,15 +262,13 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	}
 	t.reissueOut = in.cmd(finish...)
 	t.pubFile = pk
-	if verb == "create" {
-		t.keyOf = func(a sap.Address) (string, error) { // for a hint: it connects by itself, some refusals come before
-			adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
-			if err != nil {
-				return "", err
-			}
-			defer closeAdmin()
-			return epEndpointKey(ctx, adm, a)
+	t.keyOf = func(a sap.Address) (string, error) { // for a hint: it connects by itself, some refusals come before
+		adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
+		if err != nil {
+			return "", err
 		}
+		defer closeAdmin()
+		return epEndpointKey(ctx, adm, a)
 	}
 	if pk != "" {
 		var ref *epRefusal
@@ -1138,8 +1136,8 @@ func epKeptHint(t epTarget, code, stale string) string {
 		return ""
 	}
 	marked, _ := epMarkerMatches(t.outPath, t.pub, t.addr)
-	// The hint epOthersPending gives: a create asks the directory, so that it names no reissue of an endpoint that is
-	// not there, and no move of a marker whose reissue can still finish.
+	// The hint epOthersPending gives: it asks the directory, so that it names no reissue of an endpoint that is not
+	// there, and no move of a marker whose reissue can still finish.
 	others := func() string {
 		var e *cliframe.Error
 		if errors.As(epOthersPending(t.outPath, t.addr, t.pub, t.again, t.reissueOut, t.keyOf), &e) {
