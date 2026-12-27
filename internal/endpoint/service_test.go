@@ -751,3 +751,79 @@ func TestStartServiceGivenUpKeepsTheLaterService(t *testing.T) {
 		}
 	}
 }
+
+// A StopService that comes while micro.AddService is under way finds no service to stop. The one that is added must not
+// be installed after it.
+func TestStopServiceBeforeTheServiceIsInstalled(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	ep, err := OpenClient(ctx, f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ep.Close)
+	nc := f.e.ConnAs(t, f.creds["b"], tkey("b"))
+	beats, err := nc.SubscribeSync(mustSubj(taddr("a")).HB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ep.TakeName(ctx); err != nil {
+		t.Fatal(err)
+	}
+	added, open := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(open) })
+	defer letGo()
+	hook := func() {
+		close(added)
+		<-open
+	}
+	serviceAddedHook.Store(&hook)
+	t.Cleanup(func() { serviceAddedHook.Store(nil) })
+
+	started := make(chan error, 1)
+	go func() {
+		started <- ep.StartServiceAs(ctx, Agent{Name: "mash", Description: "test"}, nil)
+	}()
+	select {
+	case <-added:
+	case err := <-started:
+		t.Fatalf("StartServiceAs returned before the hook: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the registration did not reach the hook")
+	}
+	serviceAddedHook.Store(nil)
+	ep.StopService()
+	letGo()
+	select {
+	case err := <-started:
+		if !errors.Is(err, errServiceStopped) {
+			t.Errorf("StartServiceAs: %v, want errServiceStopped", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("StartServiceAs did not return")
+	}
+	if err := ep.Conn().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, subj := range []string{mustSubj(taddr("a")).Prompt, mustSubj(taddr("a")).Status} {
+		if _, err := nc.Request(subj, []byte("x"), 2*time.Second); !errors.Is(err, nats.ErrNoResponders) {
+			t.Errorf("%s: %v, want no responders", subj, err)
+		}
+	}
+	if m, err := beats.NextMsg(200 * time.Millisecond); err == nil {
+		t.Errorf("a heartbeat after the stop: %s", m.Data)
+	}
+	// A start that begins after the stop works.
+	if err := ep.StartServiceAs(ctx, Agent{Name: "mash", Description: "later"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beats.NextMsg(2 * time.Second); err != nil {
+		t.Errorf("no heartbeat from the later service: %v", err)
+	}
+	if _, err := nc.Request(mustSubj(taddr("a")).Status, nil, 2*time.Second); err != nil {
+		t.Errorf("no answer from the later service: %v", err)
+	}
+}

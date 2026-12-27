@@ -193,6 +193,7 @@ type Endpoint struct {
 	// It counts only while the S5 hook is set (s5hook.go).
 	notVerified atomic.Int64
 	service     *service
+	svcStops    uint64 // the calls of StopService, under mu: a start that one of them overtook installs nothing
 
 	// credReport and credLast: the credential delivery handler's notice callback and its last report (credential.go), under credMu.
 	credMu     sync.Mutex
@@ -1333,9 +1334,7 @@ func (e *Endpoint) Disconnected() error {
 // Close releases the lease and closes the connection.
 func (e *Endpoint) Close() {
 	e.stopWake()
-	if svc := e.svc(); svc != nil {
-		svc.stop()
-	}
+	e.StopService()
 	e.stopLease()
 	e.nc.Close()
 }
