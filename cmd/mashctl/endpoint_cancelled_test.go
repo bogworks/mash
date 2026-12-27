@@ -807,7 +807,7 @@ func TestEndpointReissueResumedCancelsALostKey(t *testing.T) {
 			r := w.run(args...)
 			after, _ := os.ReadFile(out)
 			want := "error: an earlier key of acme.demo.alice may not be cancelled: no answer from s2 hint: mashctl " + strings.Join(args, " ")
-			if r.code != 1 || r.out != "" || flat(r.errs) != want || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{old}) {
+			if r.code != 1 || r.out != "" || unkept(flat(r.errs)) != want || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{old}) {
 				t.Fatalf("%d %q %q %v, want %q", r.code, r.out, r.errs, *calls, want)
 			}
 			if !bytes.Equal(before, after) {

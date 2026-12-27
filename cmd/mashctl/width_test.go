@@ -332,6 +332,9 @@ func TestTakenEndpointWithOutOfTheSameName(t *testing.T) {
 	if want := "error: the endpoint already exists\n  " + a + "\n"; code != 1 || se != want {
 		t.Errorf("%d %q, want %q", code, se, want)
 	}
+	if !gone(t, a+".pending") {
+		t.Error("the refused run left its .pending file")
+	}
 }
 
 // A setup file named by a relative path with spaces stands whole on its own line, whether it is missing or wrong.

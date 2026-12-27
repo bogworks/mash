@@ -161,7 +161,7 @@ var commit string
 // readBuildInfo is debug.ReadBuildInfo, replaceable in tests.
 var readBuildInfo = debug.ReadBuildInfo
 
-// resolveVersion is the version this binary reports: the one a release build stamped into endpoint.Version by
+// resolveVersion is the version this binary reports: the one a release build stamped into version.Version by
 // ldflag (anything but the default "dev"), else the module version a `go install …@v0.1.0` build carries, else endpoint.DevVersion ("0.0.0-dev").
 func resolveVersion(configured string, bi *debug.BuildInfo) string {
 	if configured != "" && configured != endpoint.DevVersion {

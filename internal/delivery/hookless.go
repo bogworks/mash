@@ -194,3 +194,40 @@ func (h *HooklessDetector) MarkRead(seq msgref.Ref, lockCtx func() context.Conte
 	}
 	return true
 }
+
+// HookState is this session's hook state now: HookRan, HookNotRun, HookSuspected, HookDegraded or HookRefused. Before the
+// spool is bound no hook can have run.
+func (h *HooklessDetector) HookState() string {
+	sp, since, bound, _ := h.Binding()
+	if !bound {
+		return HookNotRun
+	}
+	return HookStateOf(sp, since, h.State(time.Time{}))
+}
+
+// MainHookRan reports whether a hook of the main session itself has run since the spool was bound. A subagent's hook
+// (which also makes HookState say ran) does not count.
+func (h *HooklessDetector) MainHookRan() bool {
+	sp, since, bound, _ := h.Binding()
+	return bound && sp.HookedSince(since)
+}
+
+// StorageState is StorageOK or StorageFailing for the folder this session spools to: failing when fault reports the
+// folder serve requires as failing, or when a try at writing to it fails now. Before the spool is bound there is no folder.
+func (h *HooklessDetector) StorageState(fault *SpoolFault) string {
+	sp, _, bound, unbound := h.Binding()
+	if !bound && unbound != "" {
+		return StorageFailing
+	}
+	if _, failing := fault.Line(); failing || (bound && !sp.Writable()) {
+		return StorageFailing
+	}
+	return StorageOK
+}
+
+// NoHookSinceWake is NoHookSinceWake for this session, whose serve has written writes mail wakes, the last at
+// last. Before the spool is bound it is false: there is no record of hook runs to read.
+func (h *HooklessDetector) NoHookSinceWake(writes int64, last time.Time) bool {
+	sp, _, bound, _ := h.Binding()
+	return bound && NoHookSinceWake(sp, h.HookState(), writes, last, time.Now())
+}

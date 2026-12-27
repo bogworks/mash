@@ -18,6 +18,9 @@ import (
 // Toolchain is the Go toolchain every release is built with; go.mod's go directive and the workflows pin the same value.
 const Toolchain = "go1.27.5"
 
+// VersionVar is the variable a release build stamps the version into.
+const VersionVar = "github.com/bogworks/mash/internal/version.Version"
+
 // keepGo are the Go variables that locate caches and modules; they cannot change what the compiler emits.
 var keepGo = map[string]bool{
 	"GOCACHE": true, "GOMODCACHE": true, "GOPATH": true, "GOPROXY": true, "GOSUMDB": true, "GONOSUMDB": true,
@@ -126,9 +129,31 @@ func CheckSource(srcDir, commit, out string) error {
 
 // BuildFlags are the release build flags. They carry no build tags.
 func BuildFlags(version, commit string) []string {
+	return buildFlags(buildVersionVar, version, commit)
+}
+
+// SourceBuildFlags are the flags BuildCmd builds srcDir with: BuildFlags, stamping the variable that srcDir's own
+// internal/release/build.go declares (one that declares none stamps internal/endpoint's, as AsReleased reads it).
+func SourceBuildFlags(srcDir, version, commit string) ([]string, error) {
+	src, err := os.ReadFile(filepath.Join(srcDir, "internal", "release", "build.go"))
+	if err != nil {
+		return nil, err
+	}
+	decl, err := declarations(src)
+	if err != nil {
+		return nil, fmt.Errorf("internal/release/build.go in %s: %w", srcDir, err)
+	}
+	v, err := declaredVersionVar(decl)
+	if err != nil {
+		return nil, fmt.Errorf("internal/release/build.go in %s: %w", srcDir, err)
+	}
+	return buildFlags(v, version, commit), nil
+}
+
+func buildFlags(versionVar, version, commit string) []string {
 	return []string{
 		"-trimpath", "-buildvcs=false", "-mod=readonly",
-		"-ldflags", fmt.Sprintf("-X github.com/bogworks/mash/internal/endpoint.Version=%s -X main.commit=%s", version, commit),
+		"-ldflags", fmt.Sprintf("-X %s=%s -X main.commit=%s", versionVar, version, commit),
 	}
 }
 
@@ -143,10 +168,15 @@ func Build(ctx context.Context, srcDir, out, goos, goarch, version, commit strin
 }
 
 // BuildCmd is Build for one of the Programs (cmd/<program>). The flags are the same for every program: the version
-// is stamped into internal/endpoint, which both programs link, and a -X for a variable a program lacks is a no-op.
+// is stamped into the variable the source being built declares (SourceBuildFlags), not this checkout's, because the
+// linker silently ignores a -X for a variable a program lacks.
 func BuildCmd(ctx context.Context, srcDir, out, goos, goarch, version, commit, program string) (string, error) {
 	if !slices.Contains(Programs, program) {
 		return "", fmt.Errorf("program %q is not one of %s", program, strings.Join(Programs, ", "))
+	}
+	flags, err := SourceBuildFlags(srcDir, version, commit)
+	if err != nil {
+		return "", err
 	}
 	abs, err := resolvedAbs(out) // the same resolution CheckSource judged: the filesystem's, not a lexical clean
 	if err != nil {
@@ -165,7 +195,7 @@ func BuildCmd(ctx context.Context, srcDir, out, goos, goarch, version, commit, p
 			return "", fmt.Errorf("go %s: %w\n%s", strings.Join(sub, " "), err, b)
 		}
 	}
-	args := append([]string{"build"}, BuildFlags(version, commit)...)
+	args := append([]string{"build"}, flags...)
 	args = append(args, "-o", abs, "./cmd/"+program)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = srcDir

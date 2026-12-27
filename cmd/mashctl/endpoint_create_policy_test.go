@@ -271,7 +271,7 @@ func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
 				args = append(args, "--public-key", file)
 			}
 			_, se, code := s.run(args...)
-			if want := operatorStopIn(s); code != 1 || se != want {
+			if want := operatorStopIn(s); code != 1 || unkept(se) != want {
 				t.Fatalf("exit %d, stderr:\n%q\nwant:\n%q", code, se, want)
 			}
 			if len(fake.calls) != 0 {

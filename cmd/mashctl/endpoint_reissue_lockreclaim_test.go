@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/bogworks/mash/internal/sap"
 )
 
 func hostName(t *testing.T) string {
@@ -47,8 +45,8 @@ func TestEpLockExcludesAndReleases(t *testing.T) {
 	if _, err := epLock(path); !errors.Is(err, errEpBusy) {
 		t.Fatalf("second lock: %v, want errEpBusy", err)
 	}
-	if b, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(b), "pid=") {
-		t.Errorf("info line %q %v", b, err)
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {
+		t.Errorf("the lock file was written into: %q %v", b, err)
 	}
 	unlock()
 	u2, err := epLock(path)
@@ -69,7 +67,7 @@ func TestEpLockOldDirectory(t *testing.T) {
 	if _, err := epLock(path); !errors.Is(err, errEpOldLock) {
 		t.Fatalf("got %v, want errEpOldLock", err)
 	}
-	d := epBusyDetail(sap.Address{}, path, true)
+	d := epOldLockFail(path).Error()
 	if !strings.Contains(d, path) || !strings.Contains(d, "older mash") || !strings.Contains(d, "remove it once") {
 		t.Errorf("detail %q", d)
 	}

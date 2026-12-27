@@ -23,44 +23,32 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/storedmsg"
+	"github.com/bogworks/mash/internal/version"
 )
 
-// Version is the mash version, reported as the SAP service version. A release build stamps it by ldflag; everything
-// else reads and writes it through CurrentVersion and SetVersion, which are synchronized (live sessions read it
-// while a command may resolve it).
-var Version = DevVersion
+// CurrentVersion is version.CurrentVersion.
+func CurrentVersion() string { return version.CurrentVersion() }
 
-var versionMu sync.RWMutex
+// SetVersion is version.SetVersion.
+func SetVersion(v string) { version.SetVersion(v) }
 
-// CurrentVersion is the version to report.
-func CurrentVersion() string {
-	versionMu.RLock()
-	defer versionMu.RUnlock()
-	return Version
-}
-
-// SetVersion replaces it (done once, at startup, when the module version or build info resolves it).
-func SetVersion(v string) {
-	versionMu.Lock()
-	Version = v
-	versionMu.Unlock()
-}
-
-// Commit is the VCS revision of this build ("" when unknown), read and written like Version.
+// Commit is the VCS revision of this build ("" when unknown), read and written like the version.
 var Commit string
+
+var commitMu sync.RWMutex
 
 // CurrentCommit is the revision to report.
 func CurrentCommit() string {
-	versionMu.RLock()
-	defer versionMu.RUnlock()
+	commitMu.RLock()
+	defer commitMu.RUnlock()
 	return Commit
 }
 
 // SetCommit replaces it (done once, at startup, from the ldflag or the build info).
 func SetCommit(c string) {
-	versionMu.Lock()
+	commitMu.Lock()
 	Commit = c
-	versionMu.Unlock()
+	commitMu.Unlock()
 }
 
 // build is the version and commit this endpoint reports (ClientOptions.Version).
@@ -71,9 +59,8 @@ func (e *Endpoint) build() (version, commit string) {
 	return CurrentVersion(), CurrentCommit()
 }
 
-// DevVersion is what an unstamped build reports. It is valid SemVer because the SAP service (micro.AddService)
-// refuses anything else as its version.
-const DevVersion = "0.0.0-dev"
+// DevVersion is version.DevVersion.
+const DevVersion = version.DevVersion
 
 // Timings (spec 7.4). Variables so tests can shorten them.
 var (
@@ -783,25 +770,9 @@ func secretInbox(nc *nats.Conn) string {
 	return strings.Join(append(t[:min(len(t)-1, 3)], t[len(t)-1]), ".")
 }
 
-// BuildRevision is the commit a binary was built from: the ldflag value, else the VCS revision go build stamped (with
-// "+dirty" for a modified tree), else "".
+// BuildRevision is version.BuildRevision.
 func BuildRevision(ldflags string, bi *debug.BuildInfo) string {
-	rev := ldflags
-	if rev == "" && bi != nil {
-		modified := false
-		for _, s := range bi.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				rev = s.Value
-			case "vcs.modified":
-				modified = s.Value == "true"
-			}
-		}
-		if rev != "" && modified {
-			rev += "+dirty"
-		}
-	}
-	return rev
+	return version.BuildRevision(ldflags, bi)
 }
 
 // refusedPrompt is the refusal of a prompt to subject, naming the recipient the subject belongs to.
