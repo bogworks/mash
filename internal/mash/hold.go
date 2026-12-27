@@ -149,7 +149,9 @@ func (e *Endpoint) keep(kept chan struct{}, stopBeat context.CancelFunc) {
 	e.holdMu.Lock()
 	e.lost = lost
 	e.holdMu.Unlock()
+	queued := e.prompts.end() // first: what still arrives is refused
 	e.ep.StopService()
+	e.refusePrompts(queued, notTaken)
 }
 
 // holding is nil while the name is held, else why a method that needs Hold cannot work.
@@ -241,7 +243,17 @@ func (e *Endpoint) lossError(err error) error {
 func (e *Endpoint) close() {
 	e.endLife()              // a Hold in progress ends
 	e.holdTurn <- struct{}{} // it is through, and none starts after
-	e.ep.Close()             // gives the name back
+	// Before the connection closes. Not waited for without limit: the client may be stuck.
+	queued := e.prompts.end()
+	taken := e.prompts.unansweredTaken() // after end: none is taken from here on
+	ctx, cancel := context.WithTimeout(context.Background(), refuseWait)
+	defer cancel()
+	beside(ctx, func() struct{} {
+		e.refusePrompts(queued, notTaken)
+		e.refusePrompts(taken, unanswered)
+		return struct{}{}
+	})
+	e.ep.Close() // gives the name back
 	e.holdMu.Lock()
 	kept := e.kept
 	e.holdMu.Unlock()

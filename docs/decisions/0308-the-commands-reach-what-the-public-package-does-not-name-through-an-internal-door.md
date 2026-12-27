@@ -37,8 +37,8 @@ small interface. The public package gets no exported name for it.
 * Records and the registration's agent name are chosen only through the door. A program that uses the package keeps no
   state files (ADR 0306) and registers as `mash`.
 * The interface holds only what a command calls now. Each later move adds its own methods.
-* A handle opened through the door is held and received from through the core only: its `Hold`, `Receive`, `Fetch` and
-  `NextPrompt` return an error, so there is never a second holder of the name.
+* A handle opened through the door is held and received from through the core only: its `Hold`, `Receive`, `Fetch`,
+  `Confirm` and `NextPrompt` return an error, so there is never a second holder of the name.
 
 This amends ADR 0300 twice:
 
@@ -59,7 +59,7 @@ This amends ADR 0300 twice:
 * A test compares the exported names of the public package with a list in the repository.
 * A test compares the door's methods and options, and the packages under `cmd/` that import it, with a list. It reads the whole tree, so it joins the tests
   of ADR 0291 that a push always runs.
-* A test shows that a handle opened through the door refuses `Hold`, `Receive`, `Fetch` and `NextPrompt`.
+* A test shows that a handle opened through the door refuses `Hold`, `Receive`, `Fetch`, `Confirm` and `NextPrompt`.
 
 ## Pros and Cons of the Options
 

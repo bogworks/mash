@@ -33,6 +33,7 @@ func TestHandleOfTheDoorDoesNotHoldOrReceive(t *testing.T) {
 				"Receive":    func(ctx context.Context) error { _, err := e.Receive(ctx); return err },
 				"Fetch":      func(ctx context.Context) error { _, err := e.Fetch(ctx, 1); return err },
 				"NextPrompt": func(ctx context.Context) error { _, err := e.NextPrompt(ctx); return err },
+				"Confirm":    func(ctx context.Context) error { return e.Confirm(ctx, nil) },
 			} {
 				if err := f(ctx); err != errThroughDoor {
 					t.Errorf("%s: %v, want %v", call, err, errThroughDoor)

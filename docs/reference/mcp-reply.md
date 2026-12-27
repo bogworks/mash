@@ -35,7 +35,49 @@ The call returns this text.
 Answered.
 ```
 
+## Errors
+
+### A part could not be confirmed as sent
+
+The call returns this text with `isError` set.
+
+```text
+mash: this part of the answer could not be confirmed as sent; at its end the asker is told that the answer may be missing: nats: connection closed
+```
+
+### The end of the answer could not be confirmed as sent
+
+The call returns this text with `isError` set.
+
+```text
+mash: the answer could not be confirmed as sent; it may be missing; the prompt has ended
+```
+
+### The answer ended without a confirmed end
+
+The call returns this text with `isError` set.
+
+```text
+mash: the answer could not be confirmed as sent; it may be missing; the prompt has ended without a confirmed end
+```
+
+### The end of the answer was not sent
+
+The call returns this text with `isError` set.
+
+```text
+mash: the end of the answer was not sent: nats: outbound buffer limit exceeded
+```
+
+### The answer is over the server's message size
+
+The call returns this text with `isError` set.
+
+```text
+mash: the answer was not sent: nats: maximum payload exceeded
+```
+
 ## Notes
 
-Unchanged from 0.5.5. It has no mash command of its own; it is the answering
-half of mash prompt.
+The parameters and the result of a call that succeeds are those of 0.5.5. It
+has no mash command of its own; it is the answering half of mash prompt.
