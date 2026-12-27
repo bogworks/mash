@@ -40,7 +40,9 @@ type Options struct {
 	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
 	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
-	// file beside it (<path>.lock) that stays. The package writes no other file.
+	// file beside it (<path>.lock) that stays; when the path is a link, the file it points to has one too. The package
+	// writes no other file. mash join --replace and mashctl endpoint reissue --out do not take that lock: do not run
+	// them on this file while the program receives.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
