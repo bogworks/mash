@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"time"
 
 	"github.com/bogworks/mash/internal/msgref"
@@ -8,6 +9,17 @@ import (
 
 // What a caller asks of this session's delivery. The hook record and the channel-write counts are the Recorder's; the
 // hook and storage states are the HooklessDetector's.
+
+// Record writes the session record when it has changed (Recorder.Record).
+func (d *DeliveryState) Record(ctx context.Context, c RecordCore) { d.Rec.Record(ctx, &d.Hl, c) }
+
+// RecordEach records until ctx ends, and then clears the record (Recorder.RecordEach).
+func (d *DeliveryState) RecordEach(ctx context.Context, c RecordCore) {
+	d.Rec.RecordEach(ctx, &d.Hl, c)
+}
+
+// ClearRecord removes the session record when it is this serve's own (Recorder.Clear).
+func (d *DeliveryState) ClearRecord(c RecordCore) { d.Rec.Clear(&d.Hl, c) }
 
 // NoteChannelWrites says that serve has written its n-th mail wake, at at (Recorder).
 func (d *DeliveryState) NoteChannelWrites(n int64, at time.Time) { d.Rec.NoteChannelWrites(n, at) }

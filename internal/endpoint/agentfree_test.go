@@ -2,9 +2,15 @@ package endpoint
 
 import (
 	"go/ast"
+	"go/build"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -115,8 +121,6 @@ var coreNames = map[string]string{
 
 	// Delivery.
 	"StopWake":          whyDelivery,
-	"SpoolReq":          whyDelivery,
-	"SpoolBind":         whyDelivery,
 	"SpoolBatch":        whyDelivery,
 	"spoolBatch":        "the step of the deliver loop that calls SpoolBatch and delivers what it gives back",
 	"Hooked":            whyDelivery,
@@ -228,5 +232,89 @@ func TestCoreKnowsNothingOfClaudeCode(t *testing.T) {
 		if !found[name] {
 			t.Errorf("coreNames lists %s, which the core no longer names: remove it", name)
 		}
+	}
+}
+
+// deliveryState is delivery's state: the core holds these values and passes them on, and reaches what is in them only
+// through their methods (ADR 0315). delivery.Pending is not one of them: it is the core's own mail value too.
+var deliveryState = map[string]bool{"DeliveryState": true, "Held": true, "Holding": true, "SpoolBind": true}
+
+// The core's sources, tests apart, are type-checked as built for each system mash runs on: none selects a field of
+// delivery's state, and none writes a composite literal of it, but the Holding that hands delivery the state and the core.
+func TestCoreHoldsDeliveryStateAsOpaque(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			env := append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+			list := exec.Command("go", "list", "-export", "-deps", "-f", "{{.ImportPath}} {{.Export}}", ".")
+			list.Env = env
+			out, err := list.Output()
+			if err != nil {
+				t.Fatalf("go list: %v", err)
+			}
+			exports := map[string]string{}
+			for _, line := range strings.Split(string(out), "\n") {
+				if path, file, ok := strings.Cut(line, " "); ok {
+					exports[path] = file
+				}
+			}
+			fset := token.NewFileSet()
+			ctx := build.Default
+			ctx.GOOS, ctx.CgoEnabled = goos, false
+			var files []*ast.File
+			for _, f := range goSources(t, fset, ".", "*.go") {
+				match, err := ctx.MatchFile(".", filepath.Base(fset.Position(f.Pos()).Filename))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if match {
+					files = append(files, f)
+				}
+			}
+			conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+				return os.Open(exports[path])
+			})}
+			info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+			if _, err := conf.Check("github.com/bogworks/mash/internal/endpoint", fset, files, info); err != nil {
+				t.Fatalf("type check: %v", err)
+			}
+			// stateName is the name of t when it is delivery's state or a pointer to it, else "".
+			stateName := func(t types.Type) string {
+				if p, ok := t.Underlying().(*types.Pointer); ok {
+					t = p.Elem()
+				}
+				n, ok := types.Unalias(t).(*types.Named)
+				if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "github.com/bogworks/mash/internal/delivery" || !deliveryState[n.Obj().Name()] {
+					return ""
+				}
+				return n.Obj().Name()
+			}
+			for x, sel := range info.Selections {
+				if sel.Kind() != types.FieldVal {
+					continue
+				}
+				typ := sel.Recv()
+				for _, i := range sel.Index() { // through embedded fields too
+					name := stateName(typ)
+					if p, ok := typ.Underlying().(*types.Pointer); ok {
+						typ = p.Elem()
+					}
+					field := typ.Underlying().(*types.Struct).Field(i)
+					if name != "" {
+						t.Errorf("%s: the core reaches the field %s of delivery.%s", fset.Position(x.Pos()), field.Name(), name)
+					}
+					typ = field.Type()
+				}
+			}
+			for _, f := range files {
+				ast.Inspect(f, func(n ast.Node) bool {
+					if x, ok := n.(*ast.CompositeLit); ok {
+						if name := stateName(info.Types[x].Type); name != "" && name != "Holding" {
+							t.Errorf("%s: the core builds a delivery.%s", fset.Position(x.Pos()), name)
+						}
+					}
+					return true
+				})
+			}
+		})
 	}
 }

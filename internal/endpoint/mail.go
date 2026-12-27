@@ -680,7 +680,6 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 	seen := newSeenSet(e.dupWindow()) // signed mail already shown, see seenSet
 	seen.ackFloors = ackFloors
 	d := e.Delivery()
-	h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}, At: map[msgref.Ref]time.Time{}, Rung: map[msgref.Ref]bool{}, Fails: map[msgref.Ref]int{}, Seen: seen}
 	tick := time.NewTicker(delivery.SpoolCheck)
 	defer tick.Stop()
 	// The spool lock waits of this loop follow serve's context and end with quit too: stop joins this loop.
@@ -693,7 +692,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 		case <-lctx.Done():
 		}
 	}()
-	h.Ctx = lctx
+	h := delivery.NewHeld(lctx, seen)
 	for {
 		var batch []delivery.Pending
 		select {
@@ -703,7 +702,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 		case <-tick.C:
 			d.SettleHeld(deliver, h)
 			continue
-		case req := <-e.delivery.SpoolReq:
+		case req := <-d.BindRequests():
 			d.ServeBind(req)
 			continue
 		case p := <-queue:
@@ -751,9 +750,7 @@ func (e *Endpoint) dedupe(batch []delivery.Pending, seen *seenSet, h *delivery.H
 	inBatch := newSeenSet(e.dupWindow())
 	at := map[msgref.Ref]int{} // where in show each message is
 	for _, p := range batch {
-		if hp, ok := h.Msgs[refOf(p.Mail)]; ok {
-			hp.Msg, hp.Wire = p.Msg, p.Wire
-			h.Msgs[refOf(p.Mail)] = hp
+		if h.Redelivered(p) {
 			e.decided(p)
 			continue
 		}

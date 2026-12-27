@@ -10,8 +10,8 @@ import (
 )
 
 // DeliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. Holding
-// (holding.go) works on it. Its zero value is ready but for spoolReq, which OpenClientWith makes, and rec, which it
-// inits. It holds mutexes and atomics: never copy it.
+// (holding.go) works on it. Its zero value is ready but for spoolReq and rec, which Init makes and inits. It holds
+// mutexes and atomics: never copy it.
 type DeliveryState struct {
 	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
 	// session switches delivery to the spool.
@@ -55,6 +55,16 @@ type DeliveryState struct {
 	headAt time.Time
 	headOK bool
 }
+
+// Init makes the channel a late BindSpool is sent on and what wakes the session record's writer. OpenClientWith calls
+// it.
+func (d *DeliveryState) Init() {
+	d.SpoolReq = make(chan SpoolBind)
+	d.Rec.Init()
+}
+
+// BindRequests is where a late BindSpool arrives. The deliver loop receives from it and calls ServeBind.
+func (d *DeliveryState) BindRequests() <-chan SpoolBind { return d.SpoolReq }
 
 // NoteSpoolFault records that the spool is failing with err and reports it once per spell. It does nothing unless
 // ReportSpoolFaults was called.

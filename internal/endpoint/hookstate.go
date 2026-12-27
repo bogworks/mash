@@ -11,16 +11,16 @@ import (
 func (e *Endpoint) RecordHookState() { e.recordHookState(e.serveCtx()) }
 
 func (e *Endpoint) recordHookState(ctx context.Context) {
-	e.delivery.Rec.Record(ctx, &e.delivery.Hl, recordCore{e})
+	e.delivery.Record(ctx, recordCore{e})
 }
 
 // recordHookStates records until ctx ends, and then clears the record (delivery.Recorder.RecordEach).
 func (e *Endpoint) recordHookStates(ctx context.Context) {
-	e.delivery.Rec.RecordEach(ctx, &e.delivery.Hl, recordCore{e})
+	e.delivery.RecordEach(ctx, recordCore{e})
 }
 
 // clearHookState removes the session record when it is this serve's own (delivery.Recorder.Clear).
-func (e *Endpoint) clearHookState() { e.delivery.Rec.Clear(&e.delivery.Hl, recordCore{e}) }
+func (e *Endpoint) clearHookState() { e.delivery.ClearRecord(recordCore{e}) }
 
 // recordCore is the Endpoint as delivery.Recorder asks of it (delivery.RecordCore).
 type recordCore struct{ e *Endpoint }

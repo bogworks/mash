@@ -12,8 +12,8 @@ Amends: ADR-0302
 
 [ADR 0302](0302-the-core-knows-nothing-of-claude-code-and-delivery-is-its-own-package.md) puts delivery in
 `internal/delivery`, lets the core do what it needs of it through a small interface, and lets the core know nothing of
-Claude Code. After the move the core still runs part of delivery and reaches some of delivery's state without that
-interface. What does it still hold, why, and what keeps the list from growing unseen?
+Claude Code. After the move the core still runs part of delivery and holds delivery's state. What does it still hold,
+how may it reach that state, and what keeps either from growing unseen?
 
 ## Decision Drivers
 
@@ -33,7 +33,8 @@ Chosen option: A.
 The core, `internal/endpoint`, still holds:
 
 * **The deliver loop** (`consume`, `deliverLoop`, `deliverBatch`, `spoolBatch`): one worker that gathers a batch, checks
-  the lease, removes repeats, and hands the rest to delivery or to the channel. It orders every acknowledgement.
+  the lease, removes repeats, and hands the rest to delivery or to the channel. It orders the acknowledgements of that
+  path.
 * **The removal of repeats** (`dedupe`, `seenSet`): which signed mail was already shown. It acknowledges a repeat only
   while the lease is held, and records a dropped copy first. Delivery tells it what was marked and forgotten.
 * **The waking count** (`wakingTracker`, `wakes`): the unread mail that should wake the endpoint. It is written into the
@@ -50,23 +51,24 @@ The core, `internal/endpoint`, still holds:
   which old refusals are taken as told, it takes the spool lock there (`delivery.LockSpool`), as the hooks write the
   same record ([ADR 0319](0319-say-that-mail-was-refused-and-who-it-claims-to-be-from.md)).
 
-Delivery's state is not reached only through an interface, and is not opaque to the core. Besides methods:
+Delivery's state is opaque to the core. The core holds `delivery.DeliveryState` in the `Endpoint`, a `delivery.Held`
+in the deliver loop, and a `delivery.Holding`, which it builds from the state and the core's side of the interface. It
+passes these on and reaches what is in them only through their methods: `DeliveryState.Init`, `BindRequests`, `Record`,
+`RecordEach` and `ClearRecord`, `NewHeld`, `Held.Redelivered`, and the methods of `Holding`. A `delivery.SpoolBind`
+request goes from `BindRequests` to `ServeBind` unread.
 
-* `deliverLoop` builds a `delivery.Held` with its maps and sets its context, and `dedupe` reads and replaces entries of
-  its `Msgs`.
-* `deliverLoop` receives from `DeliveryState.SpoolReq`, which `open` makes.
-* `open` and the record of the session state use the `Rec` and `Hl` fields of `DeliveryState`.
-* The core builds `delivery.Pending` and reads its fields. It is the message both sides work on.
+`delivery.Pending` is not part of that state. It is the message both sides work on: the core builds it and reads its
+fields.
 
 So the rule of ADR 0302 is held for names: the core names nothing of Claude Code and reads no environment variable. The
-words that stay are those of the parts above. The direct field access is how the core stands at this step of the
-change; closing it is the next step.
+words that stay are those of the parts above.
 
 ### Consequences
 
 * Good, because nothing changes in how mail is acknowledged.
 * Good, because a new name about an agent's session in the core fails a test until someone says why it is there.
-* Bad, because a change to the fields of `delivery.Held` or `delivery.DeliveryState` can need a change in the core.
+* Good, because the fields of delivery's state can change without a change in the core's own code. Tests of the core
+  still read and set them.
 * Bad, because the list is one more thing to edit when a listed name changes.
 
 ### Confirmation
@@ -80,15 +82,19 @@ their build tags:
 * every identifier and string literal with a word about an agent's session is listed in the test by name, with its
   reason. There is no exception by pattern, and a listed name that is gone fails the test.
 
-The test does not judge comments, file names, what the core imports, or how the core reaches delivery's state. No test
-holds the list of direct field accesses above.
+`TestCoreHoldsDeliveryStateAsOpaque` (same file) type-checks the core's non-test files as built for Linux and for
+macOS: none selects a field of `delivery.DeliveryState`, `delivery.Held`, `delivery.Holding` or `delivery.SpoolBind`,
+and none writes a composite literal of one of them other than `delivery.Holding`.
+
+The first test does not judge comments, file names or what the core imports. The second does not judge test files, or a
+file that neither Linux nor macOS builds.
 
 ## Pros and Cons of the Options
 
 ### A. Leave the parts, record them, and list the names
 
 * Good, because the code that decides acknowledgements stays as it is.
-* Bad, because the boundary with delivery is not yet only an interface.
+* Bad, because the core still runs the deliver loop and the records that delivery depends on.
 
 ### B. Move them all now
 

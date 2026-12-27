@@ -606,9 +606,8 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connFn: onConn, down: down, gone: gone, ended: ended,
 		plainLog: plain, routineLog: opts.RoutineLog, failBeforeAck: opts.BeforeAck, s5: newS5Checks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
-		delivery: delivery.DeliveryState{SpoolReq: make(chan delivery.SpoolBind)},
-		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
-	e.delivery.Rec.Init()
+		dir: map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
+	e.delivery.Init()
 	if opts.Presence {
 		// Asked before anything else, so the answers arrive while the rest of the open is under way.
 		e.pre.probe = e.startPresence()
