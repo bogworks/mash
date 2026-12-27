@@ -31,9 +31,9 @@ func sendTask(t *testing.T, f *fixture, body string) {
 
 // twoToolCalls is two ended tool calls HookGrace apart, as the serve's tool-call hook records them.
 func twoToolCalls(ep *Endpoint) {
-	ep.ToolCalled(time.Now())
+	ep.Delivery().ToolCalled(time.Now())
 	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
-	ep.ToolCalled(time.Now())
+	ep.Delivery().ToolCalled(time.Now())
 }
 
 // With no hook ever run, a waking message rings (at once), then the idle wake and one backoff wake: three wakes, then
@@ -48,7 +48,7 @@ func TestNoHookStopsReWakingAfterThreeWakes(t *testing.T) {
 	if got := ev.all(); len(got) != 3 {
 		t.Fatalf("%d wakes, want exactly 3: %q", len(got), got)
 	}
-	if st, n := a.Hookless(); st != delivery.HooklessSuspected || n != 3 {
+	if st, n := a.Delivery().Hookless(); st != delivery.HooklessSuspected || n != 3 {
 		t.Fatalf("state %v after %d wakes, want suspected after 3", st, n)
 	}
 	if n := unread(t, a); n != 1 || len(waiting(t, sp)) != 1 {
@@ -64,7 +64,7 @@ func TestNewMailRingsOnceWhileSuspected(t *testing.T) {
 	sendTask(t, f, "first")
 	ev.waitFor(t, 3, 5*time.Second)
 	time.Sleep(4 * delivery.IdleWake)
-	if st, _ := a.Hookless(); st != delivery.HooklessSuspected {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	sendTask(t, f, "second")
@@ -85,12 +85,12 @@ func TestToolCallsWithoutHooksProveHookless(t *testing.T) {
 	a, ev, _ := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "stuck")
 	ev.waitFor(t, 1, 5*time.Second) // the ring
-	a.ToolCalled(time.Now())
-	if st, _ := a.Hookless(); st == delivery.HooklessProven {
+	a.Delivery().ToolCalled(time.Now())
+	if st, _ := a.Delivery().Hookless(); st == delivery.HooklessProven {
 		t.Fatal("one tool call proved it")
 	}
 	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
-	a.ToolCalled(time.Now())
+	a.Delivery().ToolCalled(time.Now())
 	got := ev.waitFor(t, 2, 5*time.Second)
 	if !strings.HasSuffix(got[1], delivery.HooklessReadHint) || !strings.HasPrefix(got[1], "1 message from "+tdot("b")+" (task)") {
 		t.Fatalf("the notice %q, want the summary line and the read hint", got[1])
@@ -102,7 +102,7 @@ func TestToolCallsWithoutHooksProveHookless(t *testing.T) {
 	if got := ev.all(); len(got) != 2 {
 		t.Fatalf("%d wakes, want 2 (the ring and one notice): %q", len(got), got)
 	}
-	if st, _ := a.Hookless(); st != delivery.HooklessProven {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessProven {
 		t.Fatalf("state %v, want proven", st)
 	}
 }
@@ -113,13 +113,13 @@ func TestToolCallsBeforeTheBindOrWithinTheGraceDoNotProve(t *testing.T) {
 	hooklessKnobs(t)
 	f := newFixture(t, "a", "b")
 	a, _, _ := f.runSpooledClaudeFromStart(t, "a")
-	a.ToolCalled(time.Now().Add(-time.Hour))
-	a.ToolCalled(time.Now())
-	if st, _ := a.Hookless(); st != delivery.HooklessNone {
+	a.Delivery().ToolCalled(time.Now().Add(-time.Hour))
+	a.Delivery().ToolCalled(time.Now())
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessNone {
 		t.Fatalf("state %v, want none", st)
 	}
-	a.ToolCalled(time.Now().Add(10 * time.Millisecond))
-	if st, _ := a.Hookless(); st != delivery.HooklessNone {
+	a.Delivery().ToolCalled(time.Now().Add(10 * time.Millisecond))
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessNone {
 		t.Fatalf("state %v, want none: calls inside the grace", st)
 	}
 }
@@ -139,32 +139,32 @@ func TestReadAcksOnlyWhenProvenHookless(t *testing.T) {
 			t.Fatalf("%s: unread %d, waiting %d, drained %v, want a held, undrained message", what, n, len(waiting(t, sp)), sp.IsDrained(spool.Ref{Seq: seq}))
 		}
 	}
-	if a.MarkRead(MsgRef{Seq: seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained in the normal state")
 	}
 	held("normal")
 	ev.waitFor(t, 3, 5*time.Second)
 	time.Sleep(2 * delivery.SpoolCheck)
-	if st, _ := a.Hookless(); st != delivery.HooklessSuspected {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
-	if a.MarkRead(MsgRef{Seq: seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained in the suspected state")
 	}
 	held("suspected")
 	twoToolCalls(a)
-	if a.MarkRead(MsgRef{Seq: seq + 100}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq + 100}) {
 		t.Fatal("MarkRead drained a message that is not held")
 	}
 	held("proven, other seq")
-	if !a.MarkRead(MsgRef{Seq: seq}) {
+	if !a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead did not drain in the proven state")
 	}
 	until(t, "acked", func() bool { return unread(t, a) == 0 })
 	if len(waiting(t, sp)) != 0 {
 		t.Fatalf("still waiting: %+v", waiting(t, sp))
 	}
-	if a.MarkRead(MsgRef{Seq: seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained a message already acked")
 	}
 }
@@ -178,9 +178,9 @@ func TestReadOfOneSlowCallDoesNotProveHookless(t *testing.T) {
 	sendTask(t, f, "the body")
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	seq := waiting(t, sp)[0].Seq
-	a.ToolCalled(time.Now())                             // the read call ends
+	a.Delivery().ToolCalled(time.Now())                  // the read call ends
 	time.Sleep(delivery.HookGrace + 50*time.Millisecond) // its result is written
-	if a.MarkRead(MsgRef{Seq: seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained after one tool call")
 	}
 	if n := unread(t, a); n != 1 || len(waiting(t, sp)) != 1 {
@@ -198,17 +198,17 @@ func TestAHookRunEndsHooklessMode(t *testing.T) {
 	ev.waitFor(t, 1, 5*time.Second)
 	twoToolCalls(a)
 	ev.waitFor(t, 2, 5*time.Second) // the notice
-	if st, _ := a.Hookless(); st != delivery.HooklessProven {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessProven {
 		t.Fatalf("state %v, want proven", st)
 	}
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := a.Hookless(); st != delivery.HooklessNone {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessNone {
 		t.Fatalf("state %v after a hook ran, want none", st)
 	}
 	seq := waiting(t, sp)[0].Seq
-	if a.MarkRead(MsgRef{Seq: seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seq}) {
 		t.Fatal("MarkRead drained after a hook ran")
 	}
 	ev.waitFor(t, 3, 5*time.Second) // the backoff wake is back
@@ -233,10 +233,10 @@ func TestSubagentHookIsNotHookless(t *testing.T) {
 	sendTask(t, f, "busy in a subagent")
 	ev.waitFor(t, 4, 8*time.Second) // more than the three wakes of a hookless session
 	twoToolCalls(a)
-	if st, _ := a.Hookless(); st != delivery.HooklessNone {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessNone {
 		t.Fatalf("state %v, want none", st)
 	}
-	if a.MarkRead(MsgRef{Seq: waiting(t, sp)[0].Seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: waiting(t, sp)[0].Seq}) {
 		t.Fatal("MarkRead drained while hooks run")
 	}
 	for _, w := range ev.all() {
@@ -258,7 +258,7 @@ func TestRefusedHooksStillProveHookless(t *testing.T) {
 		t.Fatal("the refusal was not recorded")
 	}
 	twoToolCalls(a)
-	if st, _ := a.Hookless(); st != delivery.HooklessProven {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessProven {
 		t.Fatalf("state %v, want proven", st)
 	}
 }
@@ -281,12 +281,12 @@ func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("wakes %q before proven, want none", got)
 	}
-	a.ToolCalled(time.Now())
-	if st, _ := a.Hookless(); st == delivery.HooklessProven {
+	a.Delivery().ToolCalled(time.Now())
+	if st, _ := a.Delivery().Hookless(); st == delivery.HooklessProven {
 		t.Fatal("one tool call proved it")
 	}
 	time.Sleep(delivery.HookGrace + 50*time.Millisecond)
-	a.ToolCalled(time.Now())
+	a.Delivery().ToolCalled(time.Now())
 	got := ev.waitFor(t, 1, 5*time.Second)
 	if !strings.HasSuffix(got[0], delivery.HooklessReadHint) || !strings.HasPrefix(got[0], "2 messages from "+tdot("b")+"") {
 		t.Fatalf("the notice %q, want the summary line and the read hint", got[0])
@@ -314,7 +314,7 @@ func TestSuspectedHooklessHoldsSpoolFallbackUntilAHookRuns(t *testing.T) {
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "stuck")
 	ev.waitFor(t, 3, 5*time.Second)
-	until(t, "suspected", func() bool { st, _ := a.Hookless(); return st == delivery.HooklessSuspected })
+	until(t, "suspected", func() bool { st, _ := a.Delivery().Hookless(); return st == delivery.HooklessSuspected })
 	wakes := len(ev.all())
 
 	if err := os.Chmod(sp.Dir, 0o500); err != nil {
@@ -345,7 +345,7 @@ func TestSuspectedHooklessHoldsSpoolFallbackUntilAHookRuns(t *testing.T) {
 	if err := os.Chmod(sp.Dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := a.Hookless(); st != delivery.HooklessNone {
+	if st, _ := a.Delivery().Hookless(); st != delivery.HooklessNone {
 		t.Fatalf("state %v after a hook ran, want none", st)
 	}
 	deadline := time.Now().Add(15 * time.Second)

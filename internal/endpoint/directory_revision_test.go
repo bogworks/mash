@@ -18,8 +18,8 @@ func revRecord(user string) store.Record {
 
 func setAfterFetchHook(t *testing.T, h func(key string)) {
 	t.Helper()
-	afterFetchRecordHook.Store(&h)
-	t.Cleanup(func() { afterFetchRecordHook.Store(nil) })
+	afterFetchRecordFn.Store(&h)
+	t.Cleanup(func() { afterFetchRecordFn.Store(nil) })
 }
 
 // A directory poll installs a record's new key while reloadSender's read of the old one is in flight: the older
@@ -34,7 +34,7 @@ func TestReloadSenderDoesNotInstallOlderRecord(t *testing.T) {
 		if key != tkey("b") {
 			return
 		}
-		afterFetchRecordHook.Store(nil) // the reload below reads records too
+		afterFetchRecordFn.Store(nil) // the reload below reads records too
 		if _, err := f.adm.SetUser(context.Background(), taddr("b"), f.e.Account, k1, k2); err != nil {
 			t.Error(err)
 			return
@@ -121,7 +121,7 @@ func TestReloadSenderDoesNotInstallDeletedRecord(t *testing.T) {
 		if key != tkey("b") {
 			return
 		}
-		afterFetchRecordHook.Store(nil) // the reload below reads records too
+		afterFetchRecordFn.Store(nil) // the reload below reads records too
 		if err := kv.Delete(context.Background(), tkey("b")); err != nil {
 			t.Error(err)
 			return

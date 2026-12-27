@@ -40,10 +40,10 @@ type Endpoint struct {
 	// refusals routes the connection's publish permission violations to the sends waiting on them (refusal.go).
 	refusals *refusals
 
-	// connHook is called with a terminal authorization failure of the live connection, and with nil when it
-	// (re)connects (see SetConnectionHook); nil when unset.
-	connHook *atomic.Pointer[func(error)]
-	ended    *connEnd
+	// connFn is called with a terminal authorization failure of the live connection, and with nil when it
+	// (re)connects (see SetConnectionCallback); nil when unset.
+	connFn *atomic.Pointer[func(error)]
+	ended  *connEnd
 	// down is what the callbacks of a connection with IgnoreAuthErrorAbort said last (nil: nothing yet, so up); the
 	// pointer is nil for any other. One value, so that no reader sees it up again and the reconnect not yet counted.
 	down *atomic.Pointer[connState]
@@ -225,7 +225,7 @@ type Endpoint struct {
 	failBeforeAck func(seq uint64)
 	plainLog      *log.Logger // ClientOptions.PlainLog; never nil on an opened endpoint
 	routineLog    *log.Logger // ClientOptions.RoutineLog; read it through routine
-	s5            *s5Hooks    // ClientOptions.VerifyDiscovery; set at open and not changed
+	s5            *s5Checks   // ClientOptions.VerifyDiscovery; set at open and not changed
 }
 
 // LeaseHeldError reports that another live session holds this endpoint name.
@@ -285,9 +285,9 @@ type leaseValue struct {
 // ErrDeprovisioned is the permanent failure of a session whose endpoint was deprovisioned.
 var ErrDeprovisioned = errors.New("mash: this endpoint has been deprovisioned")
 
-// afterLeaseHook runs in TakeName between taking the lease and re-checking the directory; a test barrier, nil in
+// afterLeaseFn runs in TakeName between taking the lease and re-checking the directory; a test barrier, nil in
 // production.
-var afterLeaseHook func()
+var afterLeaseFn func()
 
 // beforeLeaseWrite runs before each lease write attempt of takeLease, ahead of its start stamp; a test delay, nil in
 // production.
@@ -522,9 +522,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		return nil, err
 	}
 	refs := newRefusals()
-	hook := &atomic.Pointer[func(error)]{}
+	onConn := &atomic.Pointer[func(error)]{}
 	call := func(err error) {
-		if f := hook.Load(); f != nil {
+		if f := onConn.Load(); f != nil {
 			(*f)(err)
 		}
 	}
@@ -603,8 +603,8 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down, gone: gone, ended: ended,
-		plainLog: plain, routineLog: opts.RoutineLog, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connFn: onConn, down: down, gone: gone, ended: ended,
+		plainLog: plain, routineLog: opts.RoutineLog, failBeforeAck: opts.BeforeAck, s5: newS5Checks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
 		delivery: delivery.DeliveryState{SpoolReq: make(chan delivery.SpoolBind)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
@@ -713,8 +713,8 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 		return err
 	}
 	e.pre.forgetLease() // what was read ahead is from before the name was taken
-	if afterLeaseHook != nil {
-		afterLeaseHook()
+	if afterLeaseFn != nil {
+		afterLeaseFn()
 	}
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
 	// online for an endpoint that no longer exists, and a change of key would leave it holding the name with a key the
@@ -874,7 +874,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// The endpoint's own leftover lease carries its token too, and shares it with no other session.
 			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && lv.Instance != e.instance && !e.warnedToken {
 				e.warnedToken = true
-				e.plainLog.Print("MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
+				e.plainLog.Print(delivery.SharedLaunchTokenWarning)
 			}
 			held.Host, held.PID, held.Since = lv.Host, lv.PID, lv.Since
 			held.SameSession = e.sameSession(lv)

@@ -17,12 +17,12 @@ type DeliveryState struct {
 	// session switches delivery to the spool.
 	Spool *spool.Spool
 	Since time.Time
-	// OnSpoolBound runs inside SetSpoolContext, under the spool lock, once the spool is bound to this session.
-	OnSpoolBound func()
+	// onSpoolBound runs inside SetSpoolContext, under the spool lock, once the spool is bound to this session.
+	onSpoolBound func()
 	// fromStart: the session counts as hooked from the start (SpoolFromStart).
 	FromStart bool
 	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
-	NoChannel bool
+	noChannel bool
 	// Fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
 	Fault    SpoolFault
 	FaultOn  bool
@@ -56,6 +56,8 @@ type DeliveryState struct {
 	headOK bool
 }
 
+// NoteSpoolFault records that the spool is failing with err and reports it once per spell. It does nothing unless
+// ReportSpoolFaults was called.
 func (d *DeliveryState) NoteSpoolFault(err error) {
 	if !d.FaultOn || err == nil {
 		return

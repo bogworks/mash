@@ -522,7 +522,7 @@ func (r *Receiver) finish(err error) {
 	if r.err == nil {
 		r.err = err
 	}
-	r.wakeLocked()
+	r.changedLocked()
 }
 
 // giveBack hands every unconfirmed mail back to the server, oldest first, and forgets it.
@@ -640,7 +640,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		if en := r.list[meta.Sequence.Stream]; en != nil {
 			if !meta.Timestamp.Equal(en.at) { // the stream was made anew: another mail has this sequence now
 				r.err = &LeaseLostError{Key: e.key} // at once: nothing is taken or confirmed any more
-				r.wakeLocked()
+				r.changedLocked()
 				r.mu.Unlock()
 				_ = m.Nak()
 				select { // giveUp waits, so not here: run does it
@@ -674,7 +674,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	p, checked, ok := e.judge(ctx, jm)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	defer r.wakeLocked()
+	defer r.changedLocked()
 	if !ok {
 		r.settled++ // judge may have acknowledged it
 		// Not acknowledged, the server still has it. One that could not be checked is waited for once, and only if the
@@ -715,7 +715,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	return true
 }
 
-func (r *Receiver) wakeLocked() {
+func (r *Receiver) changedLocked() {
 	close(r.changed)
 	r.changed = make(chan struct{})
 }
@@ -855,7 +855,7 @@ func (r *Receiver) dropCopyLocked(en *receiveEntry, p delivery.Pending) {
 			r.aside[p.Mail.Seq] = true // the server still counts it
 			en.tries++
 			wait := unreadRetryDelay(en.tries)
-			r.wakeLocked()
+			r.changedLocked()
 			r.mu.Unlock()
 			_ = p.Msg.NakWithDelay(wait)
 			return
@@ -864,7 +864,7 @@ func (r *Receiver) dropCopyLocked(en *receiveEntry, p delivery.Pending) {
 		if r.aside[p.Mail.Seq] {
 			delete(r.aside, p.Mail.Seq) // before the server can have the ack, as in judgedMsg.ack
 			r.settled++
-			r.wakeLocked()
+			r.changedLocked()
 		}
 		r.mu.Unlock()
 		r.ackDone(p, p.Msg)
@@ -916,7 +916,7 @@ func (r *Receiver) PutBack(m *Received) {
 	if r.pull != nil {
 		r.pull.Taken(-1) // it counts as open again; a later loop counts what waits when it starts
 	}
-	r.wakeLocked()
+	r.changedLocked()
 }
 
 // waitLocked puts en among the waiting mail, oldest first.
@@ -1143,7 +1143,7 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 		en.done, en.msg, en.p = true, nil, delivery.Pending{}
 		r.open = max(r.open-1, 0)
 	}
-	r.wakeLocked()
+	r.changedLocked()
 	r.mu.Unlock()
 	answer <- err
 }

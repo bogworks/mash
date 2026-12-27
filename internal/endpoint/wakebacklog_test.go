@@ -63,7 +63,7 @@ func (r *backlogRig) addN(n int, k kind.Kind, ago time.Duration) {
 
 func (r *backlogRig) tick(d time.Duration) *backlogRig {
 	r.now = r.now.Add(d)
-	r.e.holding().WakeBacklog(func(text string, meta map[string]string) error {
+	r.e.Delivery().WakeBacklog(func(text string, meta map[string]string) error {
 		r.wakes = append(r.wakes, text)
 		return nil
 	}, r.h, delivery.HooklessNone)

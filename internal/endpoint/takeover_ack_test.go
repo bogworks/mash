@@ -143,7 +143,7 @@ func TestPutEntryOwnStreamRefusedOnceLeaseGone(t *testing.T) {
 	ep, _ := f.run(t, "a")
 	p := delivery.Pending{}
 	ep.leaseGone.Store(true)
-	if wrote, err := ep.holding().PutEntry(p); wrote || err != nil {
+	if wrote, err := ep.Delivery().PutEntry(p); wrote || err != nil {
 		t.Fatalf("wrote %v, err %v after the own lease was lost", wrote, err)
 	}
 }

@@ -120,7 +120,7 @@ func TestFailedDirectoryReadIsAnError(t *testing.T) {
 	if r.err == nil || r.gone || r.bad {
 		t.Fatalf("a failed read: %+v", r)
 	}
-	fetchRecordHook.Store(nil)
+	fetchRecordFn.Store(nil)
 	f.damageEntry(t, "b")
 	r = c.fetchRecord(context.Background(), tkey("b"))
 	if r.err == nil || !r.gone || !r.bad {

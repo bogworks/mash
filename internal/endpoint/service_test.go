@@ -602,8 +602,8 @@ func TestStopServiceWhileItRegisters(t *testing.T) {
 		close(between)
 		<-open
 	}
-	promptAddedHook.Store(&hook)
-	t.Cleanup(func() { promptAddedHook.Store(nil) })
+	promptAddedFn.Store(&hook)
+	t.Cleanup(func() { promptAddedFn.Store(nil) })
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -680,8 +680,8 @@ func TestStartServiceGivenUpKeepsTheLaterService(t *testing.T) {
 		close(added)
 		<-open
 	}
-	serviceAddedHook.Store(&hook)
-	t.Cleanup(func() { serviceAddedHook.Store(nil) })
+	serviceAddedFn.Store(&hook)
+	t.Cleanup(func() { serviceAddedFn.Store(nil) })
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -696,7 +696,7 @@ func TestStartServiceGivenUpKeepsTheLaterService(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the registration did not reach the hook")
 	}
-	serviceAddedHook.Store(nil) // the second one passes
+	serviceAddedFn.Store(nil) // the second one passes
 	cancel()
 	ep.DropName()
 	if err := ep.TakeName(ctx); err != nil {
@@ -789,8 +789,8 @@ func TestStopServiceBeforeTheServiceIsInstalled(t *testing.T) {
 		close(added)
 		<-open
 	}
-	serviceAddedHook.Store(&hook)
-	t.Cleanup(func() { serviceAddedHook.Store(nil) })
+	serviceAddedFn.Store(&hook)
+	t.Cleanup(func() { serviceAddedFn.Store(nil) })
 
 	started := make(chan error, 1)
 	go func() {
@@ -803,7 +803,7 @@ func TestStopServiceBeforeTheServiceIsInstalled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the registration did not reach the hook")
 	}
-	serviceAddedHook.Store(nil)
+	serviceAddedFn.Store(nil)
 	ep.StopService()
 	letGo()
 	select {

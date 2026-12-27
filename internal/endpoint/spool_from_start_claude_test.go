@@ -22,10 +22,10 @@ func (f *fixture) runSpooledClaudeFromStart(t *testing.T, name string) (*Endpoin
 		t.Fatal(err)
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
-	ep.SpoolFromStart()
+	ep.Delivery().SpoolFromStart()
 	ev := &events{}
 	done := make(chan struct{})
 	go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()

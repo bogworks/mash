@@ -355,7 +355,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	// Wakes come only from ep.Run below, which starts after state holds the endpoint, so none is missed.
 	srv.OnWake = func(n int64, at time.Time) {
 		if st := state.Load(); st != nil && st.ep != nil {
-			st.ep.NoteChannelWrites(n, at)
+			st.ep.Delivery().NoteChannelWrites(n, at)
 		}
 	}
 	srv.EventsEnabled = cfg.Features.Has("events")
@@ -370,7 +370,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	// successful tool call, so two calls well apart with no hook between them mean the hooks do not run.
 	srv.OnToolCall = func(string) {
 		if st := state.Load(); st != nil && st.ep != nil {
-			st.ep.ToolCalled(time.Now())
+			st.ep.Delivery().ToolCalled(time.Now())
 			st.ep.RecordHookState()
 		}
 	}
@@ -394,7 +394,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			clearWaiter() // this serve now holds the lease
 			// The cleanup above gives up after spoolLockStep when a hook holds the lock: the bind below removes the
 			// lease-wait state under the lock it takes anyway (ADR 0092).
-			ep.OnSpoolBound(clearWaitState)
+			ep.Delivery().OnSpoolBound(clearWaitState)
 		}
 		closeEP := sync.OnceFunc(ep.Close)
 		defer closeEP()
@@ -410,7 +410,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		go warnLeaseRollup(ctx, ep, stderr)
 		// A credential delivery is handled by the endpoint (ADR 0218); its report line is the session's notice.
 		ep.ReportCredentials(notify)
-		// Hook delivery: once the plugin's hook has run in this session, mail goes through the spool (endpoint/hook.go).
+		// Hook delivery: once the plugin's hook has run in this session, mail goes through the spool (delivery/hook.go).
 		// Without a spool, mail stays on the channel.
 		// A host that takes no channel delivery is hooked from the start, and without a spool its mail is held
 		// unacked in the inbox: the channel would ack what the host never sees.
@@ -419,17 +419,17 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		// by the channel, so what the spool cannot take is held unacked in the inbox and a spool failure is reported.
 		failClosed := cfg.SpoolRequired
 		if noChannel || failClosed {
-			ep.NoChannel()
+			ep.Delivery().NoChannel()
 		}
 		if failClosed {
-			ep.ReportSpoolFaults(func(msg string) {
+			ep.Delivery().ReportSpoolFaults(func(msg string) {
 				fmt.Fprintf(stderr, "mash: spool: %s\n", msg)
 				notify("mash: spool: " + msg + ".")
 			})
 		}
 		sdir, err := endpoint.SpoolDir(cfg)
 		if err == nil {
-			err = ep.SetSpoolContext(ctx, spool.Spool{Dir: sdir}, adapter.OwnerToken(os.Getenv))
+			err = ep.Delivery().SetSpoolContext(ctx, spool.Spool{Dir: sdir}, adapter.OwnerToken(os.Getenv))
 		}
 		if ctx.Err() != nil {
 			return // stdin closed or a signal came: no spool or service to start, and nothing to report
@@ -439,10 +439,10 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			// where mail stays on the channel it is still delivered, so status must not say it cannot be stored.
 			// The folder must be the cause; a lock wait or inbox request that failed is not reported as one.
 			if (failClosed || noChannel || cfg.SpoolFromStart) && sdir != "" && !(spool.Spool{Dir: sdir}).Writable() {
-				ep.NoteSpoolUnbound(err)
+				ep.Delivery().NoteSpoolUnbound(err)
 			}
 			if failClosed {
-				ep.NoteSpoolFault(err)
+				ep.Delivery().NoteSpoolFault(err)
 				go retrySpool(ctx, ep, func() (spool.Spool, error) {
 					d, err := endpoint.SpoolDir(cfg)
 					return spool.Spool{Dir: d}, err
@@ -450,7 +450,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			} else if cfg.SpoolFromStart && !noChannel {
 				// Claude drops channel events before its first prompt, yet the channel acks: without a spool, hold
 				// the mail unacked and tell the model to use inbox/read (#16).
-				ep.NoChannel()
+				ep.Delivery().NoChannel()
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools\n", err)
 				notify(fmt.Sprintf("mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools.", err))
 			} else if noChannel {
@@ -462,7 +462,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			// Claude Code drops channel events that arrive before its first user message, and its first hook runs
 			// with that message: only with a spool can early mail wait for a hook, so a failed SetSpool keeps the
 			// channel (#16).
-			ep.SpoolFromStart()
+			ep.Delivery().SpoolFromStart()
 		}
 		startSvc := func() {
 			name, description := delivery.ClaudeAgent(ep.Display())
@@ -991,7 +991,7 @@ func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spo
 		}
 		s, err := mk()
 		if err == nil {
-			err = ep.BindSpool(ctx, s, owner, true)
+			err = ep.Delivery().BindSpool(ctx, s, owner, true)
 		}
 		if err == nil {
 			return
@@ -999,7 +999,7 @@ func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spo
 		if ctx.Err() != nil {
 			return
 		}
-		ep.NoteSpoolFault(err)
+		ep.Delivery().NoteSpoolFault(err)
 	}
 }
 

@@ -48,12 +48,12 @@ func TestHeldRedeliveryHandleTakesKeepAliveAndLeaseLossNak(t *testing.T) {
 	if gHeldMsg(h, ref.Seq) != third {
 		t.Fatal("spoolBatch did not replace the held handle")
 	}
-	e.holding().SettleHeld(nil, h)
+	e.Delivery().SettleHeld(nil, h)
 	if third.progress != 1 || first.progress+second.progress != 0 {
 		t.Fatalf("keep-alives: %d, %d, %d, want only the newest", first.progress, second.progress, third.progress)
 	}
 	e.leaseGone.Store(true)
-	e.holding().DropHeld(h)
+	e.Delivery().DropHeld(h)
 	if third.naks != 1 || first.naks+second.naks != 0 || first.acks+second.acks+third.acks != 0 {
 		t.Fatalf("lease lost: naks %d, %d, %d, acks %d", first.naks, second.naks, third.naks, first.acks+second.acks+third.acks)
 	}

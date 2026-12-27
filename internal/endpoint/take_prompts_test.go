@@ -239,13 +239,13 @@ func TestPromptAnswerTakenFirst(t *testing.T) {
 			t.Error("taken before the publish")
 		}
 	}
-	answerCheckedHook.Store(&hook)
-	t.Cleanup(func() { answerCheckedHook.Store(nil) })
+	answerCheckedFn.Store(&hook)
+	t.Cleanup(func() { answerCheckedFn.Store(nil) })
 	err := a.AnswerPromptUnless(ctx, p.RequestID, "given-up", &taken)
 	if !errors.Is(err, ErrAnswerNotSent) || isDone(p) || a.refusals.pending() != 0 {
 		t.Fatalf("got %v, done %v, %d waiters", err, isDone(p), a.refusals.pending())
 	}
-	answerCheckedHook.Store(nil)
+	answerCheckedFn.Store(nil)
 	var second atomic.Bool
 	if err := a.AnswerPromptUnless(ctx, p.RequestID, "second", &second); err != nil {
 		t.Fatal(err)
@@ -336,8 +336,8 @@ func TestPromptAnswerLostBeforeTheFlush(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	if err := a.AnswerPrompt(ctx, p.RequestID, "the-lost-answer"); !errors.Is(err, nats.ErrDisconnected) {
 		t.Fatalf("got %v", err)
 	}
@@ -388,8 +388,8 @@ func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
 		proxy.hold()
 		cancel()
 	})
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
@@ -444,8 +444,8 @@ func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
 func TestPromptAnswerRefusedBeforeAReconnect(t *testing.T) {
 	ctx, a, p := refusedAnswerer(t)
 	hook := func() { anew(t, a.nc, a.nc.Stats().Reconnects) }
-	answerFlushedHook.Store(&hook)
-	t.Cleanup(func() { answerFlushedHook.Store(nil) })
+	answerFlushedFn.Store(&hook)
+	t.Cleanup(func() { answerFlushedFn.Store(nil) })
 	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
 	// The refusal when the error handler has had it by then, the broken connection otherwise.
 	if !errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, nats.ErrDisconnected) {
@@ -628,14 +628,14 @@ func TestPromptAnswerOverALimitThatShrank(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	answerCheckedHook.Store(&hook)
-	t.Cleanup(func() { answerCheckedHook.Store(nil) })
+	answerCheckedFn.Store(&hook)
+	t.Cleanup(func() { answerCheckedFn.Store(nil) })
 	var large *AnswerTooLargeError
 	err = a.AnswerPrompt(ctx, p.RequestID, strings.Repeat("x", 8192))
 	if !errors.As(err, &large) || large.Limit != 4096 || large.Size <= large.Limit || isDone(p) {
 		t.Fatalf("got %v, done %v", err, isDone(p))
 	}
-	answerCheckedHook.Store(nil)
+	answerCheckedFn.Store(nil)
 	if err := a.AnswerPrompt(ctx, p.RequestID, "short"); err != nil {
 		t.Fatal(err)
 	}

@@ -183,12 +183,12 @@ func TestTakeNameAfterAReleaseThatFailed(t *testing.T) {
 			t.Cleanup(e.Close)
 			var said bytes.Buffer
 			e.log = log.New(io.Writer(&said), "", 0)
-			afterLeaseHook = h.cut
-			t.Cleanup(func() { afterLeaseHook = nil })
+			afterLeaseFn = h.cut
+			t.Cleanup(func() { afterLeaseFn = nil })
 			if err := e.TakeName(context.Background()); err == nil {
 				t.Fatal("TakeName over a cut connection")
 			}
-			afterLeaseHook = nil
+			afterLeaseFn = nil
 			wantHolds(t, f, e) // the release did not reach the server
 			other := leaseValue{Instance: "other", Host: "h", PID: "1", Since: "x", Deprovisioned: meanwhile == "deprovisioned"}
 			if meanwhile != "nothing" {

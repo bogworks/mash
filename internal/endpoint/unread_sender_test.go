@@ -29,8 +29,8 @@ func failReads(t *testing.T, name string) (failing *atomic.Bool, reads *atomic.I
 		}
 		return nil
 	}
-	fetchRecordHook.Store(&h)
-	t.Cleanup(func() { fetchRecordHook.Store(nil) })
+	fetchRecordFn.Store(&h)
+	t.Cleanup(func() { fetchRecordFn.Store(nil) })
 	return failing, reads
 }
 
@@ -187,16 +187,16 @@ func TestUnreadSenderLookupIsRememberedBriefly(t *testing.T) {
 		a.fullLoads++
 		a.mu.Unlock()
 	}
-	afterFetchRecordHook.Store(&overtake)
-	t.Cleanup(func() { afterFetchRecordHook.Store(nil) })
+	afterFetchRecordFn.Store(&overtake)
+	t.Cleanup(func() { afterFetchRecordFn.Store(nil) })
 	twice("overtaken", learnRounds)
-	afterFetchRecordHook.Store(nil)
+	afterFetchRecordFn.Store(nil)
 
 	xcreds, _ := f.e.Mint(t, taddr("x"))
 	xid := identity(t, xcreds)
 	_, xreads := failReads(t, tkey("x"))
 	h := func(string) error { xreads.Add(1); return nil } // the real read: the record is absent
-	fetchRecordHook.Store(&h)
+	fetchRecordFn.Store(&h)
 	classify(xid, tkey("x"))
 	time.Sleep(600 * time.Millisecond)
 	classify(xid, tkey("x"))

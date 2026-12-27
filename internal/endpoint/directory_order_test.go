@@ -72,18 +72,18 @@ func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 				}
 				return nil
 			}
-			fetchRecordHook.Store(&fail)
-			t.Cleanup(func() { fetchRecordHook.Store(nil) })
+			fetchRecordFn.Store(&fail)
+			t.Cleanup(func() { fetchRecordFn.Store(nil) })
 			held := newHeldAt(t)
 			hook := held.pass
-			rereadHook.Store(&hook)
-			t.Cleanup(func() { rereadHook.Store(nil) })
+			rereadFn.Store(&hook)
+			t.Cleanup(func() { rereadFn.Store(nil) })
 			// Marked before the older load takes its snapshot of the markers.
 			a.mu.Lock()
 			a.markLearnedOutside(tkey("b"))
 			a.mu.Unlock()
 			older := held.start(t, func() error { return a.loadDirectory(ctx) })
-			fetchRecordHook.Store(nil)
+			fetchRecordFn.Store(nil)
 
 			f.add(t, "c")
 			if newer == "full" {
@@ -131,8 +131,8 @@ func TestLoadDirectoryNewestOlderThanAFullLoadIsNotInstalled(t *testing.T) {
 	}
 	held := newHeldAt(t)
 	hook := func(string) error { held.pass(); return nil }
-	fetchRecordHook.Store(&hook)
-	t.Cleanup(func() { fetchRecordHook.Store(nil) })
+	fetchRecordFn.Store(&hook)
+	t.Cleanup(func() { fetchRecordFn.Store(nil) })
 	// The hook is reached after the message was read.
 	older := held.start(t, func() error { return a.loadDirectoryNewest(ctx, st.LastSeq, true) })
 	if err := f.adm.Deprovision(ctx, taddr("c")); err != nil {
@@ -184,7 +184,7 @@ func TestLoadDirectoryOlderThanAPartialLoadIsAnError(t *testing.T) {
 				t.Fatal(err)
 			}
 			held := newHeldAt(t)
-			t.Cleanup(func() { fetchRecordHook.Store(nil); rereadHook.Store(nil) })
+			t.Cleanup(func() { fetchRecordFn.Store(nil); rereadFn.Store(nil) })
 			var out <-chan error
 			failC := func(key string) error {
 				if key == tkey("c") {
@@ -194,10 +194,10 @@ func TestLoadDirectoryOlderThanAPartialLoadIsAnError(t *testing.T) {
 			}
 			if older == "full" {
 				hook := held.pass // after the reads
-				rereadHook.Store(&hook)
+				rereadFn.Store(&hook)
 				out = held.start(t, func() error { return a.loadDirectory(ctx) })
 				f.add(t, "c")
-				fetchRecordHook.Store(&failC)
+				fetchRecordFn.Store(&failC)
 			} else {
 				f.add(t, "c")
 				st, err := a.directoryState(ctx)
@@ -212,14 +212,14 @@ func TestLoadDirectoryOlderThanAPartialLoadIsAnError(t *testing.T) {
 					}
 					return failC(key)
 				}
-				fetchRecordHook.Store(&hook)
+				fetchRecordFn.Store(&hook)
 				out = held.start(t, func() error { return a.loadDirectoryNewest(ctx, st.LastSeq, true) })
 			}
 			var pe *partialLoadError
 			if err := a.loadDirectory(ctx); !errors.As(err, &pe) {
 				t.Fatalf("the later load: %v, want a partialLoadError", err)
 			}
-			fetchRecordHook.Store(nil)
+			fetchRecordFn.Store(nil)
 			held.release()
 			if err := <-out; err == nil {
 				t.Error("the older load returned nil")

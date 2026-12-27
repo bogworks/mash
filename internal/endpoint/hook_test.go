@@ -41,7 +41,7 @@ func (f *fixture) startSpooled(t *testing.T, name string, hooked bool) (*Endpoin
 		t.Fatal(err)
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	if hooked { // after SetSpool: a hook counts only if it ran since then
@@ -404,7 +404,7 @@ func TestSetSpoolClearsStaleWaiting(t *testing.T) {
 	}
 	defer e.Close()
 	sp := spool.Spool{Dir: t.TempDir()}
-	if err := e.SetSpool(sp, ""); err != nil { // binds the spool to this stream
+	if err := e.Delivery().SetSpool(sp, ""); err != nil { // binds the spool to this stream
 		t.Fatal(err)
 	}
 	if err := sp.Put(spool.Entry{Seq: 1, Body: []byte("old")}); err != nil {
@@ -413,7 +413,7 @@ func TestSetSpoolClearsStaleWaiting(t *testing.T) {
 	if err := sp.Drained(spool.Ref{Seq: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.SetSpool(sp, ""); err != nil {
+	if err := e.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	if w, _ := sp.Waiting(); len(w) != 0 {
@@ -443,7 +443,7 @@ func TestHookReprovisionDoesNotAckNewMailByAnOldTombstone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetSpool(sp, ""); err != nil {
+	if err := a.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	ev := &events{}
@@ -572,7 +572,7 @@ func TestFailpointBeforeAckHoldsTheAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	hits := make(chan uint64, 4)
@@ -657,7 +657,7 @@ func TestSetSpoolBindsToTheRecreatedStream(t *testing.T) {
 		t.Fatal("the stream was not recreated")
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(sp.Dir + "/.stream")

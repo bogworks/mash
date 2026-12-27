@@ -350,7 +350,7 @@ func TestScanFinishesBeforeConsumptionAndResumesAfterAKill(t *testing.T) {
 	var once sync.Once
 	sp := spool.Spool{Dir: t.TempDir()} // a bound spool, so serve records its state for a shell (no hook runs: delivery stays by event)
 	ep, ev2, buf2, stop2, _ := serveLogged(t, cfg, func(e *Endpoint) {
-		if err := e.SetSpool(sp, ""); err != nil {
+		if err := e.Delivery().SetSpool(sp, ""); err != nil {
 			t.Fatal(err)
 		}
 		e.scanStep = func(seq uint64) error {

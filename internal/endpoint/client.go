@@ -301,21 +301,21 @@ type recordResult struct {
 	rev  uint64 // the KV revision the record was read at (the stream sequence of its message); 0 when unknown
 }
 
-// fetchRecordHook, set only by tests, fails the read of a key before it is made.
-var fetchRecordHook atomic.Pointer[func(key string) error]
+// fetchRecordFn, set only by tests, fails the read of a key before it is made.
+var fetchRecordFn atomic.Pointer[func(key string) error]
 
-// afterFetchRecordHook, set only by tests, runs after a record is read and before the caller installs it.
-var afterFetchRecordHook atomic.Pointer[func(key string)]
+// afterFetchRecordFn, set only by tests, runs after a record is read and before the caller installs it.
+var afterFetchRecordFn atomic.Pointer[func(key string)]
 
 func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
-	if hp := fetchRecordHook.Load(); hp != nil {
+	if hp := fetchRecordFn.Load(); hp != nil {
 		if err := (*hp)(key); err != nil {
 			return recordResult{err: fmt.Errorf("directory %s: %w", key, err),
 				gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 		}
 	}
 	r := e.readRecord(ctx, key) // rev is the delete marker's revision for a deleted key, 0 for one that is absent
-	if hp := afterFetchRecordHook.Load(); hp != nil && (r.err == nil || r.bad) {
+	if hp := afterFetchRecordFn.Load(); hp != nil && (r.err == nil || r.bad) {
 		(*hp)(key)
 	}
 	return r

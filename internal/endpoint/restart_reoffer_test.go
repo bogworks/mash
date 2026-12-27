@@ -37,9 +37,9 @@ func (r *restartRig) start(first bool) (*Endpoint, *events, func()) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	ep.NoChannel()
-	ep.SpoolFromStart()
-	if err := ep.SetSpool(r.sp, ""); err != nil {
+	ep.Delivery().NoChannel()
+	ep.Delivery().SpoolFromStart()
+	if err := ep.Delivery().SetSpool(r.sp, ""); err != nil {
 		r.t.Fatal(err)
 	}
 	ev := &events{}
@@ -91,7 +91,7 @@ func TestMailShownOrReadIsNotOfferedAgainAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.untilUnread(a1, "the shown message is acked", 1)
-	if !a1.MarkRead(MsgRef{Seq: listed}) { // the read tool
+	if !a1.Delivery().MarkRead(MsgRef{Seq: listed}) { // the read tool
 		t.Fatal("MarkRead did not drain a listed message")
 	}
 	r.untilUnread(a1, "the read message is acked", 0)
@@ -126,7 +126,7 @@ func TestListedUnreadMailIsOfferedOnceAgainAfterARestartAndReadMailIsNot(t *test
 	until(t, "spooled", func() bool { return len(waiting(t, r.sp)) == 3 })
 	seqs := listAll(t, r.sp) // one digest lists all three
 	read, unreadSeqs := seqs[0], seqs[1:]
-	if !a1.MarkRead(MsgRef{Seq: read}) {
+	if !a1.Delivery().MarkRead(MsgRef{Seq: read}) {
 		t.Fatal("MarkRead did not drain a listed message")
 	}
 	r.untilUnread(a1, "one acked, two unread", 2)
@@ -148,7 +148,7 @@ func TestListedUnreadMailIsOfferedOnceAgainAfterARestartAndReadMailIsNot(t *test
 	}
 	// The new session's hook lists them again; the model reads one.
 	listAll(t, r.sp)
-	if !a2.MarkRead(MsgRef{Seq: unreadSeqs[0]}) {
+	if !a2.Delivery().MarkRead(MsgRef{Seq: unreadSeqs[0]}) {
 		t.Fatal("MarkRead did not drain a re-listed message")
 	}
 	r.untilUnread(a2, "one unread left", 1)

@@ -115,7 +115,7 @@ func (e *Endpoint) ReloadRecipient(ctx context.Context, arg string) error {
 // that no current record could be established.
 func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64) error {
 	r := e.readFresh(ctx, key)
-	if hp := rereadHook.Load(); hp != nil {
+	if hp := rereadFn.Load(); hp != nil {
 		(*hp)()
 	}
 	if errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted) {

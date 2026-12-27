@@ -193,7 +193,7 @@ func TestSessionNowHasTheChannelNote(t *testing.T) {
 	w := newWorld(t, "a")
 	ep := w.openEP(t, "a")
 	sp := spool.Spool{Dir: t.TempDir()}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	var state atomic.Pointer[sessionState]

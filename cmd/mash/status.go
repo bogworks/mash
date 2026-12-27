@@ -44,7 +44,7 @@ func (s *statusSource) mailHeld() bool {
 	if st == nil || st.ep == nil {
 		return false
 	}
-	return st.ep.StorageState() == delivery.StorageFailing
+	return st.ep.Delivery().StorageState() == delivery.StorageFailing
 }
 
 // scanning is whether the session is checking the stored mail before it delivers any (the first start of the
@@ -90,7 +90,7 @@ func (s *statusSource) restart() string {
 func (s *statusSource) hookState() string {
 	if s.state != nil {
 		if st := s.state.Load(); st != nil && st.ep != nil {
-			return st.ep.HookState()
+			return st.ep.Delivery().HookState()
 		}
 	}
 	return delivery.HookNotRun
@@ -190,11 +190,11 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 		return st
 	}
 	st.HoldsEndpoint = noLease
-	st.Hooks = cur.ep.HookState()
-	st.MainHook = cur.ep.MainHookRan()
+	st.Hooks = cur.ep.Delivery().HookState()
+	st.MainHook = cur.ep.Delivery().MainHookRan()
 	// only the holder: a shell has no record of a session that lost the endpoint, and the two must agree
 	if noLease {
-		st.ChannelNote = channelNote(cur.ep.NoHookSinceWake(wakes, lastWake))
+		st.ChannelNote = channelNote(cur.ep.Delivery().NoHookSinceWake(wakes, lastWake))
 	}
 	if tr, ok := cur.ep.Traffic(); ok {
 		st.Traffic = trafficState(tr)

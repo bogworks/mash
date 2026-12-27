@@ -305,8 +305,8 @@ func TestDirectoryPollForcedReload(t *testing.T) {
 
 func setFetchHook(t *testing.T, h func(key string) error) {
 	t.Helper()
-	fetchRecordHook.Store(&h)
-	t.Cleanup(func() { fetchRecordHook.Store(nil) })
+	fetchRecordFn.Store(&h)
+	t.Cleanup(func() { fetchRecordFn.Store(nil) })
 }
 
 // A transient failure to read one record is not a successful load: the old record stays, the next poll reloads in

@@ -77,7 +77,7 @@ func TestDeliveredNotRecordedWhenSpoolWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := sp.Touch(); err != nil {

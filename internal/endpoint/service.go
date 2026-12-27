@@ -206,7 +206,7 @@ func (e *Endpoint) answer(p *openPrompt, data []byte, done bool) (open bool, err
 	if !connected {
 		p.keep(was, e.nc.Stats().Reconnects, done)
 	} else {
-		if h := answerSentHook.Load(); h != nil {
+		if h := answerSentFn.Load(); h != nil {
 			(*h)()
 		}
 		if err = e.flushedSince(ctx, was); err != nil {
@@ -250,7 +250,7 @@ func (e *Endpoint) endError(reply, code, desc string) func(context.Context) bool
 		switch {
 		case !sent:
 		case connected:
-			if h := answerSentHook.Load(); h != nil {
+			if h := answerSentFn.Load(); h != nil {
 				(*h)()
 			}
 			sent = e.flushedSince(ctx, was) == nil
@@ -340,20 +340,20 @@ func (s *service) unlessStopped(do func() error) error {
 	return do()
 }
 
-// answerSentHook, set only by tests, runs between the publish of an answer's chunk and its flush.
-var answerSentHook atomic.Pointer[func()]
+// answerSentFn, set only by tests, runs between the publish of an answer's chunk and its flush.
+var answerSentFn atomic.Pointer[func()]
 
-// promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
-var promptAddedHook atomic.Pointer[func()]
+// promptAddedFn, set only by tests, runs between the registration of the prompt and the status endpoint.
+var promptAddedFn atomic.Pointer[func()]
 
-// serviceAddedHook, set only by tests, runs after micro has added a service and before it is installed.
-var serviceAddedHook atomic.Pointer[func()]
+// serviceAddedFn, set only by tests, runs after micro has added a service and before it is installed.
+var serviceAddedFn atomic.Pointer[func()]
 
-// answerCheckedHook, set only by tests, runs between the size check of an AnswerPrompt and its publish.
-var answerCheckedHook atomic.Pointer[func()]
+// answerCheckedFn, set only by tests, runs between the size check of an AnswerPrompt and its publish.
+var answerCheckedFn atomic.Pointer[func()]
 
-// answerFlushedHook, set only by tests, runs after the last flush of an AnswerPrompt.
-var answerFlushedHook atomic.Pointer[func()]
+// answerFlushedFn, set only by tests, runs after the last flush of an AnswerPrompt.
+var answerFlushedFn atomic.Pointer[func()]
 
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
@@ -506,7 +506,7 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 		return fmt.Errorf("mash: SAP registration: %w", err)
 	}
 	s.svc = svc
-	if hp := serviceAddedHook.Load(); hp != nil {
+	if hp := serviceAddedFn.Load(); hp != nil {
 		(*hp)()
 	}
 	// A registration that was given up or stopped must not be installed. StopService counts and reads e.service in one
@@ -543,7 +543,7 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 	}); err != nil {
 		return fmt.Errorf("mash: prompt endpoint: %w", err)
 	}
-	if hp := promptAddedHook.Load(); hp != nil {
+	if hp := promptAddedFn.Load(); hp != nil {
 		(*hp)()
 	}
 	status := micro.HandlerFunc(func(r micro.Request) {
@@ -788,7 +788,7 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 	if int64(len(data)) > e.nc.MaxPayload() {
 		return tooLarge()
 	}
-	if hp := answerCheckedHook.Load(); hp != nil {
+	if hp := answerCheckedFn.Load(); hp != nil {
 		(*hp)()
 	}
 	was := e.nc.Stats().Reconnects
@@ -803,7 +803,7 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 	settled := false
 	defer func() { release(settled) }()
 	svc.forget(requestID)
-	if hp := answerSentHook.Load(); hp != nil {
+	if hp := answerSentFn.Load(); hp != nil {
 		(*hp)()
 	}
 	if err := e.flushedSince(ctx, was); err != nil {
@@ -817,7 +817,7 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 	if err := e.flushedSince(ctx, was); err != nil {
 		return err
 	}
-	if hp := answerFlushedHook.Load(); hp != nil {
+	if hp := answerFlushedFn.Load(); hp != nil {
 		(*hp)()
 	}
 	// The client clears its last error when it connects again, so that is read before the connection is looked at.

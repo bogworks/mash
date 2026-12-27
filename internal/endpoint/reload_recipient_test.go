@@ -86,8 +86,8 @@ func TestReloadRecipientWhenTheCacheMovesDuringTheReread(t *testing.T) {
 	rec := f.record(t, tkey("b"))
 	rec.User = concurrent
 	h := func() { a.learn(map[string]recordResult{tkey("b"): {rec: rec, rev: 1001}}) }
-	rereadHook.Store(&h)
-	t.Cleanup(func() { rereadHook.Store(nil) })
+	rereadFn.Store(&h)
+	t.Cleanup(func() { rereadFn.Store(nil) })
 	if err := a.ReloadRecipient(context.Background(), tkey("b")); err != nil {
 		t.Errorf("a newer record was installed: %v", err)
 	}
@@ -216,8 +216,8 @@ func TestReloadRecipientForgetsARemovedRecord(t *testing.T) {
 		},
 		"absent": func(t *testing.T, _ *fixture) {
 			h := func(string) error { return jetstream.ErrKeyNotFound }
-			fetchRecordHook.Store(&h)
-			t.Cleanup(func() { fetchRecordHook.Store(nil) })
+			fetchRecordFn.Store(&h)
+			t.Cleanup(func() { fetchRecordFn.Store(nil) })
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

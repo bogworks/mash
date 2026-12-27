@@ -162,8 +162,8 @@ func TestReload(t *testing.T) {
 		}
 		return nil
 	}
-	fetchRecordHook.Store(&fail)
-	defer fetchRecordHook.Store(nil)
+	fetchRecordFn.Store(&fail)
+	defer fetchRecordFn.Store(nil)
 	err := e.Reload(context.Background())
 	var p *PartialDirectoryError
 	if !errors.As(err, &p) || p.Failed != 1 || p.Total < 2 {

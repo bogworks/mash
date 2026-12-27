@@ -117,7 +117,7 @@ func TestServeConnectionKeepsTryingWhileTheSignInIsRefused(t *testing.T) {
 	w, ep, cfg, stderr := serveConn(t)
 	var refused atomic.Int64
 	back := make(chan struct{}, 1)
-	ep.SetConnectionHook(func(err error) {
+	ep.SetConnectionCallback(func(err error) {
 		if err != nil {
 			refused.Add(1)
 			return

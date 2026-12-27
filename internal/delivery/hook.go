@@ -96,7 +96,7 @@ const SpoolTries = 3
 
 // HoldsWithoutSpool leaves batch in the inbox, unacked, and reports true when there is no spool and no channel.
 func (d Holding) HoldsWithoutSpool(batch []Pending) bool {
-	if !d.NoChannel || d.Spool != nil {
+	if !d.noChannel || d.Spool != nil {
 		return false
 	}
 	hold(batch)
@@ -176,7 +176,7 @@ func (d Holding) SpoolBatch(show []Pending, h *Held, seen seenMarks) []Pending {
 		}
 		seen.Mark(p)
 	}
-	if len(fallback) > 0 && (d.NoChannel || (d.FromStart && !d.Spool.HookedSince(d.Since)) || d.Hl.State(time.Time{}) != HooklessNone) {
+	if len(fallback) > 0 && (d.noChannel || (d.FromStart && !d.Spool.HookedSince(d.Since)) || d.Hl.State(time.Time{}) != HooklessNone) {
 		// The channel would ack what no hook has shown; before a hook, Claude drops channel events too. And when the
 		// last HooklessWakes wakes started no turn, a wake is not landing, so a channel write is not proof of delivery
 		// (issue #40): hold it, unacked, until a hook or the read tool shows it.

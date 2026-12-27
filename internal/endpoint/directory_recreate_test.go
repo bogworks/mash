@@ -98,8 +98,8 @@ func TestLoadConcurrentReadAfterTheRereadStays(t *testing.T) {
 		e.byUser["K_conc"] = "b"
 		e.setDirRev("b", 50)
 	}
-	rereadHook.Store(&h)
-	t.Cleanup(func() { rereadHook.Store(nil) })
+	rereadFn.Store(&h)
+	t.Cleanup(func() { rereadFn.Store(nil) })
 	old := store.Record{Instance: "b", User: "K_old"}
 	if _, err := loadAt(e, map[string]recordResult{"b": {rec: old, rev: 30}}, created,
 		DirState{Created: created, LastSeq: 120}, map[string]recordResult{"b": {rec: old, rev: 30}}); err != nil {

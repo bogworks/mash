@@ -88,8 +88,8 @@ func TestTakeNameDirectoryRecordGone(t *testing.T) {
 	e := f.client(t, "a")
 	js, _ := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
 	dir, _ := js.KeyValue(context.Background(), store.DirectoryBucket)
-	afterLeaseHook = func() { _ = dir.Purge(context.Background(), tkey("a")) }
-	t.Cleanup(func() { afterLeaseHook = nil })
+	afterLeaseFn = func() { _ = dir.Purge(context.Background(), tkey("a")) }
+	t.Cleanup(func() { afterLeaseFn = nil })
 	if err := e.TakeName(context.Background()); !errors.Is(err, ErrDeprovisioned) {
 		t.Fatalf("TakeName with the record gone: %v, want ErrDeprovisioned", err)
 	}
@@ -115,13 +115,13 @@ func TestTakeNameCancelled(t *testing.T) {
 			case "during the write":
 				e.js = cancelAfterCreateJS{e.js, cancel}
 			default:
-				afterLeaseHook = func() {
+				afterLeaseFn = func() {
 					if when == "after the write and a loss" {
 						e.loseOwn(&LeaseLostError{Key: e.key})
 					}
 					cancel()
 				}
-				t.Cleanup(func() { afterLeaseHook = nil })
+				t.Cleanup(func() { afterLeaseFn = nil })
 			}
 			if err := e.TakeName(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("got %v, want context.Canceled", err)
@@ -130,7 +130,7 @@ func TestTakeNameCancelled(t *testing.T) {
 			if e.leaseKV != nil || !e.nc.IsConnected() {
 				t.Fatalf("connected %v, lease bucket %v", e.nc.IsConnected(), e.leaseKV)
 			}
-			e.js, afterLeaseHook = js, nil
+			e.js, afterLeaseFn = js, nil
 			if err := e.TakeName(context.Background()); err != nil {
 				t.Fatalf("a later TakeName: %v", err)
 			}
@@ -181,7 +181,7 @@ func TestTakeNameWhileSending(t *testing.T) {
 			_ = e.Who()
 			_, _ = e.OwnLease(context.Background())
 			_ = e.heartbeat()
-			_ = e.HookState()
+			_ = e.Delivery().HookState()
 			e.RecordHookState()
 			if _, err := e.Inbox(context.Background(), 5); err != nil {
 				t.Errorf("inbox: %v", err)
@@ -204,11 +204,11 @@ func TestTakeNameWhileSending(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
-		afterLeaseHook = cancel
+		afterLeaseFn = cancel
 		if err := e.TakeName(ctx); !errors.Is(err, context.Canceled) {
 			t.Errorf("attempt %d: %v", i, err)
 		}
-		afterLeaseHook = nil
+		afterLeaseFn = nil
 	}
 	if err := e.TakeName(context.Background()); err != nil {
 		t.Error(err)
