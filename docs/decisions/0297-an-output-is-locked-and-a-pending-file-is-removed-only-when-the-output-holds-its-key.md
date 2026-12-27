@@ -30,12 +30,13 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
 
 1. `create` and `reissue` take the lock of the address's creds file (`<creds file>.lock`, which `renew` takes too) and
    then the lock of the output, before they read what they act on. `reissue` looks at `PATH` once before the locks, to
-   refuse early, and reads it again under them. The output's lock is a file in the `locks` folder (mode
+   refuse early, and reads it again under them, as it does whether a `--public-key` key is revoked. The output's lock is a file in the `locks` folder (mode
    0700) of the config folder, named by a hash of the absolute path of `PATH` with the symlinks of its folder resolved,
    so that no file is made beside `PATH`; with no config folder it is `PATH.lock`. Nothing is written into a lock file.
    When another run holds one, the command is refused with `another run is writing PATH; run this again later`.
 2. One function removes `PATH.pending`, under the lock and only while the file holds the run's key, in three cases: the
-   run made or resumes it and `PATH`, read back, holds its key; or a run that is refused and leaves nothing to finish
+   run made or resumes it, or with `--public-key` finishes the rotation it marks, and `PATH`, read back, holds its key;
+   or a run that is refused and leaves nothing to finish
    removes the `.pending` file it made; or another reissue changed the key while the run ran, so its key is dead and the
    file goes, whether the run made or resumed it. A run refused in the second case may already have recorded, sent or
    revoked something, in four places: a reissue with no policy refused at the revoke step (the new key's issue record is
@@ -44,10 +45,12 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
    a file of an earlier run is kept and named, and so is one after an unclear failure.
 3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes, and so does a
    `create` with `--public-key`, before it writes anything. When the file is the marker of a key the directory already
-   names, the refusal says that the `reissue` it belongs to finishes it, and gives that command.
+   names, the refusal says that the `reissue` it belongs to finishes it, and gives that command; `create` and `reissue`
+   without `--public-key` say the same.
 
 A run that wrote its output and could not remove `PATH.pending` is not a success: it exits 1 and names the file. A seed
-left there would make the next `reissue` finish with that key instead of making a new one.
+left there would make the next `reissue` finish with that key instead of making a new one. Neither is a run whose
+output, read back, does not hold its key: the file is kept, and the hint is the same command.
 
 A refusal that keeps a `PATH.pending` gives a hint that, followed as printed, finishes the file or clears it from that
 path, in one step or through the hint of the refusal it runs into: `mashctl endpoint reissue` when the staged key can be
@@ -55,7 +58,9 @@ the endpoint's, else `mv -n` of the file in the way to the first free name of `.
 by the run it stopped. No such hint removes a file or writes over one, since a `.pending` file may be the only copy of a
 seed. Three kinds of refusal are apart: with an issue record that is damaged, incomplete or full past what `mashctl init`
 raises there is no hint; a failure that a rerun finishes (the servers, the clock) says the same command; and a refusal of
-the `--public-key` key itself says to make another key, whose run then says what to do with the file.
+the `--public-key` key itself says to make another key, whose run then says what to do with the file, except that when
+`PATH.pending` is that key's own marker and the key is revoked or has no room, the hint moves the marker aside first: a
+run with another key would otherwise be sent back to the refused one.
 
 A dry run takes no lock. `renew` takes the creds lock as before.
 
