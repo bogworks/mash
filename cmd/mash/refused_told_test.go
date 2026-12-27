@@ -344,7 +344,7 @@ func TestStatusNotesFullAndDroppedMail(t *testing.T) {
 		t.Fatalf("status --json: %s", out)
 	}
 	out, _ = w.cli(t, "a", "status", "--detail")
-	if !regexp.MustCompile(`\nlost:           at least \d+ unread messages were removed to make room; when is not known\n`).MatchString(out) {
+	if !regexp.MustCompile(`\nlost:           at least \d+ messages were removed before they were read;\n                when is not known\n`).MatchString(out) {
 		t.Fatalf("status --detail:\n%s", out)
 	}
 	out, _ = w.cli(t, "a", "status", "--detail", "--json")

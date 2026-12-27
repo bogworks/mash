@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore/render"
 )
 
@@ -60,9 +61,9 @@ func (n Note) words() string {
 		return strconv.Itoa(n.Percent) + "% full; the oldest mail is removed at 100%"
 	}
 	if n.AtLeast == 1 {
-		return "at least 1 unread message was removed to make room"
+		return "at least 1 message was removed before it was read"
 	}
-	return "at least " + strconv.FormatUint(n.AtLeast, 10) + " unread messages were removed to make room"
+	return "at least " + strconv.FormatUint(n.AtLeast, 10) + " messages were removed before they were read"
 }
 
 func messages(n int) string {
@@ -80,6 +81,15 @@ func (n Note) label() string {
 	return n.Note
 }
 
+// foldNote is prefix and text on lines under 80 columns, every further line indented under the text. The command in
+// "(mash inbox)" is not split.
+func foldNote(prefix, text string) string {
+	text = strings.ReplaceAll(text, "mash inbox", "mash_inbox") // one word for the fold, of the same width
+	text = cliframe.FoldAt(text, cliframe.FoldWidth-1-len(prefix), "")
+	text = strings.ReplaceAll(text, "mash_inbox", "mash inbox")
+	return prefix + strings.ReplaceAll(text, "\n", "\n"+strings.Repeat(" ", len(prefix)))
+}
+
 // noteLines is the lines under status's one line. The server keeps no time for dropped mail, so a line about it could
 // not be left out once it is old: it is shown with --detail only.
 func noteLines(notes []Note) string {
@@ -88,10 +98,11 @@ func noteLines(notes []Note) string {
 		if n.Note == NoteLost {
 			continue
 		}
-		b.WriteString("\n  " + n.label() + ": " + n.words())
+		text := n.words()
 		if n.Note == NoteRefused || n.Note == NoteWaiting {
-			b.WriteString(" (mash inbox)")
+			text += " (mash inbox)"
 		}
+		b.WriteString("\n" + foldNote("  "+n.label()+": ", text))
 	}
 	return b.String()
 }
@@ -99,7 +110,7 @@ func noteLines(notes []Note) string {
 // detailNoteLines is the same for --detail, whose own refused lines count all the inbox holds.
 func detailNoteLines(notes []Note, refused int) string {
 	var b strings.Builder
-	line := func(label, text string) { fmt.Fprintf(&b, "\n%-16s%s", label+":", text) }
+	line := func(label, text string) { b.WriteString("\n" + foldNote(fmt.Sprintf("%-16s", label+":"), text)) }
 	if refused > 0 {
 		line("note", "forged mail is dropped and is not in the refused count")
 	}

@@ -141,7 +141,8 @@ Stream: stdout. Exit code: 0.
 
 ```text
 acme.demo.bob: ready, offline
-  refused: 3 messages: 2 not verified, 1 time not in UTC, newest 2h ago (mash inbox)
+  refused: 3 messages: 2 not verified, 1 time not in UTC, newest 2h ago
+           (mash inbox)
   waiting: 22 messages, the oldest for 2h (mash inbox)
   inbox: 94% full; the oldest mail is removed at 100%
 ```
@@ -156,7 +157,8 @@ session:        none
 refused:        1 message: not verified
 note:           forged mail is dropped and is not in the refused count
 waiting:        22 messages, the oldest for 2h
-lost:           at least 4 unread messages were removed to make room; when is not known
+lost:           at least 4 messages were removed before they were read;
+                when is not known
 ```
 
 ### With --detail, one class refused

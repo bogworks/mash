@@ -204,7 +204,7 @@ To avoid it, whoever runs `mashctl` lets the receivers read the sender's mail be
 
 - `waiting: 22 messages, the oldest for 2h` shows when more than `wake_count` messages wait or the oldest has waited longer than `wake_age`. See `mash inbox`; a session that should read them and does not is under "Delivery states".
 - `inbox: 94% full` shows from 90% of the inbox's size limit. At 100% the oldest mail is removed for each new message.
-- `lost: at least 4 unread messages were removed to make room` is in `mash status --detail` only, because the server keeps no time for it. Ask the senders to send again what you expected.
+- `lost: at least 4 messages were removed before they were read` is in `mash status --detail` only, because the server keeps no time for it. Ask the senders to send again what you expected.
 
 ## Mail arrives labelled `[unknown-signer]`, `[claimed]`, `[absent]` or `[stale]`
 
