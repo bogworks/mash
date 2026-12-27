@@ -44,16 +44,20 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 	ctx, cancel := context.WithTimeout(sig, cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{}))
+	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{EndDiscoveryWithContext: true}))
 	openCancel()
+	prompted := false // ep.Prompt was called: an error from here on may have come after the publish
 	fail := func(err error) int {
-		if sig.Err() != nil { // whatever failed, the signal is why
-			var sent *endpoint.PromptSilentError // published, and the wait for the answer ended
-			msg := interruptedUnsent
-			if errors.As(err, &sent) {
-				msg = interruptedSent
+		if sig.Err() != nil {
+			var sent *endpoint.PromptSilentError   // published, and the wait for the answer ended
+			var unsent *endpoint.PromptUnsentError // not published
+			switch {
+			case errors.As(err, &sent):
+				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", interruptedSent), false)
+			case !prompted || errors.As(err, &unsent):
+				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", interruptedUnsent), false)
 			}
-			return cliframe.Report(stdout, stderr, cliframe.Failf("%s", msg), false)
+			// any other failure says what it is: "not sent" could be false
 		}
 		if f := framedIn(cfg, cfg.DisplayName(), err); f != err {
 			return cliframe.Report(stdout, stderr, f, false)
@@ -78,6 +82,7 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 		if sig.Err() != nil { // nothing is sent once a signal has come
 			return fail(sig.Err())
 		}
+		prompted = true
 		err = ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout)
 		var silent *endpoint.PromptSilentError
 		if err != nil && !errors.As(err, &silent) {

@@ -1,11 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"net"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
+
+	"github.com/bogworks/mash/internal/config"
 )
 
 // signalStop is how long a signalled mash prompt may take to end: far under its own time limits.
@@ -90,5 +99,74 @@ func TestPromptStopsOnSignalBeforeSending(t *testing.T) {
 			})
 			want["Interrupted before the prompt was sent"].check(t, r)
 		})
+	}
+}
+
+// Interrupted while it looks for the recipient, it ends at once, not at the end of the discovery window, and publishes
+// nothing.
+func TestPromptStopsOnSignalDuringDiscovery(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	want := specCases(t, "prompt")
+	w := newWorld(t, "a", "b")
+	peer := w.e.Conn(t, w.e.AdminCreds)
+	// a subscriber that never answers: discovery waits out its window
+	asked, err := peer.SubscribeSync("$SRV.INFO.agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts, err := peer.SubscribeSync(mustSubj(tAddr("a")).Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	var signalled time.Time
+	r := signalPrompt(t, w.env["b"], syscall.SIGINT, func() {
+		if _, err := asked.NextMsg(testWait); err != nil {
+			t.Fatal(err)
+		}
+		signalled = time.Now()
+	})
+	// The window is 2 s from the request the signal followed.
+	if took := time.Since(signalled); took > 1500*time.Millisecond {
+		t.Errorf("ended %s after the signal", took)
+	}
+	want["Interrupted before the prompt was sent"].check(t, r)
+	if err := peer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := prompts.Pending(); err != nil || n != 0 {
+		t.Errorf("%d prompts published (%v)", n, err)
+	}
+}
+
+// closedBySignal is a standard output that is closed as the signal comes.
+type closedBySignal struct{ signal context.CancelFunc }
+
+func (c closedBySignal) Write([]byte) (int, error) {
+	c.signal()
+	return 0, io.ErrClosedPipe
+}
+
+// A signal that comes with a failure after the publish does not turn it into "not sent": the error itself is said.
+func TestPromptSignalWithAFailureAfterSendingDoesNotSayNotSent(t *testing.T) {
+	w := newWorld(t, "alpha", "beta")
+	answeringPeer(t, w, "beta", func(target *nats.Conn, r micro.Request) {
+		_ = target.Publish(r.Reply(), []byte(`{"type":"response","data":"an answer"}`))
+	})
+	env := envFrom(w.env["alpha"])
+	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, signal := context.WithCancel(context.Background())
+	defer signal()
+	var stderr bytes.Buffer
+	code := cli(sig, cfg, []string{"prompt", tTo("beta"), "hello"}, strings.NewReader(""), closedBySignal{signal}, &stderr)
+	if want := "error: " + io.ErrClosedPipe.Error() + "\n"; code != 1 || withoutPlainWarning(stderr.String()) != want {
+		t.Errorf("exit %d, stderr %q, want %q", code, stderr.String(), want)
 	}
 }
