@@ -30,9 +30,14 @@ Chosen: A. What holds:
 
 * Rule 2 of ADR 0297 lists four places where a refused run removes its `.pending` file after it recorded, sent or
   revoked something. There is one more: a `reissue --public-key` under a policy whose account write pushed nothing
-  removes its marker, although the issue record of the new key is written.
+  removes the marker that it made, although it may have written the issue record of the new key by then.
 * ADR 0297 says there is no hint with an issue record that is full past what `mashctl init` raises. That holds only for a
-  key that the account revokes. A staged key that it does not revoke has a hint that moves the file aside.
+  key that the account revokes, with one exception: a `--public-key` run beside its own rotation marker, whose supplied
+  key is refused with such a record, has a hint that moves the marker aside and then makes a new key with
+  `mash key create`.
+* A key that the account does not revoke has a hint with such a record. For a staged key it moves the file aside; a
+  `create` that cannot read the endpoint's record names itself instead. For a `--public-key` key it makes another key with
+  `mash key create`, or for a `create` of an endpoint that has that key already it is the `reissue`.
 
 ### Consequences
 
