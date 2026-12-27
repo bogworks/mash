@@ -197,6 +197,9 @@ var promptAddedHook atomic.Pointer[func()]
 // serviceAddedHook, set only by tests, runs after micro has added a service and before it is installed.
 var serviceAddedHook atomic.Pointer[func()]
 
+// answerCheckedHook, set only by tests, runs between the size check of an AnswerPrompt and its publish.
+var answerCheckedHook atomic.Pointer[func()]
+
 // answerSentHook, set only by tests, runs between the publish of an AnswerPrompt and its flush.
 var answerSentHook atomic.Pointer[func()]
 
@@ -597,7 +600,8 @@ func (e *Endpoint) answerable(svc *service, requestID string) (*openPrompt, erro
 
 // AnswerPrompt is Reply with done for a caller that has to know the outcome. A text that does not fit one message is an
 // *AnswerTooLargeError and the prompt stays open; no open prompt is a *NoOpenPromptError. It returns nil only once the
-// server has the answer. ctx must have a deadline.
+// server has the answer and the terminator, and did not refuse them. An answer that is not known to have arrived is
+// followed by an error to the asker instead of the terminator. ctx must have a deadline.
 func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) error {
 	svc := e.svc()
 	if svc == nil {
@@ -611,47 +615,102 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 		return &NoOpenPromptError{RequestID: requestID}
 	}
 	data := chunk("response", text)
-	if limit := e.nc.MaxPayload(); int64(len(data)) > limit {
-		return &AnswerTooLargeError{Size: int64(len(data)), Limit: limit}
+	tooLarge := func() error { return &AnswerTooLargeError{Size: int64(len(data)), Limit: e.nc.MaxPayload()} }
+	if int64(len(data)) > e.nc.MaxPayload() {
+		return tooLarge()
+	}
+	if hp := answerCheckedHook.Load(); hp != nil {
+		(*hp)()
 	}
 	was := e.nc.Stats().Reconnects
-	ended, err := e.sendLast(ctx, p, requestID, data)
-	if ended {
-		svc.forget(requestID)
+	before := e.nc.LastError()
+	refused, release, err := e.sendLast(ctx, p, requestID, data)
+	if errors.Is(err, nats.ErrMaxPayload) { // the limit became smaller through a reconnect
+		return tooLarge()
 	}
 	if err != nil {
 		return err
 	}
+	settled := false
+	defer func() { release(settled) }()
+	svc.forget(requestID)
 	if hp := answerSentHook.Load(); hp != nil {
 		(*hp)()
 	}
+	if err := e.flushedSince(ctx, was); err != nil {
+		// No plain terminator: the asker would take a lost answer for an empty one.
+		e.end(p.reply, "503", answerUnconfirmed)
+		return err
+	}
+	if err := e.nc.Publish(p.reply, nil); err != nil { // §6.5 terminator
+		return err
+	}
+	if err := e.flushedSince(ctx, was); err != nil {
+		return err
+	}
+	if !mayBeRefused(before, e.nc.LastError()) {
+		settled = true
+		return nil
+	}
+	// A refusal comes on the error handler's goroutine, so the flushes alone do not show it.
+	settled = e.refusals.settle(ctx)
+	select {
+	case <-refused:
+		return errAnswerRefused
+	default:
+	}
+	if !settled {
+		return ctx.Err()
+	}
+	return nil
+}
+
+const answerUnconfirmed = "the answer could not be confirmed as sent; it may be missing"
+
+var errAnswerRefused = fmt.Errorf("mash: the server did not let this endpoint publish to the asker, so the asker "+
+	"does not have the answer: %w", nats.ErrPermissionViolation)
+
+// flushedSince waits until the server has what was published. was is Stats().Reconnects from before the publish: what
+// was written to a connection that then broke is gone, and a flush on the next one does not show it.
+func (e *Endpoint) flushedSince(ctx context.Context, was uint64) error {
 	if err := e.nc.FlushWithContext(ctx); err != nil {
 		return err
 	}
-	// What was written to a connection that then broke is gone, and a flush on the next one does not show it.
 	if e.nc.Stats().Reconnects != was {
 		return fmt.Errorf("mash: the connection was made anew while the answer was sent: %w", nats.ErrDisconnected)
 	}
 	return nil
 }
 
-// sendLast publishes the last chunk of p and its terminator; ended is whether p has ended with that. A chunk that the
+// mayBeRefused reports whether the server can have refused a publish between two readings of LastError, the second one
+// after a flush: the client sets it before that flush returns. Only then is settle needed, which costs a round trip and
+// a violation in the server's log. Each violation is an error value of its own; other errors can be shared values, so an
+// unchanged one does not show that no violation came between.
+func mayBeRefused(before, last error) bool {
+	return last != nil && (last != before || !errors.Is(last, nats.ErrPermissionViolation))
+}
+
+// sendLast publishes the last chunk of p and ends p for everybody else; the caller sends what ends the asker's stream.
+// refused is signalled when the server refuses a publish to the asker; release is then to be called. A chunk that the
 // client did not take leaves p open.
-func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string, data []byte) (ended bool, err error) {
+func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string, data []byte) (refused <-chan struct{}, release func(settled bool), err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return false, &NoOpenPromptError{RequestID: requestID}
+		return nil, nil, &NoOpenPromptError{RequestID: requestID}
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return nil, nil, err
 	}
+	// The subject is this prompt's own, so there is no earlier send on it for refusals.begin to wait for.
+	refused, release = e.refusals.register(p.reply, false)
 	if err := e.nc.Publish(p.reply, data); err != nil {
-		return false, err
+		release(true)
+		return nil, nil, err
 	}
 	p.closed = true
 	close(p.done)
-	return true, e.nc.Publish(p.reply, nil) // §6.5 terminator
+	return refused, release, nil
 }
 
 // RefusePrompt ends an open prompt with 503 and desc.

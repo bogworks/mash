@@ -7,6 +7,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/namerule"
@@ -146,6 +149,9 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	if e.closed.Load() {
 		return errClosed
 	}
+	if !utf8.ValidString(text) { // JSON would change it without saying so
+		return errors.New("mash: the answer is not valid UTF-8 text, so nothing was sent and Answer can be called again")
+	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("mash: the context had ended before Answer started, so nothing was sent and Answer can be "+
 			"called again: %w", err)
@@ -180,6 +186,9 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 			cause: err}
 	case errors.As(err, &refused):
 		return apiErr(err)
+	case errors.Is(err, nats.ErrPermissionViolation):
+		return &apiError{text: "mash: the server does not allow this endpoint to publish to the asker, so the asker does " +
+			"not have the answer; ask the administrator what the endpoint may do", kind: ErrNotAllowed, cause: err}
 	case e.closed.Load():
 		return fmt.Errorf("%w; %s", errClosed, mayHave)
 	}

@@ -3,12 +3,15 @@ package mash
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 type asking struct {
@@ -251,20 +254,25 @@ func TestPromptOneWakeForTwo(t *testing.T) {
 	}
 }
 
-// The wake goes to the call that waits longest, and its context ends before it can look: the other call gets the
-// prompt.
+// The context of the call that gets the wake ends before it can look: the other call gets the prompt. Which call gets
+// the wake is the runtime's choice, so each of the two is the one that ends once.
 func TestPromptArrivesAsAContextEnds(t *testing.T) {
-	_, e, _ := takes(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	first := nextLater(e, ctx)
-	second := nextLater(e, within(t, 10*time.Second))
-	arrive(e, cancel, "one")
-	if r := end(t, first); !errors.Is(r.err, context.Canceled) {
-		t.Errorf("the first: %+v %v", r.p, r.err)
-	}
-	if r := end(t, second); r.err != nil || r.p.Text != "one" {
-		t.Errorf("the second: %+v %v", r.p, r.err)
+	for i, name := range []string{"the first ends", "the second ends"} {
+		t.Run(name, func(t *testing.T) {
+			_, e, _ := takes(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ctxs := []context.Context{within(t, 10*time.Second), within(t, 10*time.Second)}
+			ctxs[i] = ctx
+			out := []<-chan next{nextLater(e, ctxs[0]), nextLater(e, ctxs[1])}
+			arrive(e, cancel, "one")
+			if r := end(t, out[i]); !errors.Is(r.err, context.Canceled) {
+				t.Errorf("the one that ends: %+v %v", r.p, r.err)
+			}
+			if r := end(t, out[1-i]); r.err != nil || r.p.Text != "one" {
+				t.Errorf("the other: %+v %v", r.p, r.err)
+			}
+		})
 	}
 }
 
@@ -362,6 +370,41 @@ func TestPromptAnswerTooLarge(t *testing.T) {
 	answerFails(t, p, context.Background(), strings.Repeat("x", 2<<20), ErrTooLarge, "send a shorter one")
 	answerOK(t, p, "short")
 	answered(t, res, "short")
+}
+
+func TestPromptAnswerNotUTF8(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	answerFails(t, p, context.Background(), "a\xffb", nil, "not valid UTF-8", "nothing was sent")
+	answerOK(t, p, "pong")
+	answered(t, res, "pong")
+}
+
+func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
+	d := start(t, testenv.Options{})
+	b, _ := d.add(t, peer)
+	a := address(t, alice)
+	asker := address(t, peer)
+	perms := *admin.Permissions(a)
+	perms.Pub.Deny = append(perms.Pub.Deny, "_INBOX."+asker.Owner+"."+asker.Flat()+".>")
+	creds, user := d.env.MintRaw(t, a.Flat(), perms)
+	if _, err := d.adm[a.Owner].Provision(context.Background(), a, user, d.env.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	other := openOK(t, b)
+	e := openOK(t, d.options(alice, creds))
+	holdOK(t, e)
+	switchOn(t, e)
+	// Not Ask: its look for the endpoint is answered to the asker too, which the server refuses here.
+	s, err := a.Subjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asking := within(t, 8*time.Second)
+	go func() { _ = other.ep.Prompt(asking, s.Prompt, "ping", io.Discard) }()
+	p := nextOK(t, e)
+	answerFails(t, p, context.Background(), "pong", ErrNotAllowed, "publish to the asker", "does not have the answer")
 }
 
 func TestPromptAnswerWithAnEndedContext(t *testing.T) {
