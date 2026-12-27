@@ -19,13 +19,17 @@ import (
 // breakable is a proxy that breaks its connections and takes no new one while it is down. It tells when the server has
 // a subscription it was asked to watch for: it follows that SUB line with a PING of its own and waits for the PONG.
 type breakable struct {
-	url   string
-	mu    sync.Mutex
-	down  bool
-	conns []net.Conn
-	watch string        // the subject watched for; "" for none
-	sent  bool          // its SUB line and the PING went to the server
-	has   chan struct{} // closed on the PONG after them
+	url     string
+	mu      sync.Mutex
+	down    bool
+	conns   []net.Conn
+	watch   string        // the subject watched for; "" for none
+	sent    bool          // its SUB line and the PING went to the server
+	has     chan struct{} // closed on the PONG after them
+	trap    string        // a client line holding it is lost, and the connection with it; "" for none
+	lose    bool          // the trapped line came: what follows is lost too, up to the PING that breaks the connection
+	stalled bool          // the connections stay up and nothing is passed on, either way
+	turned  int           // connections turned away while down
 }
 
 func newBreakable(t *testing.T, url string) *breakable {
@@ -49,6 +53,7 @@ func newBreakable(t *testing.T, url string) *breakable {
 			}
 			p.mu.Lock()
 			if p.down {
+				p.turned++
 				_, _ = c.Close(), s.Close()
 			} else {
 				p.conns = append(p.conns, c, s)
@@ -76,6 +81,20 @@ func (p *breakable) lines(dst, src net.Conn, pass func([]byte) []byte) {
 func (p *breakable) fromClient(line []byte) []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.stalled {
+		return nil
+	}
+	if p.trap != "" && bytes.Contains(line, []byte(p.trap)) {
+		p.trap, p.lose = "", true
+	}
+	if p.lose {
+		// The break waits for the PING of the client's flush, so that the flush is under way when it comes.
+		if string(line) == "PING\r\n" {
+			p.lose = false
+			p.cut()
+		}
+		return nil
+	}
 	if p.watch != "" && !p.sent && bytes.HasPrefix(line, []byte("SUB "+p.watch+" ")) {
 		p.sent = true
 		return append(line, "PING\r\n"...)
@@ -86,6 +105,9 @@ func (p *breakable) fromClient(line []byte) []byte {
 func (p *breakable) fromServer(line []byte) []byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.stalled {
+		return nil
+	}
 	if p.sent && p.watch != "" && string(line) == "PONG\r\n" {
 		p.watch = ""
 		close(p.has)
@@ -106,12 +128,25 @@ func (p *breakable) setDown(down bool) {
 	defer p.mu.Unlock()
 	p.down = down
 	if down {
-		for _, c := range p.conns {
-			_ = c.Close()
-		}
-		p.conns = nil
+		p.cut()
 	}
 }
+
+// cut breaks every connection; p.mu is held.
+func (p *breakable) cut() {
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
+}
+
+// swallow loses the next client line that holds at, and breaks the connection at the PING that follows it.
+func (p *breakable) swallow(at string) { p.mu.Lock(); defer p.mu.Unlock(); p.trap = at }
+
+func (p *breakable) stall() { p.mu.Lock(); defer p.mu.Unlock(); p.stalled = true }
+
+// turnedAway says whether a client has tried to connect again while the proxy was down.
+func (p *breakable) turnedAway() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.turned > 0 }
 
 type outBuf struct {
 	mu sync.Mutex
@@ -214,10 +249,12 @@ func TestPromptReplyWithALostConnectionFails(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the command did not end")
 	}
-	want := "error: the connection was lost while the answer came in; part of it may be missing. " +
-		"The other side has the prompt and may have acted on it\n"
-	if code != 1 || stdout.String() != "one three\n" || !strings.HasSuffix(stderr.String(), want) {
-		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	c, ok := specCases(t, "prompt")["The connection is lost while the answer comes in"]
+	if !ok {
+		t.Fatal("spec/mash.json has no case for a connection lost while the answer comes in")
+	}
+	if c.Stream != "stderr" || code != c.Exit || stdout.String() != "one three\n" || !strings.HasSuffix(stderr.String(), c.Text+"\n") {
+		t.Errorf("want exit %d, stderr %q; got exit %d, stdout %q, stderr %q", c.Exit, c.Text, code, stdout.String(), stderr.String())
 	}
 }
 

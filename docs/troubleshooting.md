@@ -165,6 +165,10 @@ On the machine that runs `mashctl`, `mashctl doctor` checks the server, mash's s
 
 `mash: send to X timed out; the message may or may not have been delivered. Retry with --id KEY ... within 2 minutes to send it at most once; after that a retry may store a second copy.` Re-run the same send with the key it printed: `mash send <to> --id <key> ...` (the `send` tool takes `id`). Within the window a duplicate reports `Mail already sent; nothing new stored`. Past 2 minutes, check the recipient's inbox before retrying.
 
+## `mash prompt` says that part of the answer may be missing
+
+`error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it`, or `error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing`: a connection broke on your side or on the answering side, and the answer that was printed may have a gap. The other side has the prompt and may have acted on it, so look at what it did before asking again: a second prompt is a new one, and the work may be done twice. An agent whose `reply` tool says that the answer, or a part of it, could not be confirmed, or that the end of the answer was not sent, sends the whole answer as mail: the asker's prompt ends with an error, whatever follows.
+
 ## A peer shows `offline` in `who`
 
 `mash who` prints each endpoint's address and `online` or `offline`. `who` asks every running endpoint at that moment (the `who` tool inside a session reuses an answer for 30 seconds); a peer is online when it answered the latest probe with a registration that verifies. A peer that answers slower than 2 seconds can show offline for that `who`; run it again.

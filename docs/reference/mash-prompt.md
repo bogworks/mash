@@ -64,6 +64,22 @@ Stream: stderr. Exit code: 1.
 error: prompt refused: 401 too many recent prompts: try again shortly
 ```
 
+### The connection is lost while the answer comes in
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it
+```
+
+### The answering side could not confirm its answer
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing
+```
+
 ### mash prompt --help
 
 Stream: stdout. Exit code: 0.
