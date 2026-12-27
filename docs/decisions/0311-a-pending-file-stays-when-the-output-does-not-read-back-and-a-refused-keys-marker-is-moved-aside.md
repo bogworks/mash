@@ -60,11 +60,3 @@ Tests in `cmd/mashctl`.
 ## More Information
 
 Issue #3191.
-
-Two statements of ADR 0297 do not match the code. What holds:
-
-* Its rule 2 lists four places where a refused run removes its `.pending` file after it recorded, sent or revoked
-  something. There is one more: a `reissue --public-key` under a policy whose account write pushed nothing removes its
-  marker, although the issue record of the new key is written.
-* It says there is no hint with an issue record that is full past what `mashctl init` raises. That holds only for a key
-  that the account revokes. A staged key that it does not revoke has a hint that moves the file aside.
