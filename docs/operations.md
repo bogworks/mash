@@ -457,12 +457,9 @@ A full inbox drops its oldest mail, read or not, and the server keeps no counter
 
 ### An inbox made anew by hand
 
-`mashctl` never makes an existing endpoint's inbox anew. When you delete the stream with another NATS tool and make it again:
+`mashctl` never makes an existing endpoint's inbox anew. Before you delete the stream with another NATS tool and make it again, stop the sessions and programs that read the inbox.
 
-1. Stop the sessions and programs that read the inbox first.
-2. Start the new stream's numbers above the old ones: set `first_seq` to a number above the old stream's last sequence. When the old stream is gone already, take a number far above any that you have seen. mash counts the numbers left out as mail lost unread, so `mashctl doctor` and `mash status` report a loss for this inbox from then on, though no mail was lost.
-
-An acknowledgement names a message by its number only. If the numbers start at 1 again while a program still runs, its confirmation of an old message can confirm a new one with the same number, and nobody gets that one. The program notices the new inbox by itself, but not before the first such message.
+An acknowledgement names a message by its number only, and the numbers of the new stream start at 1 again. If a program still runs, its confirmation of an old message can confirm a new one with the same number, and nobody gets that one. The program notices the new inbox by itself, but not before the first such message.
 
 ## Limits
 
