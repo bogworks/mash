@@ -142,7 +142,7 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		return nil, notHeld
 	}
 	stream := e.ident.InboxStream()
-	st, err := e.js.Stream(ctx, stream) // before the consumer: one made anew in between is then found in step
+	st, err := e.js.Stream(ctx, stream) // a mailbox made anew between the two reads is not noticed: #3210
 	if err != nil {
 		return nil, fmt.Errorf("mash: inbox stream: %w", err)
 	}

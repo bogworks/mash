@@ -441,8 +441,9 @@ func TestReceiveAfterCloseWithUnconfirmed(t *testing.T) {
 		sendOK(t, other, alice, fmt.Sprint(i), SendOptions{})
 	}
 	var got []*Mail
+	all := within(t, 20*time.Second)
 	for len(got) < 5 {
-		more, err := e.Fetch(within(t, 10*time.Second), 5-len(got))
+		more, err := e.Fetch(all, 5-len(got))
 		if err != nil {
 			t.Fatal(err)
 		}

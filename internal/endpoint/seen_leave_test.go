@@ -383,7 +383,7 @@ func TestReceiveLeavesTheTimestampOfADup(t *testing.T) {
 	g := newRig(t, 0)
 	p := g.hold()
 	g.sendSigned("original", "same-id")
-	time.Sleep(1200 * time.Millisecond) // past the window of the rig's stream
+	time.Sleep(1200 * time.Millisecond) // signed timestamps are whole seconds: the two must differ
 	g.sendSigned("re-send", "same-id")
 	m, err := p.r.Next(ctxFor(t, 10*time.Second))
 	if err != nil {

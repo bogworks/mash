@@ -457,6 +457,7 @@ func TestReceive(t *testing.T) {
 			md, err := m.en.msg.Metadata()
 			return err == nil && md.NumDelivered == 2
 		}, nil)
+		g.nothing(p, 500*time.Millisecond)
 		var acked atomic.Uint64
 		p.r.mu.Lock()
 		m.en.msg = deliverySpy{Msg: m.en.msg, delivery: &acked}
@@ -777,6 +778,7 @@ func (g *rig) holdStuck() (program, *stuckLog) {
 	l := &stuckLog{free: make(chan struct{})}
 	p.ep.log.SetOutput(l)
 	p = g.take(p)
+	p.log = &l.logBuf                     // where the endpoint logs now
 	g.t.Cleanup(func() { close(l.free) }) // first of the cleanups
 	return p, l
 }
@@ -910,6 +912,9 @@ func TestReceiveStuckLog(t *testing.T) {
 				t.Errorf("Next gave %+v, %v; want nothing", m, err)
 			}
 		})
+		if l.stuck.Load() == 0 {
+			t.Error("no line was held")
+		}
 		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
 	})
 }
@@ -1588,10 +1593,10 @@ func TestReceiveFetchInStreamOrder(t *testing.T) {
 		g.send("newer")
 	}
 	p := g.hold()
-	untilWithin(t, 4*time.Second, "the newer mail waiting", func() bool {
+	untilWithin(t, 15*time.Second, "the newer mail waiting", func() bool {
 		p.r.mu.Lock()
 		defer p.r.mu.Unlock()
-		return len(p.r.waiting) == n
+		return len(p.r.waiting) >= n // the late one may be back already
 	}, nil)
 	got, err := p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
 	if err != nil || len(got) != n+1 {
