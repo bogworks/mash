@@ -322,7 +322,7 @@ func TestStatusNotesWaitingMail(t *testing.T) {
 	}
 }
 
-// #3098: an inbox with no consumer has acknowledged nothing, so all it holds is waiting, as inbox counts it.
+// #3098: an inbox with no consumer has acknowledged nothing, so all it holds is waiting.
 func TestStatusNotesWaitingMailWithNoConsumer(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_WAKE_COUNT"] = "1"

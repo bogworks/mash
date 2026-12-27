@@ -52,7 +52,8 @@ func (e *Endpoint) StatusNotes(ctx context.Context, now time.Time) (n Notes) {
 	}
 	n.Lost = ev.Unread
 	n.NewLost = e.untoldLost(streamIdentity(info), ev.Unread)
-	// An inbox with no consumer has acknowledged nothing: every message not refused is waiting, as ReadInbox counts.
+	// An inbox with no consumer has acknowledged nothing: every message on no refused list counts as waiting. ReadInbox
+	// also leaves out forged mail, so this count can be above what it shows (#3239).
 	waiting, floor := int(info.State.Msgs)-len(classes), uint64(0)
 	if ci != nil {
 		waiting, floor = int(ci.NumPending)+ci.NumAckPending, ci.AckFloor.Stream
