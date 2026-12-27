@@ -72,7 +72,16 @@ func (e *Endpoint) verdict() leaseVerdict {
 	if e.nameFree.Load() {
 		return verdictUnknown // the name was free: see receive.go
 	}
-	return e.confirm()
+	v := e.confirm()
+	if v == verdictHeld { // look again: confirm can wait, and the name be found free and taken again meanwhile
+		if e.leaseGone.Load() {
+			return verdictLost
+		}
+		if e.nameFree.Load() {
+			return verdictUnknown
+		}
+	}
+	return v
 }
 
 func (e *Endpoint) confirm() leaseVerdict {
