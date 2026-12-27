@@ -93,13 +93,69 @@ func newCutter(t *testing.T, url string) *cutter {
 	return c
 }
 
+// running says whether some goroutine is in the function.
+func running(function string) bool {
+	buf := make([]byte, 4<<20)
+	return bytes.Contains(buf[:runtime.Stack(buf, true)], []byte(function))
+}
+
 // noneAbandoned waits until no call that was given up is still running.
 func noneAbandoned(t *testing.T) {
 	t.Helper()
-	eventually(t, "no abandoned call", func() bool {
-		buf := make([]byte, 4<<20)
-		return !bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("internal/mash.beside["))
-	})
+	eventually(t, "no abandoned call", func() bool { return !running("internal/mash.beside[") })
+}
+
+// stillHeld checks that the client is still at its first silent address, in the attempt to connect, where it holds its
+// lock: a call that has returned did not wait for it. The client leaves a held connection open when it gives up, so
+// this looks at the client too.
+func stillHeld(t *testing.T, g *cutter) {
+	t.Helper()
+	connecting := running("(*Conn).createConn(") || running("(*Conn).processConnectInit(")
+	if n := g.holds(); n != 1 || !connecting {
+		t.Errorf("the call did not return while the client was held: %d held connections, connecting %v", n, connecting)
+	}
+}
+
+// cutTimeout is the call_timeout of the calls that are cut: time enough to reach the cut.
+const cutTimeout = 5 * time.Second
+
+// heldContext has a deadline far away, and ends as by its deadline when the test closes done.
+type heldContext struct {
+	context.Context
+	deadline time.Time
+	done     chan struct{}
+}
+
+func (c *heldContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func (c *heldContext) Done() <-chan struct{} { return c.done }
+
+func (c *heldContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// endsWhenHeld is a context that ends once the client has been let in at the silent address, where it holds its lock.
+// It ends after 60 s all the same, so that a call that was never cut returns.
+func endsWhenHeld(t *testing.T, g *cutter) context.Context {
+	c := &heldContext{Context: context.Background(), deadline: time.Now().Add(time.Hour), done: make(chan struct{})}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for end := time.Now().Add(60 * time.Second); g.holds() == 0 && time.Now().Before(end); {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+		close(c.done)
+	}()
+	return c
 }
 
 // The connection is cut during the call and the next server says nothing: the client holds its lock, and the call
@@ -111,12 +167,11 @@ func TestCallsCutDuringTheCall(t *testing.T) {
 	answering(t, b, silent)
 
 	// send also checks that the mail is stored once when it is sent again with the Key of the error.
-	send := func(to string) func(*testing.T, *Endpoint, context.Context, string) {
-		return func(t *testing.T, e *Endpoint, ctx context.Context, text string) {
+	send := func(to string) func(*testing.T, *cutter, *Endpoint, context.Context, string) {
+		return func(t *testing.T, g *cutter, e *Endpoint, ctx context.Context, text string) {
 			before := d.mails(t, to)
-			began := time.Now()
 			_, err := e.Send(ctx, to, text, SendOptions{})
-			quickly(t, began)
+			stillHeld(t, g)
 			key := uncertain(t, err, context.DeadlineExceeded)
 			sendOK(t, openOK(t, a), to, text, SendOptions{Key: key})
 			if n := d.mails(t, to) - before; n != 1 {
@@ -124,22 +179,20 @@ func TestCallsCutDuringTheCall(t *testing.T) {
 			}
 		}
 	}
-	who := func(t *testing.T, e *Endpoint, ctx context.Context, _ string) {
-		began := time.Now()
+	who := func(t *testing.T, g *cutter, e *Endpoint, ctx context.Context, _ string) {
 		_, err := e.Who(ctx)
-		quickly(t, began)
+		stillHeld(t, g)
 		wantKind(t, err, ErrUnreachable)
 		// The abandoned load still has the turn.
-		if _, err := e.Who(within(t, 100*time.Millisecond)); err == nil ||
+		if _, err := e.Who(within(t, time.Second)); err == nil ||
 			!strings.Contains(err.Error(), "waited for another Who") {
 			t.Errorf("a second Who: %v", err)
 		}
 	}
-	ask := func(mayHave bool) func(*testing.T, *Endpoint, context.Context, string) {
-		return func(t *testing.T, e *Endpoint, ctx context.Context, _ string) {
-			began := time.Now()
+	ask := func(mayHave bool) func(*testing.T, *cutter, *Endpoint, context.Context, string) {
+		return func(t *testing.T, g *cutter, e *Endpoint, ctx context.Context, _ string) {
 			_, err := e.Ask(ctx, peer, "x")
-			quickly(t, began)
+			stillHeld(t, g)
 			wantKind(t, err, ErrUnreachable)
 			if strings.Contains(err.Error(), mayHaveIt) != mayHave {
 				t.Errorf("%q: may the other side have the prompt: want %v", err, mayHave)
@@ -150,7 +203,7 @@ func TestCallsCutDuringTheCall(t *testing.T) {
 		name, mark string
 		// Ask keeps to no time limit of its own once it has read the record.
 		onlyWithDeadline bool
-		call             func(*testing.T, *Endpoint, context.Context, string)
+		call             func(*testing.T, *cutter, *Endpoint, context.Context, string)
 	}{
 		// The record of the own address was read at Open: what is cut here is the publish.
 		{name: "Send, the publish", mark: "HPUB", call: send(alice)},
@@ -173,18 +226,18 @@ func TestCallsCutDuringTheCall(t *testing.T) {
 				g := newCutter(t, d.env.URL)
 				through := a
 				through.Servers = g.urls
-				through.openTimeout = 5 * time.Second // the client's connect timeout
+				through.openTimeout = time.Minute // the client's connect timeout: longer than any call here
 				if !deadline {
-					through.callTimeout = 200 * time.Millisecond
+					through.callTimeout = cutTimeout
 				}
 				e := openOK(t, through)
 				t.Cleanup(func() { g.set(gateRefuses) }) // before Close, which waits for that lock
 				ctx := context.Background()
 				if deadline {
-					ctx = within(t, 200*time.Millisecond)
+					ctx = endsWhenHeld(t, g)
 				}
 				g.mark.Store(&c.mark)
-				c.call(t, e, ctx, name)
+				c.call(t, g, e, ctx, name)
 				if g.mark.Load() != nil {
 					t.Fatal("never cut")
 				}
