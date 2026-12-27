@@ -179,3 +179,38 @@ func TestStatusLostRecordDamaged(t *testing.T) {
 		t.Fatalf("after serve status says %d, want %d", got, all)
 	}
 }
+
+// The number the server shows can fall, as a redelivery counts as a delivery. serve lowers the told number with it,
+// so that a later loss is told.
+func TestStatusLostNumberThatFell(t *testing.T) {
+	w := newWorld(t, "a")
+	smallInbox(t, w)
+	start := time.Now()
+	w.floodOrdinary(t, "a", 200)
+	serveAt(t, w, start, recorded)
+	p := filepath.Join(spoolOf(w.env["a"]).Dir, "lost-told")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a record told when the number was higher than it is now
+	higher := lostIn(t, w, "--detail") + 1000
+	line := fmt.Sprintf("%s %d %d 0\n", strings.Fields(string(b))[0], higher, higher)
+	if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var told int
+	serveAt(t, w, start, func(f []string) bool {
+		if !expired(f) {
+			return false
+		}
+		told, err = strconv.Atoi(f[1])
+		return err == nil && told < higher
+	})
+	w.floodOrdinary(t, "a", 200)
+	all := lostIn(t, w, "--detail")
+	if got := lostIn(t, w); all <= told || got != all-told {
+		t.Fatalf("after new loss status says %d, want %d (lifetime %d, told %d)", got, all-told, all, told)
+	}
+}

@@ -95,6 +95,9 @@ func (e *Endpoint) recordLost(ctx context.Context) bool {
 	if !r.since.IsZero() && now.Sub(r.since) >= LostTold {
 		r.base, r.since = r.count, time.Time{}
 	}
+	if n < r.base { // a redelivery counts as a delivery, so the number can fall
+		r = lostRecord{base: n, count: n}
+	}
 	if n > r.count {
 		r.count, r.since = n, now
 	}

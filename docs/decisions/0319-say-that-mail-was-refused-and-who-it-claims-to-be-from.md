@@ -49,8 +49,8 @@ Chosen option: "Name the claimed sender, marked as a claim".
 * Bad, because a session that stays idle is not told until it runs again.
 * Bad, because the 7 days for removed mail run from when `serve` saw it, not from when it was removed, and start again
   for all of the untold number each time it rises.
-* Bad, because the lower bound can fall when mail is delivered again. Then new loss shows only once the number passes
-  the one already told.
+* Bad, because the lower bound can fall when mail is delivered again. `serve` lowers the told number to it when it
+  looks, so only loss that comes before that look can go untold.
 * Bad, because a message refused after a higher-numbered one was already announced gets no notice. It is still counted
   by `mash status` and stands in the inbox.
 
