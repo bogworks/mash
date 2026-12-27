@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // A supplied key that the run which held the lock cancelled is not signed by the run that waited for it.
@@ -130,6 +134,47 @@ func TestEndpointStoppedReissueWithItsStagedKeyMovedAsideEnds(t *testing.T) {
 		_, se, code = followHint(t, h, hintLine(t, se))
 	}
 	if code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
+		t.Fatalf("after the hints: %d %q", code, se)
+	}
+}
+
+// A reissue --out that changed the key and cannot back up the file at the output path does not say to remove it: the
+// same command runs again, and the hints it leads to keep the file.
+func TestEndpointReissueThatCannotBackUpSaysNoRemove(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("nobak")
+	h.seed(a)
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "n.join")
+	mustWrite(t, out, []byte("keep me\n"))
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev; os.Chmod(dir, 0o700) })
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		res, err := prev(ctx, d, a, pub)
+		if cerr := os.Chmod(dir, 0o500); cerr != nil {
+			t.Fatal(cerr)
+		}
+		return res, err
+	}
+	args := []string{"endpoint", "reissue", a.String(), "--out", out}
+	_, se, code := h.run(args...)
+	if code != 1 || hintLine(t, se) != "mashctl "+strings.Join(args, " ") {
+		t.Fatalf("%d %q", code, se)
+	}
+	enrollReissue = prev
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_, se, code = followHint(t, h, hintLine(t, se))
+		if code == 0 {
+			break
+		}
+	}
+	if code != 0 || !gone(t, out+".pending") || string(mustRead(t, out+".old")) != "keep me\n" {
 		t.Fatalf("after the hints: %d %q", code, se)
 	}
 }

@@ -1542,15 +1542,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written%s", outPath, addr, outPath, oldFileNote(bak)), again: true}
 	}
 	if werr != nil {
-		joinHint := ""
-		if r.join {
-			joinHint = fmt.Sprintf("remove %s or choose another --out", outPath)
-		}
 		kept := ""
 		if makeKey {
 			kept = fmt.Sprintf("; the new key is kept in %s", pending)
 		}
-		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("endpoint %s was reissued but %s was not written (%v)%s%s", addr, outPath, werr, kept, oldFileNote(bak)), again: true, hint: joinHint}
+		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("endpoint %s was reissued but %s was not written (%v)%s%s", addr, outPath, werr, kept, oldFileNote(bak)), again: true}
 	}
 	// enroll.Reissue released the server's name lock before the file was written, and the lock above is local to this
 	// host: a run on another host may have changed the key since. Read the record again and compare.
