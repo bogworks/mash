@@ -642,11 +642,12 @@ func (e *Endpoint) tellUnread(h sap.SenderHeader) bool {
 }
 
 // reloadSender reads the directory record of the endpoint a message's sender header names, bypassing the cached
-// directory, and installs it when it is the record of the header's key. It reports whether the cache changed, and in
-// unread why there is no answer: the read failed, or full loads overtook it in every round.
-func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, unread error) {
+// directory, and installs it when it is the record of the header's key. It reports whether the cache changed; in name
+// whom the cache held for that key just then, "" when nobody or the read found nothing; and in unread why there is no
+// answer: the read failed, or full loads overtook it in every round.
+func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, name string, unread error) {
 	if h.Name == "" || h.User == "" || !storedmsg.Name(h.Name) {
-		return false, nil
+		return false, "", nil
 	}
 	// A lookup that found nothing for this (name, key) is not repeated for one directory poll interval, one that failed
 	// for unreadLookupFor. The memory of them is bounded: a full table evicts its oldest, never refusing a lookup.
@@ -654,7 +655,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, unread error)
 	e.mu.Lock()
 	if f, ok := e.failedLookups[fail]; ok && time.Now().Before(f.until) {
 		e.mu.Unlock()
-		return false, f.unread
+		return false, "", f.unread
 	}
 	if len(e.failedLookups) >= maxFailedLookups {
 		// Full: expired entries go, and if none had expired the oldest (the earliest to expire) makes room, so a
@@ -690,6 +691,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, unread error)
 			return keys
 		}
 		changed = e.installSender(h.Name, r)
+		name = e.byUser[h.User] // now: a full load that listed before the sender was added can drop it again
 		return nil
 	})
 	if len(open) > 0 {
@@ -706,9 +708,9 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, unread error)
 			e.failedLookups = map[string]failedLookup{}
 		}
 		e.failedLookups[fail] = failedLookup{until: time.Now().Add(hold), unread: unread, told: e.failedLookups[fail].told}
-		return false, unread
+		return false, "", unread
 	}
-	return changed, nil
+	return changed, name, nil
 }
 
 // installSender installs the record reloadSender read for name, and reports whether the cache changed. The caller

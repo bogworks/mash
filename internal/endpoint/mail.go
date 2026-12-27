@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -108,6 +109,9 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 	return from, trust, h, ok
 }
 
+// lookedUpHook, set only by tests, runs after classifyRead looked a sender up and before it goes on.
+var lookedUpHook atomic.Pointer[func()]
+
 // classifyRead is classify. unread is why the sender's record could not be read: unknown-signer is then no verdict.
 func (e *Endpoint) classifyRead(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool, unread error) {
 	h, trust = sapsdk.VerifyStored(values, subject, data)
@@ -125,11 +129,17 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 	if name == "" || (h.Name != "" && h.Name != name) {
 		// The directory cache may predate the sender (it is re-read every DirectoryPoll): read that one record now,
 		// once, before the message is called unknown-signer and, by default, dropped for good.
-		// Looked up again also when it changed nothing: a load may have installed the sender meanwhile.
-		_, unread = e.reloadSender(h)
-		e.mu.RLock()
-		name = e.byUser[h.User]
-		e.mu.RUnlock()
+		// What the look-up found counts, also when a load drops it again. With nothing found the cache is asked again: a
+		// load may have installed the sender meanwhile.
+		_, name, unread = e.reloadSender(h)
+		if hp := lookedUpHook.Load(); hp != nil {
+			(*hp)()
+		}
+		if name == "" {
+			e.mu.RLock()
+			name = e.byUser[h.User]
+			e.mu.RUnlock()
+		}
 	}
 	if name == "" || (h.Name != "" && h.Name != name) {
 		return shownName(h), sap.TrustUnknownSigner, h, true, unread
