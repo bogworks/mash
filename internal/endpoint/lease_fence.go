@@ -49,12 +49,21 @@ type liveLease struct {
 	get func(ctx context.Context, key string) (jetstream.KeyValueEntry, error)
 }
 
+// heldLease is what is held: the lease bucket, the channel closed when the lease's goroutines end (another one each time
+// the name is taken) and what marks the lease lost. A goroutine that does not own the taking of the name reads the
+// three only here.
+func (e *Endpoint) heldLease() (kv jetstream.KeyValue, done chan struct{}, lose func(error)) {
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	return e.leaseKV, e.leaseDone, e.loseOwn
+}
+
 // verdict is the live state of the lease that lets this endpoint deliver and acknowledge mail.
 func (e *Endpoint) verdict() leaseVerdict {
 	if e.leaseGone.Load() {
 		return verdictLost
 	}
-	if e.leaseKV == nil {
+	if kv, _, _ := e.heldLease(); kv == nil {
 		return verdictHeld // no lease bucket (not a serving endpoint): nothing to confirm
 	}
 	if e.nameFree.Load() {
@@ -69,7 +78,8 @@ func (e *Endpoint) confirm() leaseVerdict {
 	if e.live.res != 0 && time.Since(e.live.at) < leaseConfirmFor {
 		return e.live.res
 	}
-	v := e.readKey(e.key, e.loseOwn)
+	_, _, lose := e.heldLease()
+	v := e.readKey(e.key, lose)
 	if v != verdictLost {
 		e.live.res, e.live.at = v, time.Now()
 	}
@@ -81,7 +91,11 @@ func (e *Endpoint) readKey(key string, lose func(error)) leaseVerdict {
 	defer cancel()
 	get := e.live.get
 	if get == nil {
-		get = func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) { return e.leaseKV.Get(ctx, key) }
+		kv, _, _ := e.heldLease() // once: the name may be given up meanwhile
+		if kv == nil {
+			return verdictUnknown
+		}
+		get = func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) { return kv.Get(ctx, key) }
 	}
 	cur, err := get(ctx, key)
 	if err != nil {
@@ -173,8 +187,8 @@ func (e *Endpoint) AwaitTakeover(ctx context.Context) error {
 		var lostErr error
 		lose := func(err error) {
 			lostErr = err
-			if e.loseOwn != nil {
-				e.loseOwn(err)
+			if _, _, own := e.heldLease(); own != nil {
+				own(err)
 			}
 		}
 		switch e.readKey(e.key, lose) {

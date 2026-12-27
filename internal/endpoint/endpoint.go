@@ -149,6 +149,7 @@ type Endpoint struct {
 	// also change what a Run still winding down does. A lease taken later has its own leaseDone, so nothing resets it.
 	givenUp atomic.Pointer[chan struct{}]
 	// confirms holds, under confirmMu, the context of each Confirm in progress, by the channel closed when it returns.
+	// confirmMu also guards every write of leaseKV, leaseDone and loseOwn, and the reads of them that heldLease makes.
 	confirmMu sync.Mutex
 	confirms  map[chan struct{}]context.Context
 	runCtx    atomic.Pointer[context.Context] // the Run in progress, see serveCtx
@@ -725,7 +726,7 @@ func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV = nil
+		e.setLeaseKV(nil)
 		e.setSession(SessionIdent{})
 		return err
 	}
@@ -766,10 +767,17 @@ func (e *Endpoint) dropLease() {
 	if e.giveUpLease != nil {
 		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
 	}
-	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+	e.setLeaseKV(nil)
+	e.leaseCancel, e.leaseLost = nil, nil
 	e.setSession(SessionIdent{})
 	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
+}
+
+func (e *Endpoint) setLeaseKV(kv jetstream.KeyValue) {
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	e.leaseKV = kv
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -820,7 +828,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			return fmt.Errorf("mash: lease bucket: %w", err)
 		}
 	}
-	e.leaseKV = kv
+	e.setLeaseKV(kv)
 	// Each attempt is stamped with the time just before its write; the stamp of the write that wins is kept as the
 	// serve's start (started), so a slow or retried write does not use up the start window before the lease is held.
 	stamped := func(do func(wctx context.Context, val []byte) (uint64, error)) func(wctx context.Context) (uint64, error) {
@@ -961,7 +969,11 @@ func (e *Endpoint) writeRefused(err error) bool {
 func (e *Endpoint) dropOwnLease() {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 	defer cancel()
-	cur, err := e.leaseKV.Get(ctx, e.key)
+	kv, _, _ := e.heldLease() // a Receiver calls this too
+	if kv == nil {
+		return
+	}
+	cur, err := kv.Get(ctx, e.key)
 	if err != nil || cur == nil {
 		return
 	}
@@ -969,7 +981,7 @@ func (e *Endpoint) dropOwnLease() {
 	if json.Unmarshal(cur.Value(), &lv) != nil || lv.Instance != e.instance {
 		return
 	}
-	_ = e.leaseKV.Delete(ctx, e.key, jetstream.LastRevision(cur.Revision()))
+	_ = kv.Delete(ctx, e.key, jetstream.LastRevision(cur.Revision()))
 }
 
 // keepLease refreshes the lease from the moment it is taken until Close, so a
@@ -980,7 +992,7 @@ func (e *Endpoint) keepLease() {
 	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
 	done, lost := make(chan struct{}), make(chan error, 1)
 	kv := e.leaseKV // DropName sets the field to nil
-	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, done, lost
+	e.leaseCancel, e.leaseLost = cancel, lost
 	var mu sync.Mutex // so that no loss is stored once givenUp is set
 	givenUp := false
 	e.giveUpLease = func() {
@@ -1005,7 +1017,9 @@ func (e *Endpoint) keepLease() {
 		}
 		cancel()
 	}
-	e.loseOwn = lose
+	e.confirmMu.Lock()
+	e.leaseDone, e.loseOwn = done, lose
+	e.confirmMu.Unlock()
 	renew := make(chan struct{}, 1)
 	e.receiveMu.Lock()
 	e.loss, e.renew, e.receivable = told, renew, told

@@ -248,7 +248,8 @@ func (r *Receiver) step() {
 		}
 		return
 	}
-	if e.readKey(e.key, e.loseOwn) != verdictHeld {
+	_, _, lose := e.heldLease()
+	if e.readKey(e.key, lose) != verdictHeld {
 		r.renewNow()
 		return
 	}
@@ -263,7 +264,7 @@ func (r *Receiver) step() {
 		return
 	}
 	// The name may have run out just after it was read, and Info may then count another's deliveries.
-	if !free && (e.readKey(e.key, e.loseOwn) != verdictHeld || e.nameFree.Load()) {
+	if !free && (e.readKey(e.key, lose) != verdictHeld || e.nameFree.Load()) {
 		return
 	}
 	r.mu.Lock()
@@ -311,13 +312,14 @@ func (r *Receiver) startPull() error {
 func (r *Receiver) giveUp() {
 	e := r.e
 	r.giveBack()
+	_, done, lose := e.heldLease()
 	e.leaseCancel() // no refresh may take the name again
 	select {
-	case <-e.leaseDone:
+	case <-done:
 	case <-time.After(leaseStopWait):
 	}
 	e.dropOwnLease()
-	e.loseOwn(&LeaseLostError{Key: e.key})
+	lose(&LeaseLostError{Key: e.key})
 }
 
 // endPull tells the pull loop to end. What it has received is still handled.

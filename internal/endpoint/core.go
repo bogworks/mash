@@ -46,7 +46,8 @@ func (e *Endpoint) logUnshown(done, record string, seq uint64, sender, reason st
 // lease check of the commands' own acknowledgements lets such an endpoint through, so it is not enough here.
 // Giving the lease up waits for a Confirm in progress (awaitConfirms).
 func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
-	if e.leaseKV == nil {
+	kv, held, _ := e.heldLease() // the lease this call may acknowledge for, and no later one
+	if kv == nil || held == nil {
 		return fmt.Errorf("mash: %s does not hold its name; the message is not acknowledged", e.Display())
 	}
 	// Listed before the check: a Confirm that passes it is one stopLease sees, or one that sees the lease given up.
@@ -63,8 +64,12 @@ func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
 		e.confirmMu.Unlock()
 		close(done)
 	}()
+	stillHeld := func() bool {
+		kv, done, _ := e.heldLease()
+		return kv != nil && done == held && !e.givenUpLease(done)
+	}
 	// Asked again after mayAck: its read of the lease can outlast the wait of the one giving the lease up.
-	if e.givenUpLease() || !e.mayAck(pending{}) || e.givenUpLease() {
+	if !stillHeld() || !e.mayAck(pending{}) || !stillHeld() {
 		return fmt.Errorf("mash: %s's name is not confirmed held; the message is not acknowledged", e.Display())
 	}
 	return m.DoubleAck(ctx)
@@ -89,8 +94,8 @@ func (e *Endpoint) awaitConfirms() {
 	}
 }
 
-// givenUpLease reports whether stopLease has given up the lease last taken.
-func (e *Endpoint) givenUpLease() bool {
+// givenUpLease reports whether stopLease has given up the lease whose channel is lease.
+func (e *Endpoint) givenUpLease(lease chan struct{}) bool {
 	done := e.givenUp.Load()
-	return done != nil && *done == e.leaseDone
+	return done != nil && *done == lease
 }
