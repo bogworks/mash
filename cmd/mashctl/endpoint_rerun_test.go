@@ -51,6 +51,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 			named      bool // the directory names the key
 		}{
 			{"create", "creds", true, true},
+			{"create", "join", true, true},
 			{"create", "join", true, false},
 			{"create", "public-key", false, false},
 			{"create", "public-key", false, true},
@@ -135,6 +136,9 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				}
 				if got := h.issueRevision(pub); got != rev {
 					t.Errorf("an issue record was written: %d, was %d", got, rev)
+				}
+				if _, found := h.record(a); c.verb == "create" && !c.named && found {
+					t.Error("a directory record was written")
 				}
 				if got := epSnapshot(t, h, h.dir, dir); got != before {
 					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
@@ -368,6 +372,7 @@ func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
 				}
 			}
 			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			rev := h.issueRevision(pub)
 			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
 				t.Fatalf("dry run: %d %q %q", code, so, se)
 			}
@@ -382,8 +387,9 @@ func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Equal(got, was) == renews {
-				t.Errorf("replaced: %v, want %v", !bytes.Equal(got, was), renews)
+			// a new signature in the same second has the same bytes: the issue record tells that nothing was signed
+			if signed := h.issueRevision(pub) != rev; bytes.Equal(got, was) == renews || signed != renews {
+				t.Errorf("replaced: %v, signed: %v, want %v", !bytes.Equal(got, was), signed, renews)
 			}
 			uc := userJWTOf(t, out)
 			if uc.Subject != pub || uc.Name != a.String() || (renews && uc.IssuedAt <= cutoff.Unix()) {
@@ -419,8 +425,9 @@ func TestEndpointReissuePublicKeyReplacesOnlyTheFileItSaw(t *testing.T) {
 	}
 }
 
-// A file at --out is only ever replaced when the marker names the key and the address, the file holds a credential of
-// both, and the key is still the endpoint's. Any other file is refused, and nothing changes.
+// Beside the marker, a file at --out is only ever replaced when the marker names the key and the address, the file holds
+// a credential of both, and the key is still the endpoint's. Any other file is refused, and nothing changes. With no
+// .pending file the file there is not refused: it is backed up and replaced (ADR 0296).
 func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -538,8 +545,23 @@ func TestEndpointFinishedRerunCancelsALostKey(t *testing.T) {
 			if !w.accepts(creds) {
 				t.Fatal("the lost revocation did not bring the credential back")
 			}
+			kv, err := w.signed(store.IssuedBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision := func() uint64 {
+				e, err := kv.Get(w.ctx, cur)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e.Revision()
+			}
+			rev := revision()
 			if r := w.run(args...); r.code != 0 || !strings.Contains(r.out, reissueAgainLine) {
 				t.Errorf("%d %q %q", r.code, r.out, r.errs)
+			}
+			if got := revision(); got != rev {
+				t.Errorf("the key was signed again: revision %d, was %d", got, rev)
 			}
 			got, err := os.ReadFile(out)
 			if err != nil || !bytes.Equal(got, was) || w.accepts(creds) || w.key(againAlice) != cur || !gone(t, out+".pending") {
@@ -583,9 +605,10 @@ func keptRun(t *testing.T, h *fleetEnv, a sap.Address, staged bool) (args []stri
 
 // nameLockFree reports whether the name's lock of a can be taken now.
 func nameLockFree(h *fleetEnv, a sap.Address) bool {
+	adm := h.adminOf() // connected first: the time is for the lock alone
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	return h.adminOf().WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
+	return adm.WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
 }
 
 // A renewal that ends after the rerun first read the revocations, and before it decides to keep the join file, has
@@ -787,8 +810,13 @@ func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				pub := userJWTOf(t, out).Subject
+				rev := h.issueRevision(pub)
 				if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
 					t.Fatalf("%d %q %q", code, so, se)
+				}
+				if got := h.issueRevision(pub); got != rev {
+					t.Errorf("the key was signed again: revision %d, was %d", got, rev)
 				}
 				if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, was) {
 					t.Errorf("the join file changed (%v)", err)
@@ -884,11 +912,13 @@ func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
 		t.Fatal("the marker is gone")
 	}
 	was := mustRead(t, out)
+	pub := userJWTOf(t, out).Subject
+	rev := h.issueRevision(pub)
 	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
-	if !bytes.Equal(mustRead(t, out), was) {
-		t.Error("the join file changed")
+	if !bytes.Equal(mustRead(t, out), was) || h.issueRevision(pub) != rev {
+		t.Error("the join file changed, or the key was signed again")
 	}
 	if got := bakFiles(t, out); len(got) != 1 {
 		t.Errorf("backups: %v", got)
