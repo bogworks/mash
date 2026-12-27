@@ -544,3 +544,35 @@ func TestEndpointKeptNoteKeepsPathsWhole(t *testing.T) {
 		}
 	}
 }
+
+// The same when the last room is taken after the reissue has looked, so that the write is what refuses.
+func TestEndpointLastRoomTakenAfterTheLookMovesTheCredsAsideToo(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("lastroom")
+	h.seed(a)
+	args := []string{"endpoint", "reissue", a.String()}
+	if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	staged := userOf(t, h, a)
+	for h.issuedHistory0(staged) < store.IssuedMinHistory-2 {
+		h.recordAt(a, staged, time.Now().Add(-time.Hour))
+	}
+	h.unmarkIssuedStream()
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev })
+	ran := false
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		ran = true
+		h.recordAt(a, staged, time.Now().Add(-time.Hour))
+		return prev(ctx, d, a, pub)
+	}
+	_, se, code := h.run(args...)
+	enrollReissue = prev
+	if !ran || code != 1 || !strings.Contains(squeezed(se), squeezed("move that file and "+h.creds(a)+" aside")) {
+		t.Fatalf("%d %q, seam ran %v", code, se, ran)
+	}
+	if _, se, code = followHint(t, h, hintLine(t, se)); code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
+		t.Fatalf("after the hint: %d %q", code, se)
+	}
+}

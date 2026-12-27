@@ -1562,6 +1562,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				did := strings.Join(strings.Fields(reissueAgain("this run cancelled", n, addr.String(), "accepted")), " ")
 				f.detail = strings.Replace(f.detail, "nothing was changed", did, 1)
 			}
+			r.bothAside(f, addr, pending, makeKey) // a resumed rotation: the creds file may hold the key before
 			return "", 0, nil, f
 		}
 		if ref, ok := epRefusalOf(err); ok {
