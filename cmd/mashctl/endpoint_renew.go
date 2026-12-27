@@ -933,10 +933,16 @@ func (r *renewRun) cancelOld(ctx context.Context, res renewResult, push reissueP
 func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res renewResult, push reissuePush) (int, error) {
 	addr := r.addr
 	again := r.hint("renew")
+	// cut is true when the lock was lost while a step ran: that step may have reached servers, and the command that has the
+	// lock now may have cancelled the old credential.
+	cut := func() bool { return errors.Is(context.Cause(ctx), admin.ErrLockLost) }
 	unread := func(err error) error {
 		old := "the old one is not cancelled"
-		if errors.Is(err, admin.ErrLockLost) { // the command that has the lock now may have cancelled it
+		switch {
+		case errors.Is(err, admin.ErrLockLost): // the command that has the lock now may have cancelled it
 			old = "this run did not cancel the old one"
+		case cut():
+			old, err = "this run could not confirm that the old one is cancelled", context.Cause(ctx)
 		}
 		return cliframe.Failf("%s uses the new credential, but %s: %s; run the same command again", addr, old, config.Clean(admin.RewordUnavailable(err.Error()))).
 			WithHint(again).WithWrap()
@@ -997,7 +1003,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		// l.Check is the last step before the push: a lost lock pushes nothing.
 		err := push(ctx, []string{res.pub}, at, l.Check)
 		switch {
-		case errors.Is(err, admin.ErrLockLost):
+		case !policyRenewCancelled(err) && (errors.Is(err, admin.ErrLockLost) || err != nil && cut()):
 			return 0, unread(err)
 		case err != nil:
 			return 0, policyRenewError(addr, err, operatorKeyFile(r.cfg, r.env), again)
@@ -1016,7 +1022,8 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		// Running renew again cannot help: the server refuses the new credential too.
 		return 0, r.keyRevoked(ctx, cliframe.Failf("%s uses the new credential, but a server holds a later revocation of its key, dated %s, so the new one is refused there; nothing was pushed", addr, later.Held.Format(time.RFC3339)).WithWrap())
 	}
-	if errors.Is(err, admin.ErrLockLost) { // checked right before the push: nothing was pushed
+	// The check right before the push refused, or the lock was lost during it.
+	if errors.Is(err, admin.ErrLockLost) || err != nil && cut() {
 		return 0, unread(err)
 	}
 	if err != nil {

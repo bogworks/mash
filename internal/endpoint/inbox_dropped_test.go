@@ -220,12 +220,12 @@ func TestReadInboxAndWakeCountOlderDroppedMailOnce(t *testing.T) {
 	if r.State.Total != 251 || r.State.Waiting != 251 || r.NewUrgent != 1 || r.Partial {
 		t.Fatalf("total %d, waiting %d, urgent %d, partial %v: want 251, 251, 1, false", r.State.Total, r.State.Waiting, r.NewUrgent, r.Partial)
 	}
-	rd, ok := a.waitingNow(time.Now())
-	if !ok || rd.waiting != r.State.Waiting || !rd.dropped[2] {
+	rd, ok := a.holding().WaitingNow(time.Now())
+	if !ok || rd.Waiting != r.State.Waiting || !rd.Dropped[2] {
 		t.Fatalf("wake reading %+v (ok %v), inbox count %d", rd, ok, r.State.Waiting)
 	}
-	if !rd.oldest.Equal(r.State.OldestWaiting) {
-		t.Fatalf("wake oldest %v, inbox oldest %v", rd.oldest, r.State.OldestWaiting)
+	if !rd.Oldest.Equal(r.State.OldestWaiting) {
+		t.Fatalf("wake oldest %v, inbox oldest %v", rd.Oldest, r.State.OldestWaiting)
 	}
 }
 
@@ -312,37 +312,37 @@ func TestBacklogWakeDecidesOnTheInboxCountAndRecountsAfterAMinute(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(ep.Close)
-	ep.delivery.spool, ep.delivery.wakeStart = &r.sp, r.now
+	ep.delivery.Spool, ep.delivery.WakeStart = &r.sp, r.now
 	for n := uint64(1); n <= 4; n++ { // all four held, as serve holds them
-		r.h.msgs[spool.Ref{Seq: n}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+		r.h.Msgs[spool.Ref{Seq: n}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
 	}
 	r.e = ep
 	var line string
 	var meta map[string]string
 	check := func(d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.wakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, delivery.HooklessNone)
+		ep.holding().WakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, delivery.HooklessNone)
 	}
-	check(wakeCooldown) // starts the read in the background: this tick is skipped
-	if line != "" || !ep.delivery.wakeNoAt.IsZero() {
+	check(delivery.WakeCooldown) // starts the read in the background: this tick is skipped
+	if line != "" || !ep.delivery.WakeNoAt.IsZero() {
 		t.Fatalf("decided before the reading was in: %q", line)
 	}
 	waitWakeRead(t, ep)
 	check(0) // four held, the inbox counts three: not a backlog
-	if line != "" || ep.delivery.wakeNoAt.IsZero() {
+	if line != "" || ep.delivery.WakeNoAt.IsZero() {
 		t.Fatalf("woke on a count of three, or did not record the no: %q", line)
 	}
 	for n := uint64(5); n <= 6; n++ { // two more arrive, held as serve holds them: the count would now say five
 		if _, err := cc.Send(ctx, tdot("a"), "from c", 0); err != nil {
 			t.Fatal(err)
 		}
-		r.h.msgs[spool.Ref{Seq: n}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+		r.h.Msgs[spool.Ref{Seq: n}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
 	}
 	check(10 * time.Second)
 	if line != "" {
 		t.Fatalf("read again inside wakeRecount: %q", line)
 	}
-	check(wakeRecount) // the reading is stale: a new read starts
+	check(delivery.WakeRecount) // the reading is stale: a new read starts
 	waitWakeRead(t, ep)
 	check(0)
 	if line == "" {
@@ -360,9 +360,9 @@ func TestBacklogWakeDecidesOnTheInboxCountAndRecountsAfterAMinute(t *testing.T) 
 func waitWakeRead(t *testing.T, e *Endpoint) {
 	t.Helper()
 	for i := 0; i < 2000; i++ {
-		e.delivery.wakeMu.Lock()
-		busy := e.delivery.wakeInFlight
-		e.delivery.wakeMu.Unlock()
+		e.delivery.WakeMu.Lock()
+		busy := e.delivery.WakeInFlight
+		e.delivery.WakeMu.Unlock()
 		if !busy {
 			return
 		}
@@ -372,9 +372,9 @@ func waitWakeRead(t *testing.T, e *Endpoint) {
 }
 
 // stubWakeRead replaces the wake's read on e, before its first tick; the stub counts its calls.
-func stubWakeRead(e *Endpoint, fn func(n int) (waitingReading, bool)) *atomic.Int32 {
+func stubWakeRead(e *Endpoint, fn func(n int) (delivery.WaitingReading, bool)) *atomic.Int32 {
 	var calls atomic.Int32
-	e.delivery.wakeRead = func(time.Time) (waitingReading, bool) { return fn(int(calls.Add(1))) }
+	e.delivery.WakeRead = func(time.Time) (delivery.WaitingReading, bool) { return fn(int(calls.Add(1))) }
 	return &calls
 }
 
@@ -390,14 +390,14 @@ func connectedRig(t *testing.T, count, held int) (*backlogRig, func(deliver Deli
 		t.Fatal(err)
 	}
 	t.Cleanup(ep.Close)
-	ep.delivery.spool, ep.delivery.wakeStart = &r.sp, r.now
+	ep.delivery.Spool, ep.delivery.WakeStart = &r.sp, r.now
 	for n := uint64(1); n <= uint64(held); n++ {
-		r.h.msgs[spool.Ref{Seq: n}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+		r.h.Msgs[spool.Ref{Seq: n}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: n, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
 	}
 	r.e = ep
 	return r, func(deliver Deliverer, d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.wakeBacklog(deliver, r.h, delivery.HooklessNone)
+		ep.holding().WakeBacklog(deliver, r.h, delivery.HooklessNone)
 	}
 }
 
@@ -405,16 +405,16 @@ func connectedRig(t *testing.T, count, held int) (*backlogRig, func(deliver Deli
 // on every tick but after wakeRecount.
 func TestBacklogAllHeldDroppedDoesNotReadEveryTick(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: 9, oldest: time.Now(), dropped: map[uint64]bool{1: true, 2: true, 3: true, 4: true}}, true
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 9, Oldest: time.Now(), Dropped: map[uint64]bool{1: true, 2: true, 3: true, 4: true}}, true
 	})
 	woke := false
 	deliver := func(string, map[string]string) error { woke = true; return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
-	if woke || r.e.delivery.wakeNoAt.IsZero() {
-		t.Fatalf("woke %v, wakeNoAt %v: want no wake and the no recorded", woke, r.e.delivery.wakeNoAt)
+	if woke || r.e.delivery.WakeNoAt.IsZero() {
+		t.Fatalf("woke %v, wakeNoAt %v: want no wake and the no recorded", woke, r.e.delivery.WakeNoAt)
 	}
 	for range 20 {
 		check(deliver, 250*time.Millisecond)
@@ -423,13 +423,13 @@ func TestBacklogAllHeldDroppedDoesNotReadEveryTick(t *testing.T) {
 	if n := calls.Load(); n != 1 || woke {
 		t.Fatalf("reads %d, woke %v: want 1 and no wake", n, woke)
 	}
-	check(deliver, wakeRecount)
+	check(deliver, delivery.WakeRecount)
 	waitWakeRead(t, r.e)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("reads %d after wakeRecount with the held set unchanged: want 1", n)
 	}
-	r.h.msgs[spool.Ref{Seq: 5}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: 5, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
-	check(deliver, wakeRecount) // a new arrival: the held set changed, counted again
+	r.h.Msgs[spool.Ref{Seq: 5}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: 5, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+	check(deliver, delivery.WakeRecount) // a new arrival: the held set changed, counted again
 	waitWakeRead(t, r.e)
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("reads %d after the held set changed: want 2", n)
@@ -439,14 +439,16 @@ func TestBacklogAllHeldDroppedDoesNotReadEveryTick(t *testing.T) {
 // A failed deliver records the no too, so the retry waits for wakeRecount and is not repeated every tick.
 func TestBacklogDeliverFailureSetsWakeNoAt(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
-	stubWakeRead(r.e, func(int) (waitingReading, bool) { return waitingReading{waiting: 9, oldest: time.Now()}, true })
+	stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 9, Oldest: time.Now()}, true
+	})
 	fails := 0
 	deliver := func(string, map[string]string) error { fails++; return errors.New("down") }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
-	if fails != 1 || r.e.delivery.wakeNoAt.IsZero() {
-		t.Fatalf("deliveries %d, wakeNoAt %v: want 1 and set", fails, r.e.delivery.wakeNoAt)
+	if fails != 1 || r.e.delivery.WakeNoAt.IsZero() {
+		t.Fatalf("deliveries %d, wakeNoAt %v: want 1 and set", fails, r.e.delivery.WakeNoAt)
 	}
 	check(deliver, 250*time.Millisecond)
 	if fails != 1 {
@@ -458,12 +460,12 @@ func TestBacklogDeliverFailureSetsWakeNoAt(t *testing.T) {
 // shown, not over, no wake.
 func TestBacklogPartialReadingFiltersHeldByItsDroppedSet(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
-	stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{dropped: map[uint64]bool{1: true}}, false
+	stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Dropped: map[uint64]bool{1: true}}, false
 	})
 	woke := false
 	deliver := func(string, map[string]string) error { woke = true; return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
 	if woke {
@@ -474,15 +476,15 @@ func TestBacklogPartialReadingFiltersHeldByItsDroppedSet(t *testing.T) {
 // A dropped sequence of another stream is not the endpoint's own: only own-stream sequences are filtered.
 func TestBacklogDroppedFiltersOnlyTheOwnStream(t *testing.T) {
 	r, check := connectedRig(t, 3, 0)
-	stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: 9, oldest: time.Now(), dropped: map[uint64]bool{1: true}}, true
+	stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 9, Oldest: time.Now(), Dropped: map[uint64]bool{1: true}}, true
 	})
 	for _, ref := range []spool.Ref{{Seq: 1}, {Stream: "other", Seq: 1}, {Seq: 2}, {Seq: 3}} {
-		r.h.msgs[ref] = pending{msg: &dblAck{}, mail: render.Mail{Seq: ref.Seq, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+		r.h.Msgs[ref] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: ref.Seq, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
 	}
 	var meta map[string]string
 	deliver := func(_ string, m map[string]string) error { meta = m; return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
 	if meta == nil || meta["count"] != "3" {
@@ -495,16 +497,16 @@ func TestBacklogDroppedFiltersOnlyTheOwnStream(t *testing.T) {
 func TestBacklogTickDoesNotBlockOnTheRead(t *testing.T) {
 	release := make(chan struct{})
 	r, check := connectedRig(t, 3, 4)
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
 		<-release
-		return waitingReading{waiting: 9, oldest: time.Now()}, true
+		return delivery.WaitingReading{Waiting: 9, Oldest: time.Now()}, true
 	})
 	woke := 0
 	deliver := func(string, map[string]string) error { woke++; return nil }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		check(deliver, wakeCooldown)
+		check(deliver, delivery.WakeCooldown)
 		check(deliver, 250*time.Millisecond)
 		check(deliver, 250*time.Millisecond)
 	}()
@@ -514,7 +516,7 @@ func TestBacklogTickDoesNotBlockOnTheRead(t *testing.T) {
 		close(release)
 		t.Fatal("the tick blocked on the read")
 	}
-	if woke != 0 || r.e.delivery.wakeNoAt.IsZero() == false {
+	if woke != 0 || r.e.delivery.WakeNoAt.IsZero() == false {
 		t.Fatalf("woke %d before the reading landed", woke)
 	}
 	close(release)
@@ -685,22 +687,22 @@ func TestReadInboxAfterEviction(t *testing.T) {
 // while the held set is the same for wakeNoMax: the inbox is not read again every minute, but is every ten.
 func TestBacklogNoStandsWhileTheHeldSetIsUnchanged(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: 3, oldest: r.now, dropped: map[uint64]bool{1: true}}, true
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 3, Oldest: r.now, Dropped: map[uint64]bool{1: true}}, true
 	})
 	woke := false
 	deliver := func(string, map[string]string) error { woke = true; return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
 	for range 9 {
-		check(deliver, wakeRecount)
+		check(deliver, delivery.WakeRecount)
 		waitWakeRead(t, r.e)
 	}
 	if n := calls.Load(); n != 1 || woke {
 		t.Fatalf("reads %d, woke %v: want 1 read over nine minutes and no wake", n, woke)
 	}
-	check(deliver, wakeRecount) // wakeNoMax has passed: the inbox is recounted though the held set is unchanged
+	check(deliver, delivery.WakeRecount) // wakeNoMax has passed: the inbox is recounted though the held set is unchanged
 	waitWakeRead(t, r.e)
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("reads %d after wakeNoMax: want 2", n)
@@ -710,21 +712,21 @@ func TestBacklogNoStandsWhileTheHeldSetIsUnchanged(t *testing.T) {
 // The same holds when every held message is from a dropped sender.
 func TestBacklogAllDroppedNoStandsWhileTheHeldSetIsUnchanged(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: 9, oldest: r.now, dropped: map[uint64]bool{1: true, 2: true, 3: true, 4: true}}, true
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 9, Oldest: r.now, Dropped: map[uint64]bool{1: true, 2: true, 3: true, 4: true}}, true
 	})
 	deliver := func(string, map[string]string) error { return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
 	for range 9 {
-		check(deliver, wakeRecount)
+		check(deliver, delivery.WakeRecount)
 		waitWakeRead(t, r.e)
 	}
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("reads %d: want 1", n)
 	}
-	check(deliver, wakeRecount) // wakeNoMax has passed
+	check(deliver, delivery.WakeRecount) // wakeNoMax has passed
 	waitWakeRead(t, r.e)
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("reads %d after wakeNoMax: want 2", n)
@@ -736,8 +738,8 @@ func TestBacklogAllDroppedNoStandsWhileTheHeldSetIsUnchanged(t *testing.T) {
 func TestBacklogChangedHeldSetRechecks(t *testing.T) {
 	r, check := connectedRig(t, 3, 4)
 	waiting := 3
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: waiting, oldest: r.now}, true
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: waiting, Oldest: r.now}, true
 	})
 	woke := 0
 	deliver := func(string, map[string]string) error { woke++; return nil }
@@ -746,24 +748,24 @@ func TestBacklogChangedHeldSetRechecks(t *testing.T) {
 		waitWakeRead(t, r.e)
 		check(deliver, 0)
 	}
-	step(wakeCooldown)
-	step(wakeRecount)
+	step(delivery.WakeCooldown)
+	step(delivery.WakeRecount)
 	if n := calls.Load(); n != 1 || woke != 0 {
 		t.Fatalf("reads %d, woke %d: want 1 and 0 with the held set unchanged", n, woke)
 	}
-	r.h.msgs[spool.Ref{Seq: 5}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: 5, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
-	step(wakeRecount) // a new arrival: counted again, still no
+	r.h.Msgs[spool.Ref{Seq: 5}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: 5, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+	step(delivery.WakeRecount) // a new arrival: counted again, still no
 	if n := calls.Load(); n != 2 || woke != 0 {
 		t.Fatalf("reads %d, woke %d after an arrival: want 2 and 0", n, woke)
 	}
-	delete(r.h.msgs, spool.Ref{Seq: 2}) // one gone: the count of the set falls, same highest
-	step(wakeRecount)
+	delete(r.h.Msgs, spool.Ref{Seq: 2}) // one gone: the count of the set falls, same highest
+	step(delivery.WakeRecount)
 	if n := calls.Load(); n != 3 {
 		t.Fatalf("reads %d after a removal: want 3", n)
 	}
 	waiting = 9
-	r.h.msgs[spool.Ref{Seq: 6}] = pending{msg: &dblAck{}, mail: render.Mail{Seq: 6, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
-	step(wakeRecount)
+	r.h.Msgs[spool.Ref{Seq: 6}] = delivery.Pending{Msg: &dblAck{}, Mail: render.Mail{Seq: 6, From: "c", Kind: kind.Task, At: r.now, Body: []byte("x")}}
+	step(delivery.WakeRecount)
 	if woke != 1 {
 		t.Fatalf("woke %d: want the wake once the count says over", woke)
 	}
@@ -774,24 +776,24 @@ func TestBacklogChangedHeldSetRechecks(t *testing.T) {
 func TestBacklogNoRechecksWhenTheAgeCouldHaveFlipped(t *testing.T) {
 	r, check := connectedRig(t, 3, 2)
 	r.e.cfg.WakeAge = 5 * time.Minute
-	for ref, p := range r.h.msgs {
-		p.mail.At = r.now.Add(-10 * time.Minute) // the held set looks old; the count's oldest is younger
-		r.h.msgs[ref] = p
+	for ref, p := range r.h.Msgs {
+		p.Mail.At = r.now.Add(-10 * time.Minute) // the held set looks old; the count's oldest is younger
+		r.h.Msgs[ref] = p
 	}
 	start := r.now
-	calls := stubWakeRead(r.e, func(int) (waitingReading, bool) {
-		return waitingReading{waiting: 2, oldest: start.Add(wakeCooldown - 4*time.Minute)}, true
+	calls := stubWakeRead(r.e, func(int) (delivery.WaitingReading, bool) {
+		return delivery.WaitingReading{Waiting: 2, Oldest: start.Add(delivery.WakeCooldown - 4*time.Minute)}, true
 	})
 	woke := false
 	deliver := func(string, map[string]string) error { woke = true; return nil }
-	check(deliver, wakeCooldown)
+	check(deliver, delivery.WakeCooldown)
 	waitWakeRead(t, r.e)
 	check(deliver, 0) // oldest is 4 minutes old: under the age, a no
 	if woke || calls.Load() != 1 {
 		t.Fatalf("woke %v, reads %d: want a no after one read", woke, calls.Load())
 	}
 	check(deliver, 30*time.Second)
-	check(deliver, wakeRecount) // 1.5 minutes on: 5.5 minutes old, past the age: read again
+	check(deliver, delivery.WakeRecount) // 1.5 minutes on: 5.5 minutes old, past the age: read again
 	waitWakeRead(t, r.e)
 	check(deliver, 0)
 	if calls.Load() != 2 || !woke {

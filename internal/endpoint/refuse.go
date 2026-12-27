@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -110,29 +111,29 @@ type judging struct {
 const judgedKeysPrune = 1024
 
 // noteKey records the key of mail judge hands on and reports whether it was known: the mail may then be a copy.
-func (e *Endpoint) noteKey(p pending) (known bool) {
+func (e *Endpoint) noteKey(p delivery.Pending) (known bool) {
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	g := &e.judging
-	if g.id == "" || p.key == "" {
+	if g.id == "" || p.Key == "" {
 		return false
 	}
-	at, known := g.keys[p.key]
+	at, known := g.keys[p.Key]
 	if len(g.keys) >= judgedKeysPrune {
 		keep := 2 * newSeenSet(e.dupWindow()).retention()
-		maps.DeleteFunc(g.keys, func(_ string, at time.Time) bool { return p.mail.At.Sub(at) >= keep })
+		maps.DeleteFunc(g.keys, func(_ string, at time.Time) bool { return p.Mail.At.Sub(at) >= keep })
 	}
-	if p.mail.At.After(at) {
-		at = p.mail.At
+	if p.Mail.At.After(at) {
+		at = p.Mail.At
 	}
-	g.keys[p.key] = at
+	g.keys[p.Key] = at
 	return known
 }
 
 // decided counts mail that judge left open as judged: it is no copy, or its drop is written down.
-func (e *Endpoint) decided(p pending) {
-	if p.again {
-		e.noteJudged(p.mail.Seq, true)
+func (e *Endpoint) decided(p delivery.Pending) {
+	if p.Again {
+		e.noteJudged(p.Mail.Seq, true)
 	}
 }
 
@@ -274,15 +275,12 @@ func (e *Endpoint) refuse(seq uint64, claimed string, trust sap.Trust) (recorded
 		return true, true
 	}
 	line := fmt.Sprintf("refused message %d from %s: not verified (%s)", seq, refusedSender(claimed), trust)
-	_, added, err := e.recordRefusalNew(seq)
+	_, added, nameErr, err := e.recordRefusalNamed(seq, &claimed)
 	if err != nil {
 		line += fmt.Sprintf("; the refusal could not be recorded: %v", err)
 	}
-	if id := e.refusedStream.Load(); added && id != nil {
-		// Only for the names shown of refused mail: a failure holds nothing up.
-		if serr := e.recordClaimedSender(*id, seq, claimed); serr != nil {
-			line += fmt.Sprintf("; who it says it is from could not be recorded: %v", serr)
-		}
+	if nameErr != nil {
+		line += fmt.Sprintf("; who it says it is from could not be recorded: %v", nameErr)
 	}
 	e.log.Print(line)
 	return err == nil, added
@@ -701,23 +699,31 @@ func (e *Endpoint) reconcileRefusedCount(stream string) error {
 // recordRefusalNew is recordRefusal; added reports whether seq was new (counted now), false when it was already
 // recorded and the count is returned as it stands.
 func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
+	n, added, _, err = e.recordRefusalNamed(seq, nil)
+	return n, added, err
+}
+
+// recordRefusalNamed is recordRefusalNew; with claimed set it also records who a new refusal says it is from, before
+// the refusal is listed, so that a hook never sees the one without the other. nameErr is that record's failure, which
+// holds nothing up: it costs a name.
+func (e *Endpoint) recordRefusalNamed(seq uint64, claimed *string) (n int, added bool, nameErr, err error) {
 	if e.cfg.StateDir == "" {
-		return 0, false, errors.New("no state directory")
+		return 0, false, nil, errors.New("no state directory")
 	}
 	dir, err := SpoolDir(e.cfg)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	id, err := e.bindRefusals(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	p := filepath.Join(dir, refusedSeqsFile)
 	if _, err := os.Stat(p); err != nil {
@@ -725,7 +731,7 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 		// the mail refused and acked before it. Judged-since goes first, with a floor no lower than anything stored so
 		// far (no network call), so that mail is not vouched for.
 		if err := e.writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
-			return 0, false, err
+			return 0, false, nameErr, err
 		}
 	}
 	fid, seqs, pruned := readRefusedFile(p)
@@ -742,22 +748,25 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 	if fid == id {
 		if base := have - len(seqs); base > pruned {
 			if err := writeRefusedSeqs(p, id, base, seqs); err != nil {
-				return 0, false, err
+				return 0, false, nameErr, err
 			}
 			pruned = base
 		}
 	}
 	if slices.Contains(seqs, seq) {
-		return have, false, rerr
+		return have, false, nil, rerr
+	}
+	if claimed != nil {
+		nameErr = e.writeClaimedSender(dir, id, seq, *claimed)
 	}
 	if err := e.appendListEntry(ctx, p, seqList{ID: id, Pruned: pruned, Entries: entriesOf(seqs)}, seqEntry{Seq: seq}); err != nil {
-		return 0, false, err
+		return 0, false, nameErr, err
 	}
 	n = have + 1
 	if err := replaceFile(filepath.Join(dir, RefusedFile), []byte(strconv.Itoa(n)+"\n")); err != nil {
-		return 0, false, err
+		return 0, false, nameErr, err
 	}
-	return n, true, nil
+	return n, true, nameErr, nil
 }
 
 // replaceFile writes data to a temporary file beside path and renames it over path, so a reader never sees half of it.
@@ -1011,16 +1020,16 @@ func (e *Endpoint) deliveredEarlier(seq uint64) bool {
 // recordDeliveredBatch records the unverified messages serve is about to show or spool under accept_unverified, so a
 // shell shows them with their label whatever its own setting. It runs after the lease check, the no-channel hold and
 // the duplicate check: a message the worker naks unseen or holds unacknowledged is never recorded. A failure to record is logged and leaves the shell on its own setting.
-func (e *Endpoint) recordDeliveredBatch(batch []pending) {
+func (e *Endpoint) recordDeliveredBatch(batch []delivery.Pending) {
 	if !e.cfg.AcceptUnverified {
 		return
 	}
 	for _, p := range batch {
-		if p.mail.Trust == sap.TrustVerified {
+		if p.Mail.Trust == sap.TrustVerified {
 			continue
 		}
-		if err := e.recordDelivered(p.mail.Seq); err != nil {
-			e.log.Printf("#%d: delivery of unverified mail not recorded: %v", p.mail.Seq, err)
+		if err := e.recordDelivered(p.Mail.Seq); err != nil {
+			e.log.Printf("#%d: delivery of unverified mail not recorded: %v", p.Mail.Seq, err)
 		}
 	}
 }

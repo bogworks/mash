@@ -380,7 +380,8 @@ func (n NATS) Servers(ctx context.Context) (ServerSet, error) {
 
 // Push sends the claims update and collects the answers. With a known server set it waits until every one of them
 // has answered, and Late longer, or until ackWait has passed; with none it takes the first answer within pushTimeout
-// and then every one that follows within settleTimeout of the last.
+// and then every one that follows within settleTimeout of the last. The flush and the waits end when ctx does, with
+// ctx's error; the update may have reached the servers by then.
 func (n NATS) Push(ctx context.Context, token string, expect []string) ([]ServerAck, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -391,8 +392,10 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 	if err := n.Conn.PublishMsg(&nats.Msg{Subject: updateSubject, Reply: inbox, Data: []byte(token)}); err != nil {
 		return nil, err
 	}
-	if err := n.Conn.Flush(); err != nil {
-		return nil, err
+	fctx, fcancel := context.WithTimeout(ctx, pingFlush) // FlushWithContext needs a deadline, and ctx may have none
+	defer fcancel()
+	if err := n.Conn.FlushWithContext(fctx); err != nil {
+		return nil, plainTimeout(ctx, err)
 	}
 	var acks []ServerAck
 	if len(expect) > 0 {
@@ -410,7 +413,7 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 			if left <= 0 {
 				break
 			}
-			msg, err := sub.NextMsg(left)
+			msg, err := nextMsg(ctx, sub, left)
 			if errors.Is(err, nats.ErrTimeout) {
 				break
 			}
@@ -432,7 +435,7 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 	}
 	wait := pushTimeout
 	for {
-		msg, err := sub.NextMsg(wait)
+		msg, err := nextMsg(ctx, sub, wait)
 		if err != nil {
 			if errors.Is(err, nats.ErrTimeout) && len(acks) > 0 {
 				return acks, nil
@@ -451,6 +454,22 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 			return acks, ctx.Err()
 		}
 	}
+}
+
+// nextMsg is sub.NextMsg(wait) that also ends when ctx does, with ctx's error.
+func nextMsg(ctx context.Context, sub *nats.Subscription, wait time.Duration) (*nats.Msg, error) {
+	rctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	msg, err := sub.NextMsgWithContext(rctx)
+	return msg, plainTimeout(ctx, err)
+}
+
+// plainTimeout is err, or nats.ErrTimeout when a wait within ctx ran out and ctx itself did not end.
+func plainTimeout(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 func parseAck(b []byte) ServerAck {

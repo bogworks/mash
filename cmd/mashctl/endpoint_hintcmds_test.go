@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -101,8 +102,142 @@ func sourceStrings(n ast.Node, consts map[string]ast.Expr, yield func(string)) {
 	})
 }
 
-// sourceCommands adds the commands that the strings of the trees name to named.
-func sourceCommands(named map[[2]string]string, trees map[string]*ast.File) {
+// A string that stops inside a command, so that what follows names it: after the binary or a command group, or at a
+// format verb.
+const (
+	hintStart  = `(?:^|&& |with: |: |run )(mashctl (?:(?:endpoint|limits|policy) )?|mash (?:key )?)`
+	hintCut    = hintStart + `$`
+	hintFormat = hintStart + `%`
+)
+
+// builtCommands adds to named the commands of hints assembled from separate expressions, and returns what it cannot
+// check. A command word may come from a parameter, which every call must then give as a constant, or from the name or
+// verb of an epSpec.
+func builtCommands(named map[[2]string]string, trees map[string]*ast.File, consts map[string]ast.Expr) []string {
+	var unchecked []string
+	cannot := func(where, what string) { unchecked = append(unchecked, where+": "+what) }
+	// fromParam checks prefix with what each call of fn gives its parameter at i.
+	fromParam := func(prefix string, fn *ast.FuncDecl, i int) {
+		calls := 0
+		for f, tree := range trees {
+			ast.Inspect(tree, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) <= i {
+					return true
+				}
+				switch callee := call.Fun.(type) {
+				case *ast.Ident:
+					if fn.Recv != nil || callee.Name != fn.Name.Name {
+						return true
+					}
+				case *ast.SelectorExpr:
+					// stepLimit.hint takes a whole command, not a word of one.
+					if fn.Recv == nil || callee.Sel.Name != fn.Name.Name || strings.HasSuffix(types.ExprString(callee.X), "limit") {
+						return true
+					}
+				default:
+					return true
+				}
+				calls++
+				if word, ok := constString(call.Args[i], consts); ok {
+					hintCommands(named, hintInSource, prefix+word, f)
+				} else {
+					cannot(f, types.ExprString(call))
+				}
+				return true
+			})
+		}
+		if calls == 0 {
+			cannot(fn.Name.Name, "no call gives the word after "+strconv.Quote(prefix))
+		}
+	}
+	for f, tree := range trees {
+		ast.Inspect(tree, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok {
+				if s, ok := constString(lit, consts); ok && regexp.MustCompile(hintFormat).MatchString(s) {
+					cannot(f, lit.Value)
+				}
+			}
+			// The name and verb of a command are the words of its hints.
+			spec, ok := n.(*ast.CompositeLit)
+			if !ok || spec.Type == nil || types.ExprString(spec.Type) != "epSpec" {
+				return true
+			}
+			words := map[string]string{}
+			for _, el := range spec.Elts {
+				kv, ok := el.(*ast.KeyValueExpr)
+				if !ok {
+					cannot(f, "an epSpec without field names")
+					continue
+				}
+				if key := types.ExprString(kv.Key); key == "name" || key == "verb" {
+					word, ok := constString(kv.Value, consts)
+					if !ok {
+						cannot(f, types.ExprString(kv.Value))
+					}
+					words[key] = word
+				}
+			}
+			command := "mashctl endpoint " + words["name"]
+			if words["verb"] != "" {
+				command = "mashctl " + words["verb"]
+			}
+			hintCommands(named, hintInSource, command, f)
+			return true
+		})
+		for _, decl := range tree.Decls {
+			fn, _ := decl.(*ast.FuncDecl)
+			params := map[string]int{}
+			if fn != nil {
+				i := 0
+				for _, field := range fn.Type.Params.List {
+					for _, name := range field.Names {
+						params[name.Name] = i
+						i++
+					}
+				}
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				sum, ok := n.(*ast.BinaryExpr)
+				if !ok || sum.Op != token.ADD {
+					return true
+				}
+				run := ""
+				var split func(ast.Expr)
+				split = func(e ast.Expr) {
+					if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.ADD {
+						split(b.X)
+						split(b.Y)
+						return
+					}
+					if s, ok := constString(e, consts); ok {
+						run += s
+						return
+					}
+					if m := regexp.MustCompile(hintCut).FindStringSubmatch(run); m != nil {
+						x := types.ExprString(e)
+						i, isParam := params[x]
+						switch {
+						case isParam:
+							fromParam(m[1], fn, i)
+						case x == "s.name" || x == "s.verb": // of an epSpec, checked above
+						case x == "words" && fn != nil && fn.Name.Name == "verbHint": // words that isVerb accepted
+						default:
+							cannot(f, strconv.Quote(m[1])+" + "+x)
+						}
+					}
+					run = ""
+				}
+				split(sum)
+				return false
+			})
+		}
+	}
+	return unchecked
+}
+
+// sourceCommands adds the commands that the strings of the trees name to named, and returns what it cannot check.
+func sourceCommands(named map[[2]string]string, trees map[string]*ast.File) []string {
 	consts := map[string]ast.Expr{}
 	for _, tree := range trees {
 		ast.Inspect(tree, func(n ast.Node) bool {
@@ -120,6 +255,7 @@ func sourceCommands(named map[[2]string]string, trees map[string]*ast.File) {
 	for f, tree := range trees {
 		sourceStrings(tree, consts, func(s string) { hintCommands(named, hintInSource, s, f) })
 	}
+	return builtCommands(named, trees, consts)
 }
 
 // isCommand reports whether the words c name a command: its --help succeeds and names them, whole words. limits and
@@ -155,7 +291,9 @@ func TestEveryHintNamesARegisteredCommand(t *testing.T) {
 		}
 		trees[f] = tree
 	}
-	sourceCommands(named, trees)
+	for _, what := range sourceCommands(named, trees) {
+		t.Errorf("cannot check the command of a hint: %s", what)
+	}
 	hintCommands(named, hintInSpec, string(mustRead(t, "../../spec/mashctl.json")), "spec/mashctl.json")
 	if len(named) < 5 {
 		t.Fatalf("only %v found", named)
@@ -232,5 +370,43 @@ func f(v string) {
 	}
 	if !maps.Equal(named, want) {
 		t.Fatalf("found %v, want %v", named, want)
+	}
+}
+
+// A command word that the source gives apart from the rest of its command is read too, or reported.
+func TestHintCommandCheckReadsBuiltCommands(t *testing.T) {
+	const src = `package p
+
+func (r *run) hint(verb string) string { return "mashctl endpoint " + verb }
+
+func help(verb string) string { return "mashctl policy " + verb + " --help" }
+
+var spec = epSpec{name: "frob1"}
+var other = epSpec{name: "apply", verb: "limits frob2"}
+
+func f(r *run, v string) {
+	r.hint("frob3")
+	help("frob4")
+	r.limit.hint(v)
+	r.hint(v)
+	cmd := "mashctl endpoint " + v
+	_ = fmt.Sprintf("mash key %s", cmd)
+}
+`
+	tree, err := parser.ParseFile(token.NewFileSet(), "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[[2]string]string{}
+	unchecked := sourceCommands(named, map[string]*ast.File{"p.go": tree})
+	for _, c := range [][2]string{{"mashctl", "endpoint frob1"}, {"mashctl", "limits frob2"}, {"mashctl", "endpoint frob3"}, {"mashctl", "policy frob4"}} {
+		if named[c] == "" {
+			t.Errorf("%v is not read: %v", c, named)
+		}
+	}
+	slices.Sort(unchecked)
+	want := []string{`f: no call gives the word after "mashctl endpoint "`, `p.go: "mash key %s"`, `p.go: r.hint(v)`}
+	if !slices.Equal(unchecked, want) {
+		t.Errorf("unchecked %q, want %q", unchecked, want)
 	}
 }

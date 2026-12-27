@@ -78,7 +78,7 @@ func (e *Endpoint) Confirm(ctx context.Context, m delivery.Delivered) error {
 		return kv != nil && done == held && !e.givenUpLease(done)
 	}
 	// Asked again after mayAck: its read of the lease can outlast the wait of the one giving the lease up.
-	if !stillHeld() || !e.mayAck(pending{}) || !stillHeld() {
+	if !stillHeld() || !e.mayAck(delivery.Pending{}) || !stillHeld() {
 		return fmt.Errorf("mash: %s's name is not confirmed held; the message is not acknowledged", e.Display())
 	}
 	return m.DoubleAck(ctx)

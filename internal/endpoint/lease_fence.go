@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -225,7 +226,7 @@ func (e *Endpoint) AwaitTakeover(ctx context.Context) error {
 // now it is nak'd with a delay. The lease is read live, so a takeover the watch has not yet noticed is noticed here,
 // before anything is delivered; the read is reused for leaseConfirmFor, so a batch costs one. It returns batch itself
 // when nothing is removed.
-func (e *Endpoint) dropUnleased(batch []pending) []pending {
+func (e *Endpoint) dropUnleased(batch []delivery.Pending) []delivery.Pending {
 	if len(batch) == 0 {
 		return batch
 	}
@@ -234,62 +235,18 @@ func (e *Endpoint) dropUnleased(batch []pending) []pending {
 		return batch
 	}
 	for _, p := range batch {
-		if p.msg != nil {
+		if p.Msg != nil {
 			if v == verdictLost {
-				_ = p.msg.Nak() // not an ack: redelivered to the next holder at once, not after the ack wait
+				_ = p.Msg.Nak() // not an ack: redelivered to the next holder at once, not after the ack wait
 			} else {
-				_ = p.msg.NakWithDelay(time.Second) // not confirmed: not delivered, not acked
+				_ = p.Msg.NakWithDelay(time.Second) // not confirmed: not delivered, not acked
 			}
 		}
-		e.waking.done(refOf(p.mail)) // no longer ours to count
+		e.waking.Done(refOf(p.Mail)) // no longer ours to count
 	}
 	return nil
 }
 
 // mayAck reports whether this endpoint may acknowledge mail: it holds the lease, confirmed live (an unconfirmed lease
 // is not enough: the ack is withheld and the mail redelivered).
-func (e *Endpoint) mayAck(pending) bool { return e.verdict() == verdictHeld }
-
-// dropHeld forgets the mail held for a hook once this endpoint no longer holds the lease, acking none of it. Its waiting
-// spool file is removed (so a hook cannot show what the holder will deliver again), it leaves the held counts and the
-// seen set, and it is nak'd so the holder's consumer is redelivered it at once. A message a hook has already drained
-// keeps its tombstone and is simply no longer tracked.
-func (d holding) dropHeld(h *held) {
-	if len(h.msgs) == 0 || d.core.holdsLease() {
-		return
-	}
-	if d.spool != nil {
-		u, err := d.spool.LockContext(h.lockCtx())
-		if err != nil {
-			d.core.logger().Printf("spool: %v", err)
-			return // retried at the next tick
-		}
-		defer u()
-	}
-	n := 0
-	for seq, p := range h.msgs {
-		if d.spool != nil {
-			if err := d.spool.Discard(seq); err != nil {
-				d.core.logger().Printf("%v", err)
-				continue
-			}
-		}
-		_ = p.msg.Nak() // not an ack: redelivered to the holder at once, not after the ack wait
-		h.bytes -= len(p.mail.Body)
-		h.stored -= storedSize(p)
-		delete(h.msgs, seq)
-		delete(h.at, seq)
-		delete(h.rung, seq)
-		delete(h.listed, seq)
-		delete(h.fails, seq)
-		if h.seen != nil {
-			h.seen.forget(p)
-		}
-		h.full = false
-		d.core.waking().done(seq)
-		n++
-	}
-	if n > 0 {
-		d.core.logger().Printf("dropped %d held message(s) unacked (the lease was lost); the next holder is redelivered them", n)
-	}
-}
+func (e *Endpoint) mayAck(delivery.Pending) bool { return e.verdict() == verdictHeld }

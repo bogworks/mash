@@ -2,13 +2,17 @@ package endpoint
 
 import (
 	"context"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // prunedEndpoint is an endpoint with a state directory, the stream identity "inbox@now", refusedSeqsKeep 2 (a prune at
@@ -305,5 +309,33 @@ func TestRefusedPruneOfLegacyPrunedFile(t *testing.T) {
 	}
 	if n := RefusedCount(cfg); n != 10 {
 		t.Fatalf("count %d, want 10", n)
+	}
+}
+
+// Who a refused message claims to be from is on disk before the refusal is: a hook that sees the refusal sees the name,
+// and so never marks it told without it. The prune's read of the first sequence runs between the start of a record and
+// its sequence being listed.
+func TestClaimedSenderIsWrittenBeforeTheRefusalShows(t *testing.T) {
+	first := uint64(1)
+	e, cfg, _, p := prunedEndpoint(t, &first)
+	e.log = log.New(io.Discard, "", 0)
+	record(t, e, 1, 2, 3, 4)
+	var listed, senders string
+	e.firstSeqFn = func(context.Context) (uint64, error) {
+		dir, err := SpoolDir(cfg)
+		if err != nil {
+			return 0, err
+		}
+		listed, senders = readText(t, p), readSmall(filepath.Join(dir, refusedSendersFile))
+		return first, nil
+	}
+	if recorded, added := e.refuse(5, "acme.demo.eve", sap.TrustAbsent); !recorded || !added {
+		t.Fatalf("refuse: %v %v", recorded, added)
+	}
+	if strings.Contains(listed, "\n5\n") {
+		t.Fatalf("the probe ran after the sequence was listed: %q", listed)
+	}
+	if !strings.Contains(senders, "\n5 acme.demo.eve\n") {
+		t.Fatalf("senders file when the refusal was about to show: %q", senders)
 	}
 }

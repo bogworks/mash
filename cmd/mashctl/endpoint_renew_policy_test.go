@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
@@ -29,9 +30,10 @@ type renewEngine struct {
 	*fakeReissueEngine
 	t       *testing.T
 	s       *showEnv
-	servers *renewFake // takes a pushed revocation; nil with none
-	before  func()     // runs before the record of a write
-	inside  bool       // the engine, and so the policy lock, is held
+	servers *renewFake                // takes a pushed revocation; nil with none
+	before  func()                    // runs before the record of a write
+	after   func(ctx context.Context) // runs after a write that the servers have
+	inside  bool                      // the engine, and so the policy lock, is held
 	pushes  int
 }
 
@@ -67,6 +69,9 @@ func (e *renewEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint
 						f.revoked[u] = at
 					}
 					f.mu.Unlock()
+				}
+				if e.after != nil {
+					e.after(ctx)
 				}
 			}
 			if err == nil && w.Done {
@@ -433,6 +438,37 @@ func TestRenewUnderPolicyRunAgainAfterLedgerNotUpdated(t *testing.T) {
 	_, uc := s.theMessage(a)
 	if got := ac.Revocations[apply.RevocationKey(user)]; got != uc.IssuedAt-1 {
 		t.Errorf("the record in force revokes at %d, new iat %d", got, uc.IssuedAt)
+	}
+}
+
+// The lock is lost after every server has cancelled the old credential, while the record in force is replaced: the message
+// says that it is cancelled. The lock is extended, and so found lost, after 10 seconds.
+func TestRenewUnderPolicyLosesTheLockAfterThePush(t *testing.T) {
+	s := newShowEnv(t, true)
+	a := ad("bob")
+	renewSeed(t, s, a)
+	s.state(3, 0, policyapply.StateApplied)
+	fake, _ := fakeReissue(t, s, true)
+	f := renewAtProof(t, s.fleetEnv, a, true, func(*renewFake, *jwt.UserClaims) {})
+	e := useRenewEngine(t, s, fake, f)
+	fake.writeErr = &engine.LedgerUpdateError{Err: context.Canceled}
+	var cause error
+	e.after = func(ctx context.Context) {
+		s.holdNameLock(a)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Minute):
+		}
+		cause = context.Cause(ctx)
+	}
+	out, se, code := s.run("endpoint", "renew", a.String())
+	if !errors.Is(cause, admin.ErrLockLost) || e.pushes != 1 {
+		t.Fatalf("the lock was not lost after the push (%v, %d pushes), so this proves nothing", cause, e.pushes)
+	}
+	want := "error: o.g.bob uses the new credential, but the old one is cancelled on every server but the policy record was not updated: " +
+		config.Clean(fake.writeErr.Error()) + "; run the same command again hint: mashctl endpoint renew o.g.bob"
+	if code != 1 || out != "" || !strings.HasSuffix(flat(se), want) {
+		t.Errorf("exit %d, %q %q, want it to end with %q", code, out, flat(se), want)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -128,7 +129,7 @@ func TestFenceEarlierServeAckOfDrainedMailRefusedBeforeItsWatchNotices(t *testin
 		}
 	}
 	until(t, "the earlier serve's fence marks the lease lost", func() bool { return first.leaseGone.Load() })
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	floor, pend, ackp := consumerState(t, second, "a")
 	if floor != 0 || pend+ackp != n {
 		t.Fatalf("ack floor %d, pending %d, ack pending %d: the earlier serve acked drained mail after the takeover", floor, pend, ackp)
@@ -147,7 +148,7 @@ func TestFenceUnconfirmedLeaseAcksNothing(t *testing.T) {
 	}
 	setLiveGet(ep, hang)
 	start := time.Now()
-	if ep.mayAck(pending{}) {
+	if ep.mayAck(delivery.Pending{}) {
 		t.Fatal("acked on a lease it could not confirm")
 	}
 	if d := time.Since(start); d < 100*time.Millisecond || d > 2*time.Second {
@@ -158,7 +159,7 @@ func TestFenceUnconfirmedLeaseAcksNothing(t *testing.T) {
 	}
 	start = time.Now()
 	for i := 0; i < 20; i++ { // a burst reuses the one failed check
-		ep.mayAck(pending{})
+		ep.mayAck(delivery.Pending{})
 	}
 	if d := time.Since(start); d > 100*time.Millisecond {
 		t.Fatalf("a burst of 20 checks took %v: not cached", d)
@@ -193,7 +194,7 @@ func TestFenceConfirmationIsReusedWithinItsWindow(t *testing.T) {
 		return ep.leaseKV.Get(ctx, key)
 	})
 	for i := 0; i < 50; i++ {
-		if !ep.mayAck(pending{}) {
+		if !ep.mayAck(delivery.Pending{}) {
 			t.Fatal("refused while holding the lease")
 		}
 	}

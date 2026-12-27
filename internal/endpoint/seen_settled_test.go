@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 )
 
@@ -16,7 +17,7 @@ type settledRig struct {
 	known bool
 	calls int
 	t0    time.Time
-	x     pending
+	x     delivery.Pending
 }
 
 func newSettledRig() *settledRig {
@@ -24,23 +25,23 @@ func newSettledRig() *settledRig {
 	g.s.pruneEvery = 0
 	g.s.ackFloors = map[string]func() (uint64, bool){"": func() (uint64, bool) { g.calls++; return g.floor, g.known }}
 	for i := 1; i < 300; i++ {
-		g.s.mark(g.mail(fmt.Sprint("k", i), uint64(i), 0))
+		g.s.Mark(g.mail(fmt.Sprint("k", i), uint64(i), 0))
 	}
 	g.x = g.mail("x", 300, 0)
-	g.s.mark(g.x)
+	g.s.Mark(g.x)
 	return g
 }
 
 // mail is mail of the key, stored and signed d after t0.
-func (g *settledRig) mail(key string, seq uint64, d time.Duration) pending {
+func (g *settledRig) mail(key string, seq uint64, d time.Duration) delivery.Pending {
 	at := g.t0.Add(d)
-	return pending{key: key, ts: at.Format(time.RFC3339Nano), mail: render.Mail{Seq: seq, At: at}}
+	return delivery.Pending{Key: key, Ts: at.Format(time.RFC3339Nano), Mail: render.Mail{Seq: seq, At: at}}
 }
 
 // copyOfX is the signed bytes of x stored again, a minute after it.
-func (g *settledRig) copyOfX() pending {
+func (g *settledRig) copyOfX() delivery.Pending {
 	p := g.x
-	p.mail.Seq, p.mail.At = 301, g.t0.Add(time.Minute)
+	p.Mail.Seq, p.Mail.At = 301, g.t0.Add(time.Minute)
 	return p
 }
 
@@ -48,7 +49,7 @@ func (g *settledRig) copyOfX() pending {
 func TestSeenKeyKeptWhileItsCopyMayCome(t *testing.T) {
 	g := newSettledRig()
 	g.floor = 300 // the copy, at 301, is not acknowledged
-	g.s.mark(g.mail("young", 400, time.Hour))
+	g.s.Mark(g.mail("young", 400, time.Hour))
 	if !g.s.dup(g.copyOfX()) {
 		t.Fatal("the copy is shown as new")
 	}
@@ -61,12 +62,12 @@ func TestSeenKeyForgottenOnceSettled(t *testing.T) {
 		g := newSettledRig()
 		g.s.pruneAt = pruneAt
 		g.floor = 300
-		g.s.mark(g.mail("young", 400, time.Hour))
+		g.s.Mark(g.mail("young", 400, time.Hour))
 		if n := len(g.s.m); n != 301 {
 			t.Fatalf("pruneAt %d: %d keys before the floor passed, want 301", pruneAt, n)
 		}
 		g.floor = 400
-		g.s.mark(g.mail("next", 401, time.Hour+time.Second))
+		g.s.Mark(g.mail("next", 401, time.Hour+time.Second))
 		if _, ok := g.s.m["x"]; ok || len(g.s.m) != 2 {
 			t.Fatalf("pruneAt %d: %d keys, x kept %v; want the young two only", pruneAt, len(g.s.m), ok)
 		}
@@ -78,7 +79,7 @@ func TestSeenNoKeyForgottenWithoutAckFloor(t *testing.T) {
 	for _, known := range []bool{false, true} {
 		g := newSettledRig()
 		g.known = known // the floor stays 0
-		g.s.mark(g.mail("young", 400, 24*time.Hour))
+		g.s.Mark(g.mail("young", 400, 24*time.Hour))
 		if n := len(g.s.m); n != 301 || !g.s.dup(g.copyOfX()) {
 			t.Fatalf("floor known %v: %d keys, want all 301 and the copy dropped", known, n)
 		}
@@ -93,7 +94,7 @@ func TestSeenAckFloorReadOnceForKeysAndSequences(t *testing.T) {
 		calls := 0
 		s.ackFloors = map[string]func() (uint64, bool){"": func() (uint64, bool) { calls++; return 1, true }}
 		for i := 1; i <= c.keys; i++ {
-			s.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(i), At: time.Unix(100000, 0)}})
+			s.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(i), At: time.Unix(100000, 0)}})
 		}
 		if calls != c.want {
 			t.Fatalf("%d keys, pruneAt %d: ack floor read %d times, want %d", c.keys, c.pruneAt, calls, c.want)

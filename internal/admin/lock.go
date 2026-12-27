@@ -95,9 +95,11 @@ type streamLock struct {
 
 	mu       sync.Mutex // guards rev, deadline and lost; held across a refresh write and a check read
 	rev      uint64
-	deadline time.Time   // local time before the acquiring call plus lockTTL: when this lock may be taken from us
-	lost     bool        // a refresh found the lock gone or taken
-	expire   *time.Timer // ends the context of bound; each refresh moves it. nil without refresh or before bound
+	deadline time.Time               // local time before the acquiring call plus lockTTL: when this lock may be taken from us
+	lost     bool                    // a refresh found the lock gone or taken
+	expire   *time.Timer             // ends the context of bound; each refresh moves it. nil without refresh or before bound
+	op       context.Context         // the context of bound: once it ends the lock is not extended. nil like expire
+	cancel   context.CancelCauseFunc // ends op when the lock is lost; nil like expire
 
 	stop chan struct{} // closed by release; nil for a lock without refresh
 	done chan struct{} // closed when the refresh goroutine has ended
@@ -255,12 +257,14 @@ func (l *streamLock) refreshLoop() {
 }
 
 // refreshOnce rewrites the lock key with a new expiry, as a compare-and-set on the revision it holds. A transient
-// failure is retried at the next tick (check refuses meanwhile if the deadline gets close); a conflict or a missing
-// key means the lock was taken or removed, and it is lost for good.
+// failure is retried at the next tick (check refuses meanwhile if the deadline gets close). A conflict or a missing key
+// means the lock was taken or removed, unless the entry is an extension of this lock whose answer did not come (adopt):
+// it is lost for good, and the operation's context ends. Once that context has ended the lock is not extended, so a step
+// that hangs all the same does not keep it.
 func (l *streamLock) refreshOnce() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.lost {
+	if l.lost || l.op != nil && l.op.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lockCheckTimeout)
@@ -274,8 +278,35 @@ func (l *streamLock) refreshOnce() {
 			l.expire.Reset(l.usable())
 		}
 	case isRevisionConflict(err) || errors.Is(err, jetstream.ErrKeyNotFound):
+		if e, err := l.kv.Get(ctx, l.key); err == nil && l.adopt(e) {
+			return
+		}
 		l.lost = true
+		if l.cancel != nil {
+			l.cancel(ErrLockLost)
+		}
 	}
+}
+
+// adopt goes on with e, the stored entry, when it is an extension that this lock wrote and got no answer to, and reports
+// whether it is. owner is random for each lock taken, so a newer entry with it is this lock's. The caller holds l.mu.
+func (l *streamLock) adopt(e jetstream.KeyValueEntry) bool {
+	if e.Revision() <= l.rev {
+		return false
+	}
+	var v lockValue
+	if json.Unmarshal(e.Value(), &v) != nil || v.Owner != l.owner {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339, v.Until)
+	if err != nil {
+		return false
+	}
+	l.rev, l.deadline = e.Revision(), until
+	if l.expire != nil {
+		l.expire.Reset(l.usable())
+	}
+	return true
 }
 
 // release removes the lock (a revision-aware delete: the lease bucket does not allow rollup, so no purge), but only the revision this admin wrote: if the lock expired and another admin took it
@@ -301,7 +332,8 @@ func (l *streamLock) release(ctx context.Context) {
 func (l *streamLock) usable() time.Duration { return l.deadline.Add(-lockSafety).Sub(l.now()) }
 
 // bound returns ctx cut off lockSafety before the lock's deadline, with cause ErrLockExpiring. For a lock with refresh
-// that is the deadline of the last refresh that succeeded. A caller's context that ends earlier keeps its own end.
+// that is the deadline of the last refresh that succeeded, and a refresh that finds the lock lost ends it at once with
+// cause ErrLockLost. A caller's context that ends earlier keeps its own end.
 func (l *streamLock) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -310,16 +342,19 @@ func (l *streamLock) bound(ctx context.Context) (context.Context, context.Cancel
 	}
 	bctx, cancel := context.WithCancelCause(ctx)
 	t := time.AfterFunc(l.usable(), func() { cancel(ErrLockExpiring) })
-	l.expire = t
+	l.expire, l.op, l.cancel = t, bctx, cancel
+	if l.lost {
+		cancel(ErrLockLost)
+	}
 	return bctx, func() {
 		t.Stop()
 		cancel(nil)
 	}
 }
 
-// check refuses unless the lock is still this admin's (the stored revision is the one it wrote) and not within
-// lockSafety of its deadline. Call it immediately before a write that cannot be undone or that another admin could
-// invalidate.
+// check refuses unless the lock is still this admin's (the stored revision is the one it wrote, or that of an extension
+// whose answer did not come) and not within lockSafety of its deadline. Call it immediately before a write that cannot be
+// undone or that another admin could invalidate.
 func (l *streamLock) check(ctx context.Context) error {
 	lost := withCause(causeLockLost, fmt.Errorf("mash: the lock of %s was lost or is about to expire; nothing further was changed; try again: %w", l.name, ErrLockLost))
 	l.mu.Lock()
@@ -339,13 +374,13 @@ func (l *streamLock) check(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: %v", lost, err)
 	}
-	if e.Revision() != l.rev || l.lost || !l.now().Before(l.deadline.Add(-lockSafety)) {
+	if e.Revision() != l.rev && !l.adopt(e) || !l.now().Before(l.deadline.Add(-lockSafety)) {
 		return lost
 	}
 	return nil
 }
 
-// explain words err for an operation op whose context (from bound) ended because the lock was about to expire.
+// explain words err for an operation op whose context (from bound) ended because the lock was about to expire or lost.
 func (l *streamLock) explain(ctx context.Context, op string, err error) error {
 	var p *partialError
 	if errors.As(err, &p) {
@@ -353,6 +388,9 @@ func (l *streamLock) explain(ctx context.Context, op string, err error) error {
 	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrLockExpiring) {
 		return withCause(causeLockLost, fmt.Errorf("mash: %s ran past the lock of %s; nothing after the point it stopped was changed; try again: %w", op, l.name, err))
+	}
+	if err != nil && errors.Is(context.Cause(ctx), ErrLockLost) && !errors.Is(err, ErrLockLost) {
+		return withCause(causeLockLost, fmt.Errorf("mash: %s lost the lock of %s; nothing after the point it stopped was changed; try again: %w: %w", op, l.name, ErrLockLost, err))
 	}
 	return err
 }

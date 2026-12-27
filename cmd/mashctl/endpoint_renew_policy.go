@@ -147,6 +147,12 @@ func policyRenewCancel(ctx context.Context, cfg config.Config, addr sap.Address,
 	return nil, false, err
 }
 
+// policyRenewCancelled reports whether err came after every server had confirmed that the old credential is cancelled.
+func policyRenewCancelled(err error) bool {
+	var le *engine.LedgerUpdateError
+	return errors.As(err, &le)
+}
+
 // policyRenewError words a failed cancellation: by then the new credential is in use.
 func policyRenewError(addr sap.Address, err error, keyFile, again string) error {
 	var (

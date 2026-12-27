@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
@@ -119,17 +120,17 @@ func droppedEndpoint(t *testing.T, logw *strings.Builder) (e *Endpoint, file str
 func TestDedupeRecordsACopyButNotARedelivery(t *testing.T) {
 	var logged strings.Builder
 	e, file := droppedEndpoint(t, &logged)
-	h := &held{msgs: map[spool.Ref]pending{}}
+	h := &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{}}
 	seen := newSeenSet(e.dupWindow())
 	now := time.Now()
-	first := pending{mail: render.Mail{Seq: 5, At: now}, msg: &ackCounter{}, key: "u\x00n"}
-	if got := e.dedupe([]pending{first}, seen, h); len(got) != 1 {
+	first := delivery.Pending{Mail: render.Mail{Seq: 5, At: now}, Msg: &ackCounter{}, Key: "u\x00n"}
+	if got := e.dedupe([]delivery.Pending{first}, seen, h); len(got) != 1 {
 		t.Fatalf("the original: shown %d", len(got))
 	}
-	seen.mark(first)
+	seen.Mark(first)
 
 	redelivered := &ackCounter{}
-	if got := e.dedupe([]pending{{mail: render.Mail{Seq: 5, At: now}, msg: redelivered, key: "u\x00n"}}, seen, h); len(got) != 0 || redelivered.acks != 1 {
+	if got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 5, At: now}, Msg: redelivered, Key: "u\x00n"}}, seen, h); len(got) != 0 || redelivered.acks != 1 {
 		t.Fatalf("redelivery: shown %d, acks %d, want dropped and acked", len(got), redelivered.acks)
 	}
 	if _, err := os.Stat(file); err == nil {
@@ -137,7 +138,7 @@ func TestDedupeRecordsACopyButNotARedelivery(t *testing.T) {
 	}
 
 	cp := &ackCounter{}
-	if got := e.dedupe([]pending{{mail: render.Mail{Seq: 6, At: now}, msg: cp, key: "u\x00n"}}, seen, h); len(got) != 0 || cp.acks != 1 {
+	if got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 6, At: now}, Msg: cp, Key: "u\x00n"}}, seen, h); len(got) != 0 || cp.acks != 1 {
 		t.Fatalf("copy: shown %d, acks %d, want dropped and acked", len(got), cp.acks)
 	}
 	if _, got := readRefusedSeqs(file); len(got) != 1 || got[0] != 6 {
@@ -152,7 +153,7 @@ func TestDedupeRecordsACopyButNotARedelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := &ackCounter{}
-	if got := e.dedupe([]pending{{mail: render.Mail{Seq: 7, At: now}, msg: failed, key: "u\x00n"}}, seen, h); len(got) != 0 || failed.acks != 0 || failed.naks != 0 {
+	if got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 7, At: now}, Msg: failed, Key: "u\x00n"}}, seen, h); len(got) != 0 || failed.acks != 0 || failed.naks != 0 {
 		t.Fatalf("unrecorded copy: shown %d, acks %d, naks %d, want left alone", len(got), failed.acks, failed.naks)
 	}
 	if !strings.Contains(logged.String(), "#7") {

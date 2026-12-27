@@ -420,9 +420,10 @@ shows the first line of the text, cut to fit 80 columns and ending in … when
 there is more; mash read shows all of it. The JSON carries the same cut text
 as 'preview'. A message mash refused is listed too, with the state `refused`,
 FROM `?` (or `says: ADDRESS`, the unproven address a message that was not
-verified gives as its sender; --json: `claimed_from`) and its class as MESSAGE
-and as `reason`: never its body, its preview or its sender. It stays in the
-list, and in the count, until it ages out of the stream.
+verified gives as its sender, cut in the table when long; --json:
+`claimed_from`, whole) and its class as MESSAGE and as `reason`: never its
+body or its preview, and never a sender as proven. It stays in the list, and
+in the count, until it ages out of the stream.
 
 ## What it replaces
 

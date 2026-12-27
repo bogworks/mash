@@ -105,11 +105,17 @@ func TestConcurrentLimitsNeverLeaveALowerCap(t *testing.T) {
 
 func putLock(t *testing.T, js jetstream.JetStream, name string, until time.Time) uint64 {
 	t.Helper()
+	return putLockOf(t, js, name, "someone", until)
+}
+
+// putLockOf stores a lock entry of owner.
+func putLockOf(t *testing.T, js jetstream.JetStream, name, owner string, until time.Time) uint64 {
+	t.Helper()
 	kv, err := js.KeyValue(context.Background(), store.LeaseBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, _ := json.Marshal(map[string]string{"owner": "someone", "until": until.UTC().Format(time.RFC3339)})
+	v, _ := json.Marshal(map[string]string{"owner": owner, "until": until.UTC().Format(time.RFC3339)})
 	rev, err := kv.Put(context.Background(), admin.LockKey(name), v)
 	if err != nil {
 		t.Fatal(err)

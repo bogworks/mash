@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
@@ -201,28 +202,28 @@ func TestSendIDValidation(t *testing.T) {
 // and acked, not shown twice. A repeat of a pruned nonce at a new sequence is a new send and is shown.
 func TestRedeliveryOfAPrunedMessageIsDroppedAndAcked(t *testing.T) {
 	e := &Endpoint{duplicateWindow: time.Second}
-	h := &held{msgs: map[spool.Ref]pending{}}
+	h := &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{}}
 	seen := newSeenSet(e.dupWindow())
 	base := time.Now()
 	at := func(i int) time.Time { return base.Add(time.Duration(i) * 10 * time.Second) } // each past the 1 s window
 	for i := 1; i <= 300; i++ {
-		p := pending{mail: render.Mail{Seq: uint64(i), At: at(i)}, msg: &ackCounter{}, key: fmt.Sprintf("u/n%d", i)}
-		if got := e.dedupe([]pending{p}, seen, h); len(got) != 1 {
+		p := delivery.Pending{Mail: render.Mail{Seq: uint64(i), At: at(i)}, Msg: &ackCounter{}, Key: fmt.Sprintf("u/n%d", i)}
+		if got := e.dedupe([]delivery.Pending{p}, seen, h); len(got) != 1 {
 			t.Fatalf("message %d: shown %d times", i, len(got))
 		}
-		seen.mark(p)
+		seen.Mark(p)
 	}
 	if _, ok := seen.m["u/n1"]; ok {
 		t.Fatal("test setup: the nonce entry for #1 was not pruned")
 	}
 	redelivered := &ackCounter{}
-	p := pending{mail: render.Mail{Seq: 1, At: at(1)}, msg: redelivered, key: "u/n1"}
-	if got := e.dedupe([]pending{p}, seen, h); len(got) != 0 || redelivered.acks != 1 {
+	p := delivery.Pending{Mail: render.Mail{Seq: 1, At: at(1)}, Msg: redelivered, Key: "u/n1"}
+	if got := e.dedupe([]delivery.Pending{p}, seen, h); len(got) != 0 || redelivered.acks != 1 {
 		t.Fatalf("redelivery of pruned #1: shown %d, acks %d, want dropped and acked once", len(got), redelivered.acks)
 	}
 	// The same nonce at a new sequence outside the window is a new send.
-	fresh := pending{mail: render.Mail{Seq: 301, At: at(400)}, msg: &ackCounter{}, key: "u/n1"}
-	if got := e.dedupe([]pending{fresh}, seen, h); len(got) != 1 {
+	fresh := delivery.Pending{Mail: render.Mail{Seq: 301, At: at(400)}, Msg: &ackCounter{}, Key: "u/n1"}
+	if got := e.dedupe([]delivery.Pending{fresh}, seen, h); len(got) != 1 {
 		t.Fatalf("repeat nonce after the window: shown %d, want 1", len(got))
 	}
 }
@@ -232,7 +233,7 @@ func TestRedeliveryOfAPrunedMessageIsDroppedAndAcked(t *testing.T) {
 // its redelivery must still be dropped and acked.
 func TestShownSequencePrunedOnlyBelowTheAckFloor(t *testing.T) {
 	e := &Endpoint{duplicateWindow: time.Second}
-	h := &held{msgs: map[spool.Ref]pending{}}
+	h := &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{}}
 	seen := newSeenSet(e.dupWindow())
 	seen.pruneAt, seen.pruneEvery = 64, 0
 	floor, floorOK := uint64(0), true
@@ -240,11 +241,11 @@ func TestShownSequencePrunedOnlyBelowTheAckFloor(t *testing.T) {
 	base := time.Now()
 	at := func(i int) time.Time { return base.Add(time.Duration(i) * 10 * time.Second) }
 	show := func(i int) {
-		p := pending{mail: render.Mail{Seq: uint64(i), At: at(i)}, msg: &ackCounter{}, key: fmt.Sprintf("u/n%d", i)}
-		if got := e.dedupe([]pending{p}, seen, h); len(got) != 1 {
+		p := delivery.Pending{Mail: render.Mail{Seq: uint64(i), At: at(i)}, Msg: &ackCounter{}, Key: fmt.Sprintf("u/n%d", i)}
+		if got := e.dedupe([]delivery.Pending{p}, seen, h); len(got) != 1 {
 			t.Fatalf("message %d: shown %d times", i, len(got))
 		}
-		seen.mark(p)
+		seen.Mark(p)
 	}
 	for i := 1; i <= 500; i++ {
 		show(i)
@@ -256,8 +257,8 @@ func TestShownSequencePrunedOnlyBelowTheAckFloor(t *testing.T) {
 		t.Fatalf("with the floor below #1 the set holds %d sequences, want all 500", len(seen.seqs))
 	}
 	redelivered := &ackCounter{}
-	p := pending{mail: render.Mail{Seq: 1, At: at(1)}, msg: redelivered, key: "u/n1"}
-	if got := e.dedupe([]pending{p}, seen, h); len(got) != 0 || redelivered.acks != 1 {
+	p := delivery.Pending{Mail: render.Mail{Seq: 1, At: at(1)}, Msg: redelivered, Key: "u/n1"}
+	if got := e.dedupe([]delivery.Pending{p}, seen, h); len(got) != 0 || redelivered.acks != 1 {
 		t.Fatalf("redelivery of unacked #1: shown %d, acks %d, want dropped and acked once", len(got), redelivered.acks)
 	}
 	// A failing floor prunes nothing.
@@ -287,7 +288,7 @@ func TestAckFloorReadIsRateLimited(t *testing.T) {
 	calls := 0
 	seen.ackFloors = map[string]func() (uint64, bool){"": func() (uint64, bool) { calls++; return 0, true }}
 	for i := 1; i <= 50; i++ {
-		seen.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(i), At: time.Now()}})
+		seen.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(i), At: time.Now()}})
 	}
 	if calls != 1 {
 		t.Fatalf("ack floor read %d times, want 1", calls)

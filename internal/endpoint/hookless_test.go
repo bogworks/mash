@@ -15,9 +15,11 @@ import (
 // hooklessKnobs shortens the idle wake and the grace for a test, and puts them back.
 func hooklessKnobs(t *testing.T) {
 	t.Helper()
-	oi, oc, og, ow := IdleWake, SpoolCheck, delivery.HookGrace, delivery.HooklessWakes
-	IdleWake, SpoolCheck, delivery.HookGrace = 200*time.Millisecond, 20*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { IdleWake, SpoolCheck, delivery.HookGrace, delivery.HooklessWakes = oi, oc, og, ow })
+	oi, oc, og, ow := delivery.IdleWake, delivery.SpoolCheck, delivery.HookGrace, delivery.HooklessWakes
+	delivery.IdleWake, delivery.SpoolCheck, delivery.HookGrace = 200*time.Millisecond, 20*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() {
+		delivery.IdleWake, delivery.SpoolCheck, delivery.HookGrace, delivery.HooklessWakes = oi, oc, og, ow
+	})
 }
 
 func sendTask(t *testing.T, f *fixture, body string) {
@@ -42,7 +44,7 @@ func TestNoHookStopsReWakingAfterThreeWakes(t *testing.T) {
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "stuck")
 	ev.waitFor(t, 3, 5*time.Second)
-	time.Sleep(8 * IdleWake)
+	time.Sleep(8 * delivery.IdleWake)
 	if got := ev.all(); len(got) != 3 {
 		t.Fatalf("%d wakes, want exactly 3: %q", len(got), got)
 	}
@@ -61,13 +63,13 @@ func TestNewMailRingsOnceWhileSuspected(t *testing.T) {
 	a, ev, _ := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "first")
 	ev.waitFor(t, 3, 5*time.Second)
-	time.Sleep(4 * IdleWake)
+	time.Sleep(4 * delivery.IdleWake)
 	if st, _ := a.Hookless(); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	sendTask(t, f, "second")
 	ev.waitFor(t, 4, 5*time.Second)
-	time.Sleep(8 * IdleWake)
+	time.Sleep(8 * delivery.IdleWake)
 	got := ev.all()
 	if len(got) != 4 || got[3] != "2 messages from "+tdot("b")+" (task)" {
 		t.Fatalf("wakes %q, want 4 and the last for both messages", got)
@@ -78,7 +80,7 @@ func TestNewMailRingsOnceWhileSuspected(t *testing.T) {
 // hint goes out, and no more.
 func TestToolCallsWithoutHooksProveHookless(t *testing.T) {
 	hooklessKnobs(t)
-	IdleWake = time.Hour // the only wakes are the ring and the notice
+	delivery.IdleWake = time.Hour // the only wakes are the ring and the notice
 	f := newFixture(t, "a", "b")
 	a, ev, _ := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "stuck")
@@ -142,7 +144,7 @@ func TestReadAcksOnlyWhenProvenHookless(t *testing.T) {
 	}
 	held("normal")
 	ev.waitFor(t, 3, 5*time.Second)
-	time.Sleep(2 * SpoolCheck)
+	time.Sleep(2 * delivery.SpoolCheck)
 	if st, _ := a.Hookless(); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
@@ -265,7 +267,7 @@ func TestRefusedHooksStillProveHookless(t *testing.T) {
 // proven hookless, since no hook will drain it. Before that, such mail sends no wake.
 func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	hooklessKnobs(t)
-	IdleWake = 100 * time.Millisecond
+	delivery.IdleWake = 100 * time.Millisecond
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	for _, k := range []kind.Kind{kind.Result, kind.FYI} {
@@ -275,7 +277,7 @@ func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	}
 	// The notice counts what the spool holds, so both messages must be there before the tool calls.
 	untilWithin(t, 15*time.Second, "both messages spooled", func() bool { return len(waiting(t, sp)) == 2 }, nil)
-	time.Sleep(10 * IdleWake)
+	time.Sleep(10 * delivery.IdleWake)
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("wakes %q before proven, want none", got)
 	}
@@ -289,7 +291,7 @@ func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	if !strings.HasSuffix(got[0], delivery.HooklessReadHint) || !strings.HasPrefix(got[0], "2 messages from "+tdot("b")+"") {
 		t.Fatalf("the notice %q, want the summary line and the read hint", got[0])
 	}
-	time.Sleep(10 * IdleWake)
+	time.Sleep(10 * delivery.IdleWake)
 	if got := ev.all(); len(got) != 1 {
 		t.Fatalf("%d wakes, want exactly 1: %q", len(got), got)
 	}
@@ -305,9 +307,9 @@ func TestSuspectedHooklessHoldsSpoolFallbackUntilAHookRuns(t *testing.T) {
 		t.Skip("root writes through a 0500 directory")
 	}
 	hooklessKnobs(t)
-	od := spoolFullDelay
-	spoolFullDelay = time.Second
-	t.Cleanup(func() { spoolFullDelay = od })
+	od := delivery.SpoolFullDelay
+	delivery.SpoolFullDelay = time.Second
+	t.Cleanup(func() { delivery.SpoolFullDelay = od })
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	sendTask(t, f, "stuck")

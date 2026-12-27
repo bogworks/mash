@@ -97,12 +97,13 @@ func RefusedCountsOnDisk(cfg config.Config) RefusedCounts {
 }
 
 // refusedMail is the entry a view lists for the refused message seq: no sender, no body, no marks. raw is nil when the
-// message hides headers: then its time is not known.
-func refusedMail(seq uint64, raw *jetstream.RawStreamMsg, class string) render.Mail {
+// message hides headers: then its time is not known. A message that is not mail of the inbox is refused for its headers,
+// though its class says not verified: it names nobody.
+func (e *Endpoint) refusedMail(seq uint64, raw *jetstream.RawStreamMsg, class string) render.Mail {
 	m := render.Mail{Seq: seq, From: "?", Trust: TrustRefused, Refused: class}
 	if raw != nil {
 		m.At = raw.Time
-		if class == ClassNotVerified { // never a name from a header that could not be read
+		if class == ClassNotVerified && e.isMail(raw) { // never a name for a header refusal
 			h, _ := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
 			m.Claimed = ClaimedSender(h.Name)
 		}
