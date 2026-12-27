@@ -12,6 +12,8 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
+	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
+	"github.com/bogworks/mash/internal/mashdoor"
 )
 
 // What mash prompt says of an answer when the connection was lost during the prompt: its end came, or it did not. In the
@@ -44,7 +46,7 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 	ctx, cancel := context.WithTimeout(sig, cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{EndDiscoveryWithContext: true}))
+	handle, err := mashdoor.Open(openCtx, mashdoor.Spec{Config: cfg, Options: commandOptions(cfg, endpoint.ClientOptions{EndDiscoveryWithContext: true})})
 	openCancel()
 	prompted := false // ep.Prompt was called: an error from here on may have come after the publish
 	fail := func(err error) int {
@@ -67,7 +69,8 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 	if err != nil {
 		return fail(err)
 	}
-	defer ep.Close()
+	defer func() { _ = handle.Close() }()
+	ep := mashdoor.Of(handle)
 	short := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, cfg.CallTimeout) }
 
 	switch args[0] {

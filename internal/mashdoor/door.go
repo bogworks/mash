@@ -4,6 +4,7 @@ package mashdoor
 
 import (
 	"context"
+	"io"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
@@ -32,6 +33,16 @@ type Core interface {
 	ReadInbox(ctx context.Context, q endpoint.InboxQuery) (endpoint.InboxRead, error)
 	OwnLease(ctx context.Context) (endpoint.LeaseInfo, bool)
 	SendDetailed(ctx context.Context, to, text string, o endpoint.SendOptions) (endpoint.SendResult, error)
+	DiscoverRecipient(ctx context.Context, arg string) (string, error)
+	Prompt(ctx context.Context, subject, text string, out io.Writer) error
+	AdoptLaunchInstance(ctx context.Context) error
+	Refresh(ctx context.Context) error
+	Who() []endpoint.Presence
+	AnswersNotVerified() int
+	TakeCredentials(ctx context.Context) (reports []string, err error)
+	SelfRegistered(ctx context.Context) (bool, error)
+	RefusedCounts(ctx context.Context) (endpoint.RefusedCounts, error)
+	Display() string
 }
 
 var (

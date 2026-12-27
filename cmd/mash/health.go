@@ -13,6 +13,8 @@ import (
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
+	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
+	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/storedmsg"
@@ -222,7 +224,7 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online, starting bool, refused *endpoint.RefusedCounts, notes *endpoint.Notes) {
 	c = cmds.HealthCheck{Name: cmds.CheckSignIn, State: cmds.CheckFail}
 	octx, cancel := context.WithTimeout(ctx, openFor(h.cfg))
-	ep, err := endpoint.OpenClientWith(octx, h.cfg, commandOptions(h.cfg, endpoint.ClientOptions{Lease: true}))
+	handle, err := mashdoor.Open(octx, mashdoor.Spec{Config: h.cfg, Options: commandOptions(h.cfg, endpoint.ClientOptions{Lease: true})})
 	cancel()
 	if err != nil {
 		switch msg := err.Error(); {
@@ -250,7 +252,8 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		}
 		return c, false, false, nil, nil
 	}
-	defer ep.Close()
+	defer func() { _ = handle.Close() }()
+	ep := mashdoor.Of(handle)
 	lctx, lcancel := context.WithTimeout(ctx, callFor(h.cfg))
 	info, online := ep.OwnLease(lctx)
 	lcancel()
