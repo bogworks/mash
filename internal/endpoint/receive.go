@@ -715,6 +715,7 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 		}
 		p := en.p
 		if r.seen.dup(p) { // the first is with the program or confirmed by it
+			r.seen.leave(p)
 			en.done, en.msg, en.p = true, nil, pending{}
 			r.open--
 			r.settled++

@@ -151,9 +151,10 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 // what was not acknowledged is sent again), unless it carries the same signed timestamp: a genuine re-send is signed
 // afresh with a new timestamp, so the same one means the same signed bytes copied. Such a copy is dropped for as long
 // as its signature could still be shown as verified, so the two windows line up. Every signed timestamp shown for a
-// (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped. Each
-// timestamp is kept for the longer of the duplicate window and MaxSignedAge plus sap.LiveSkew after its store time,
-// then forgotten (and the entry with its last one). The shown
+// (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped, and so
+// is a copy of a mail that was itself dropped as a repeat (which opens no window). The timestamps are kept as long as
+// the key is in the set, seenPerKey of each kind at most. When the set is large, a key leaves it once what was shown of
+// it is past the duplicate window and its signatures could no longer be shown as verified. The shown
 // stream sequences are kept separately for the whole session, so a redelivery whose nonce entry was pruned is still
 // dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack floor has passed it: a
 // sequence at or below the floor is acknowledged and is never redelivered, while one above it (a lost ack, a nak) may
@@ -177,12 +178,17 @@ type seenSet struct {
 const (
 	seqPruneAt    = 1 << 17
 	seqPruneEvery = 30 * time.Second
+	// seenPerKey bounds the signed timestamps of one key. Deliveries shown are at least a window (2 minutes) apart, so
+	// this many span more than 34 hours.
+	seenPerKey = 1024
 )
 
 type seenEntry struct {
 	ref msgref.Ref           // the delivery shown that was stored last
 	at  time.Time            // its store time
 	tss map[string]time.Time // every signed timestamp shown for the key -> the store time it was shown at
+	// left holds the signed timestamps of mail dropped as a repeat -> the earliest store time.
+	left map[string]time.Time
 }
 
 func newSeenSet(window time.Duration) *seenSet {
@@ -216,7 +222,44 @@ func (s *seenSet) dup(p pending) bool {
 	}
 	// Past the window: the same signed timestamp is a copy of the signed bytes, a new one a genuine re-send.
 	_, copied := en.tss[p.ts]
+	if !copied { // a copy is stored after what it is a copy of: an earlier one, or its own redelivery, was not shown yet
+		at, ok := en.left[p.ts]
+		copied = ok && p.mail.At.After(at)
+	}
 	return p.ts != "" && copied
+}
+
+// leave remembers the signed timestamp of p, which is dropped as a repeat, so that a later copy of it is known.
+func (s *seenSet) leave(p pending) {
+	if p.key == "" || p.ts == "" || s.shown(p) {
+		return
+	}
+	en := s.m[p.key]
+	if _, ok := en.tss[p.ts]; ok {
+		return
+	}
+	if en.left == nil {
+		en.left = map[string]time.Time{}
+	}
+	if at, ok := en.left[p.ts]; !ok || p.mail.At.Before(at) {
+		en.left[p.ts] = p.mail.At
+	}
+	trimSeen(en.left)
+	s.m[p.key] = en
+}
+
+// trimSeen takes the oldest by store time out of m until it holds seenPerKey.
+func trimSeen(m map[string]time.Time) {
+	for len(m) > seenPerKey {
+		var oldest string
+		var first time.Time
+		for ts, at := range m {
+			if first.IsZero() || at.Before(first) {
+				oldest, first = ts, at
+			}
+		}
+		delete(m, oldest)
+	}
 }
 
 // shown reports whether the delivery p is listed among the sequences shown.
@@ -265,7 +308,7 @@ func (s *seenSet) retention() time.Duration {
 	return max(s.window, MaxSignedAge+sap.LiveSkew)
 }
 
-// mark records p as shown and forgets what was stored longer than the retention before it.
+// mark records p as shown and, when the set is large, forgets the other keys stored longer than the retention before it.
 func (s *seenSet) mark(p pending) {
 	if p.key == "" {
 		return
@@ -274,7 +317,7 @@ func (s *seenSet) mark(p pending) {
 		old := func(at time.Time) bool { return p.mail.At.Sub(at) >= s.retention() }
 	entries:
 		for k, en := range s.m {
-			if !old(en.at) {
+			if k == p.key || !old(en.at) || en.at.IsZero() && len(en.tss) == 0 { // only leave so far: its first is still to be marked
 				continue
 			}
 			for _, at := range en.tss { // one may be later than at: forget leaves at zero
@@ -286,20 +329,18 @@ func (s *seenSet) mark(p pending) {
 		}
 	}
 	en := s.m[p.key]
-	tss := map[string]time.Time{}
-	for ts, at := range en.tss {
-		if p.mail.At.Sub(at) < s.retention() {
-			tss[ts] = at
-		}
+	if en.tss == nil {
+		en.tss = map[string]time.Time{}
 	}
 	if p.ts != "" {
-		tss[p.ts] = p.mail.At
+		delete(en.left, p.ts) // shown: from here on forget decides about it
+		en.tss[p.ts] = p.mail.At
+		trimSeen(en.tss)
 	}
-	ref, at := refOf(p.mail), p.mail.At
-	if at.Before(en.at) { // an older mail does not move the latest back
-		ref, at = en.ref, en.at
+	if !p.mail.At.Before(en.at) { // an older mail does not move the latest back
+		en.ref, en.at = refOf(p.mail), p.mail.At
 	}
-	s.m[p.key] = seenEntry{ref: ref, at: at, tss: tss}
+	s.m[p.key] = en
 	s.seqs[refOf(p.mail)] = p.mail.At
 	s.pruneSeqs()
 }
@@ -711,6 +752,12 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 			continue
 		}
 		if seen.dup(p) || inBatch.dup(p) {
+			// Not for a copy of one still to be shown: marking that one records the timestamp, and if its delivery fails its
+			// redelivery must not be taken for a copy.
+			if _, ok := inBatch.m[p.key].tss[p.ts]; !ok {
+				seen.leave(p)
+			}
+			inBatch.leave(p)
 			if e.mayAck(p) {
 				// A copy at another sequence is recorded before it is acked, so a shell does not take it for mail kept. A
 				// redelivery of a sequence shown is not: that sequence was delivered.
