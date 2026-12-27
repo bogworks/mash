@@ -202,7 +202,7 @@ func exists(path string) bool {
 func (e *Endpoint) markOldRefusalsTold(ctx context.Context) {
 	dir, err := SpoolDir(e.cfg)
 	bound, info := e.refusedStream.Load(), e.bindInfo.Load()
-	if err != nil || e.noRecords || bound == nil || info == nil || streamIdentity(info) != *bound {
+	if err != nil || e.cfg.StateDir == "" || e.noRecords || bound == nil || info == nil || streamIdentity(info) != *bound {
 		return
 	}
 	id := *bound
