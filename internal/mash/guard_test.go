@@ -24,6 +24,7 @@ type cutter struct {
 	gate
 	urls []string
 	mark atomic.Pointer[string]
+	ends atomic.Pointer[time.Time] // when the time of the call that is cut ends
 }
 
 func newCutter(t *testing.T, url string) *cutter {
@@ -107,9 +108,13 @@ func noneAbandoned(t *testing.T) {
 
 // stillHeld checks that the client is still at its first silent address, in the attempt to connect, where it holds its
 // lock: a call that has returned did not wait for it. The client leaves a held connection open when it gives up, so
-// this looks at the client too.
+// this looks at the client too. It also checks that the call returned soon after its time had ended.
 func stillHeld(t *testing.T, g *cutter) {
 	t.Helper()
+	returned := time.Now()
+	if end := g.ends.Load(); end != nil && returned.Sub(*end) > lateReturn {
+		t.Errorf("the call returned %v after its time had ended", returned.Sub(*end))
+	}
 	connecting := running("(*Conn).createConn(") || running("(*Conn).processConnectInit(")
 	if n := g.holds(); n != 1 || !connecting {
 		t.Errorf("the call did not return while the client was held: %d held connections, connecting %v", n, connecting)
@@ -118,6 +123,10 @@ func stillHeld(t *testing.T, g *cutter) {
 
 // cutTimeout is the call_timeout of the calls that are cut: time enough to reach the cut.
 const cutTimeout = 5 * time.Second
+
+// lateReturn is how long after its time a cut call may return: a crowded machine keeps it, and the default
+// call_timeout of 15 s, which ends 10 s after cutTimeout, does not.
+const lateReturn = 8 * time.Second
 
 // heldContext has a deadline far away, and ends as by its deadline when the test closes done.
 type heldContext struct {
@@ -153,6 +162,8 @@ func endsWhenHeld(t *testing.T, g *cutter) context.Context {
 			case <-time.After(time.Millisecond):
 			}
 		}
+		now := time.Now()
+		g.ends.Store(&now)
 		close(c.done)
 	}()
 	return c
@@ -237,6 +248,10 @@ func TestCallsCutDuringTheCall(t *testing.T) {
 					ctx = endsWhenHeld(t, g)
 				}
 				g.mark.Store(&c.mark)
+				if !deadline {
+					end := time.Now().Add(cutTimeout)
+					g.ends.Store(&end)
+				}
 				c.call(t, g, e, ctx, name)
 				if g.mark.Load() != nil {
 					t.Fatal("never cut")
