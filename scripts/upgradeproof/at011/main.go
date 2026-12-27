@@ -241,13 +241,17 @@ func (r *runner) receipt() (receipt.Receipt, error) {
 		PrevVersion: r.cfg.prev,
 		Environment: fmt.Sprintf("%s; this machine was created for this run and nothing outside it was used; the previous release was read from %s and its SHA256SUMS (sha256 %s) was attestation-verified on the launcher host",
 			r.cfg.venue, r.cfg.releaseRepo, strings.ToLower(r.cfg.prevSumsSHA))}
+	toolchain, flags, err := release.SourceBuild(r.src, r.cfg.version, r.cfg.commit)
+	if err != nil {
+		return rec, err
+	}
 	for _, n := range []string{"mash", "mashctl"} {
 		h, ok := r.cand.hashes[release.Binary{Program: n, Target: release.Target{GOOS: r.goos, GOARCH: r.goarch}}]
 		if !ok {
 			return rec, fmt.Errorf("no build of %s for %s/%s", n, r.goos, r.goarch)
 		}
 		rec.Executables = append(rec.Executables, receipt.Exec{Name: n, GOOS: r.goos, GOARCH: r.goarch, SHA256: h,
-			Build: receipt.BuildConfig{Toolchain: release.Toolchain, Tags: []string{}, Flags: release.BuildFlags(r.cfg.version, r.cfg.commit)}})
+			Build: receipt.BuildConfig{Toolchain: toolchain, Tags: []string{}, Flags: flags}})
 	}
 	for _, b := range release.UpgradeBinaries() {
 		d, ok := sumsLine(r.prevSums, b.AssetName())
