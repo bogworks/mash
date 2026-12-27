@@ -1,1 +1,0 @@
-**A running session comes back after the server refused its sign-in.** `mash serve` used to stop connecting for good once the server had refused it twice, so a short server fault left it running and receiving nothing until you restarted the session. It now keeps trying, and logs the refusal at most once a minute.
