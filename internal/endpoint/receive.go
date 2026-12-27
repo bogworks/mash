@@ -104,6 +104,7 @@ type Receiver struct {
 	top     uint64
 	created time.Time
 	floor   uint64 // that consumer's ack floor (stream sequence) when last asked; 0: not known
+	gap     uint64 // consumer sequence of the newest delivery that skipped one, not yet known to be ours; 0: none
 }
 
 // beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
@@ -256,6 +257,8 @@ func (r *Receiver) step() {
 	if r.pull != nil {
 		if e.nameFree.Load() {
 			r.endPull()
+		} else {
+			r.forgetGap()
 		}
 		return
 	}
@@ -280,10 +283,10 @@ func (r *Receiver) step() {
 	}
 	r.mu.Lock()
 	anew := !ci.Created.Equal(r.created)
-	differs := anew || ci.Delivered.Consumer != r.top
+	differs := anew || ci.Delivered.Consumer != r.top || r.gap != 0
 	if !free {
 		// Held since the last look: whatever was delivered and did not arrive was not another's.
-		r.created, r.top = ci.Created, ci.Delivered.Consumer
+		r.created, r.top, r.gap = ci.Created, ci.Delivered.Consumer, 0
 		if anew {
 			r.floor = 0
 		}
@@ -298,6 +301,31 @@ func (r *Receiver) step() {
 	}
 	if err := r.startPull(); err != nil {
 		e.log.Printf("receiving from the inbox: %v", err)
+	}
+}
+
+// forgetGap forgets a gap in the deliveries while the name is still ours and was not found free: what did not arrive
+// here was then not another's.
+func (r *Receiver) forgetGap() {
+	e := r.e
+	r.mu.Lock()
+	gap := r.gap
+	r.mu.Unlock()
+	if gap == 0 {
+		return
+	}
+	_, _, lose := e.heldLease()
+	if e.readKey(e.key, lose) != verdictHeld {
+		r.renewNow()
+		return
+	}
+	if e.nameFree.Load() { // after the read, as in step
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gap == gap {
+		r.gap = 0
 	}
 }
 
@@ -511,6 +539,9 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		jm.seq = meta.Sequence.Stream
 		r.told.Store(false)
 		r.mu.Lock()
+		if meta.Sequence.Consumer > r.top+1 {
+			r.gap = meta.Sequence.Consumer
+		}
 		r.top = max(r.top, meta.Sequence.Consumer) // counted before judging
 		if r.err != nil {
 			r.mu.Unlock()

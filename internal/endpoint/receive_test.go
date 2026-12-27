@@ -1265,3 +1265,70 @@ func TestReceiveCheckTimedOutIsTold(t *testing.T) {
 		t.Fatalf("nothing about the check that timed out:\n%s", s)
 	}
 }
+
+// cameWithAGap has p as if the newest delivery, of the confirmed mail seq, had come and the one before it had not.
+func (g *rig) cameWithAGap(p program, seq uint64) {
+	g.t.Helper()
+	sent := g.info().Delivered.Consumer
+	p.r.mu.Lock()
+	p.r.top = sent - 2
+	p.r.mu.Unlock()
+	p.r.arrive(lateDelivery{stream: seq, consumer: sent})
+}
+
+// Another received and let go, and a later delivery reaches the running pull loop before the name is found free.
+func TestReceiveGapThenNameFree(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, time.Hour)
+	setVar(t, &receiveTidy, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("theirs")))
+	seq := g.send("later")
+	g.confirm(p, g.next(p, seq))
+	g.cameWithAGap(p, seq) // the server's last delivery is what arrived here: only the gap tells
+	// The read made when the pull loop has ended waits for the refresh to have taken the name again.
+	p.ep.live.mu.Lock()
+	p.ep.live.get = func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+		for {
+			cur, err := p.ep.leaseKV.Get(ctx, key)
+			if err == nil || ctx.Err() != nil {
+				return cur, err
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	p.ep.live.mu.Unlock()
+	g.freeName()
+	p.r.renewNow()
+	_, err := p.r.Next(ctxFor(t, 5*time.Second))
+	wantLost(t, "Next", err)
+}
+
+// A delivery lost on the way while the name was held all along does not cost the name when it is later found free.
+func TestReceiveGapWhileHeld(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, 100*time.Millisecond)
+	setVar(t, &receiveTidy, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("lost")))
+	seq := g.send("later")
+	g.confirm(p, g.next(p, seq))
+	g.cameWithAGap(p, seq)
+	untilWithin(t, 5*time.Second, "the gap forgotten", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.gap == 0
+	}, nil)
+	g.freeName()
+	p.r.renewNow()
+	kv := putLeaseKV(t, g.f)
+	untilWithin(t, 5*time.Second, "the name taken again", func() bool {
+		_, err := kv.Get(context.Background(), tkey("a"))
+		return err == nil && !p.ep.nameFree.Load()
+	}, nil)
+	g.confirm(p, g.next(p, g.send("more")))
+}
