@@ -605,7 +605,7 @@ func TestEndpointCreateCancelledBeforeTheOutputIsKept(t *testing.T) {
 			ran := 0
 			epBeforeKeepCheck = func() {
 				ran++
-				if !nameLockFree(h, a) {
+				if !nameLockTaken(h, a, freeLockWait) {
 					t.Error("the name lock is held already")
 				}
 				// This create holds the lock renew takes here, so the renewal is made as on another host.
@@ -691,7 +691,7 @@ func TestEndpointCreateCancelledBeforeTheCredsAreKeptUnderTheLock(t *testing.T) 
 				if _, err := epLock(out + ".lock"); !errors.Is(err, errEpBusy) {
 					t.Errorf("the output lock is not held: %v", err)
 				}
-				if !nameLockFree(h, a) {
+				if !nameLockTaken(h, a, freeLockWait) {
 					t.Error("the name lock is held already")
 				}
 				h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
