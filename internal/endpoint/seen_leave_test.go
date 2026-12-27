@@ -142,7 +142,7 @@ func (s *mainSeen) mark(p pending, retention time.Duration) {
 
 // Every history of 2 to 4 deliveries of one key, in every order. A mail is a copy when its signed timestamp was shown
 // before, or was on a dropped mail stored earlier than it. It is genuine when it is no copy and a window or more from
-// every delivery shown: a genuine one is always shown, and where main drops and we show, the mail is genuine.
+// every delivery shown: we show the genuine ones, and only those.
 func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 	const w = 2 * time.Minute
 	var all []pending
@@ -176,11 +176,11 @@ func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 				if genuine && !we {
 					t.Fatalf("a genuine mail is dropped: %s", leaveText(hist[:i+1]))
 				}
+				if we && !genuine {
+					t.Fatalf("a copy is shown, or one near a mail shown: %s", leaveText(hist[:i+1]))
+				}
 				if was == we || i != len(hist)-1 {
 					continue
-				}
-				if we && !genuine {
-					t.Fatalf("main drops it and we show it: %s", leaveText(hist))
 				}
 				class := "main drops, we show: genuine"
 				if was {
@@ -326,12 +326,64 @@ func TestSeenSweepKeepsTheKeyOfTheMail(t *testing.T) {
 	}
 }
 
+// A forgotten mail takes only its own timestamp with it: that of a dropped repeat stays.
+func TestSeenForgetKeepsTheDroppedRepeat(t *testing.T) {
+	s := newSeenSet(2 * time.Minute)
+	a := leaveMail(1, "a", 0)
+	s.takeOne(a)
+	if s.takeOne(leaveMail(2, "b", time.Minute)) {
+		t.Fatal("the repeat is shown")
+	}
+	s.forget(a)
+	if !s.takeOne(a) {
+		t.Fatal("the redelivery of the forgotten mail is dropped")
+	}
+	if s.takeOne(leaveMail(3, "b", 10*time.Minute)) {
+		t.Fatal("a copy of the dropped repeat is shown")
+	}
+}
+
+// The sweep of a large set keeps a key while a dropped repeat of it is recent, and takes it once all of it is old.
+func TestSeenSweepKeepsARecentDroppedRepeat(t *testing.T) {
+	s := newSeenSet(2 * time.Minute)
+	other := func(n int, d time.Duration) {
+		at := leaveMail(0, "", d).mail.At
+		s.mark(pending{key: fmt.Sprint("k", n), mail: render.Mail{Seq: uint64(100 + n), At: at}})
+	}
+	for i := range 300 {
+		other(i, 0)
+	}
+	s.takeOne(leaveMail(1, "a", 0))
+	if s.takeOne(leaveMail(2, "b", 110*time.Second)) {
+		t.Fatal("the repeat is shown")
+	}
+	only := leaveMail(3, "c", 110*time.Second) // a key that has only left
+	only.key = "u\x00only"
+	s.leave(only)
+	other(1000, s.retention())
+	if _, ok := s.m[only.key]; !ok {
+		t.Fatal("the key with a recent dropped repeat only is gone")
+	}
+	if s.takeOne(leaveMail(4, "b", 6*time.Minute)) {
+		t.Fatal("a copy of the dropped repeat is shown")
+	}
+	for i := range 300 { // large again
+		other(2000+i, s.retention())
+	}
+	other(1001, 30*time.Minute)
+	for _, k := range []string{"u\x00n", only.key} {
+		if en, ok := s.m[k]; ok {
+			t.Fatalf("%q is kept with everything old: %+v", k, en)
+		}
+	}
+}
+
 // Receiver.take leaves the timestamp of a repeat it drops.
 func TestReceiveLeavesTheTimestampOfADup(t *testing.T) {
 	g := newRig(t, 0)
 	p := g.hold()
 	g.sendSigned("original", "same-id")
-	time.Sleep(1200 * time.Millisecond) // past the window of the rig's stream
+	time.Sleep(1200 * time.Millisecond) // signed timestamps are whole seconds: the two must differ
 	g.sendSigned("re-send", "same-id")
 	m, err := p.r.Next(ctxFor(t, 10*time.Second))
 	if err != nil {

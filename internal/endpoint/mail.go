@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -108,6 +109,9 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 	return from, trust, h, ok
 }
 
+// lookedUpHook, set only by tests, runs after classifyRead looked a sender up and before it goes on.
+var lookedUpHook atomic.Pointer[func()]
+
 // classifyRead is classify. unread is why the sender's record could not be read: unknown-signer is then no verdict.
 func (e *Endpoint) classifyRead(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool, unread error) {
 	h, trust = sapsdk.VerifyStored(values, subject, data)
@@ -125,11 +129,17 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 	if name == "" || (h.Name != "" && h.Name != name) {
 		// The directory cache may predate the sender (it is re-read every DirectoryPoll): read that one record now,
 		// once, before the message is called unknown-signer and, by default, dropped for good.
-		// Looked up again also when it changed nothing: a load may have installed the sender meanwhile.
-		_, unread = e.reloadSender(h)
-		e.mu.RLock()
-		name = e.byUser[h.User]
-		e.mu.RUnlock()
+		// What the look-up found counts, also when a load drops it again. With nothing found the cache is asked again: a
+		// load may have installed the sender meanwhile.
+		_, name, unread = e.reloadSender(h)
+		if hp := lookedUpHook.Load(); hp != nil {
+			(*hp)()
+		}
+		if name == "" {
+			e.mu.RLock()
+			name = e.byUser[h.User]
+			e.mu.RUnlock()
+		}
 	}
 	if name == "" || (h.Name != "" && h.Name != name) {
 		return shownName(h), sap.TrustUnknownSigner, h, true, unread
@@ -153,14 +163,15 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 // as its signature could still be shown as verified, so the two windows line up. Every signed timestamp shown for a
 // (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped, and so
 // is a copy of a mail that was itself dropped as a repeat (which opens no window). The timestamps are kept as long as
-// the key is in the set, seenPerKey of each kind at most. When the set is large, a key leaves it once what was shown of
-// it is past the duplicate window and its signatures could no longer be shown as verified. The shown
-// stream sequences are kept separately for the whole session, so a redelivery whose nonce entry was pruned is still
-// dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack floor has passed it: a
-// sequence at or below the floor is acknowledged and is never redelivered, while one above it (a lost ack, a nak) may
-// be, however many later messages have been shown. The floor is asked for only when the set has reached seqPruneAt,
-// at most once per seqPruneEvery. If it cannot be read or has not moved, nothing is pruned and the set grows; there is
-// no cap, as an unbounded set of 8-byte keys grows slowly and forgetting an unacknowledged sequence would show mail twice.
+// the key is in the set, seenPerKey of each kind at most. When the set is large, a key leaves it once everything
+// remembered of it, the dropped repeats too, is past the duplicate window and its signatures could no longer be shown
+// as verified. The shown stream sequences are kept separately for the whole session, so a redelivery whose nonce entry
+// was pruned is still dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack
+// floor has passed it: a sequence at or below the floor is acknowledged and is never redelivered, while one above it (a
+// lost ack, a nak) may be, however many later messages have been shown. The floor is asked for only when the set has
+// reached seqPruneAt, at most once per seqPruneEvery. If it cannot be read or has not moved, nothing is pruned and the
+// set grows; there is no cap, as an unbounded set of 8-byte keys grows slowly and forgetting an unacknowledged sequence
+// would show mail twice.
 type seenSet struct {
 	window time.Duration
 	m      map[string]seenEntry
@@ -292,13 +303,12 @@ func (s *seenSet) forget(p pending) {
 	if at, ok := en.tss[p.ts]; ok && at.Equal(p.mail.At) { // its own, not that of a mail it is a copy of
 		delete(en.tss, p.ts)
 	}
-	if len(en.tss) == 0 && (en.delivery(p) || en.ref == (msgref.Ref{})) {
-		delete(s.m, p.key)
-		return
-	}
 	if en.delivery(p) {
-		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
+		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown mail and of dropped repeats stay
 		s.m[p.key] = en
+	}
+	if len(en.tss) == 0 && len(en.left) == 0 && en.ref == (msgref.Ref{}) {
+		delete(s.m, p.key)
 	}
 }
 
@@ -308,7 +318,8 @@ func (s *seenSet) retention() time.Duration {
 	return max(s.window, MaxSignedAge+sap.LiveSkew)
 }
 
-// mark records p as shown and, when the set is large, forgets the other keys stored longer than the retention before it.
+// mark records p as shown and, when the set is large, forgets the other keys of which everything, shown or dropped as a
+// repeat, was stored at least the retention before it.
 func (s *seenSet) mark(p pending) {
 	if p.key == "" {
 		return
@@ -317,12 +328,14 @@ func (s *seenSet) mark(p pending) {
 		old := func(at time.Time) bool { return p.mail.At.Sub(at) >= s.retention() }
 	entries:
 		for k, en := range s.m {
-			if k == p.key || !old(en.at) || en.at.IsZero() && len(en.tss) == 0 { // only leave so far: its first is still to be marked
+			if k == p.key || !old(en.at) { // the zero time is old: the loops decide then
 				continue
 			}
-			for _, at := range en.tss { // one may be later than at: forget leaves at zero
-				if !old(at) {
-					continue entries
+			for _, times := range []map[string]time.Time{en.tss, en.left} { // one may be later than at
+				for _, at := range times {
+					if !old(at) {
+						continue entries
+					}
 				}
 			}
 			delete(s.m, k)
