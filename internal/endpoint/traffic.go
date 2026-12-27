@@ -150,11 +150,16 @@ func (e *Endpoint) Traffic() (delivery.Traffic, bool) {
 }
 
 // sampleTraffic takes a sample at start and then one every trafficEvery, until ctx ends. After each it records the
-// figures with the hook state, which is where a shell on this machine reads them (SessionOnDisk).
+// figures with the hook state, which is where a shell on this machine reads them (SessionOnDisk). On the same ticks,
+// at start and then every lostEvery, it looks at the mail removed unread (lost.go).
 func (e *Endpoint) sampleTraffic(ctx context.Context) {
 	t := time.NewTicker(trafficEvery)
 	defer t.Stop()
+	var lookedLost time.Time
 	for {
+		if time.Since(lookedLost) >= lostEvery && e.recordLost(ctx) {
+			lookedLost = time.Now()
+		}
 		if tr, ok := e.traffic.Sample(time.Now(), e.trafficCounters); ok {
 			e.trafficSnap.Store(&tr)
 			e.recordHookState(ctx)

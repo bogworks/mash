@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -27,10 +30,54 @@ func hintLine(t *testing.T, se string) string {
 	return strings.TrimSuffix(hint, "\n")
 }
 
-// followHint does what a hint says, step by step: move a file aside, never over another one, and run mashctl.
+// pkgDir is the folder of this package, taken before a test changes the working folder.
+var pkgDir, _ = os.Getwd()
+
+// mashBinDir is the folder mashBin built into, "" when it never ran; TestMain removes it.
+var mashBinDir string
+
+// mashBin is the mash command, built once: a hint that names it is run through its own dispatcher.
+var mashBin = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "mashbin")
+	if err != nil {
+		return "", err
+	}
+	mashBinDir = dir
+	bin := filepath.Join(dir, "mash")
+	cmd := exec.Command("go", "build", "-o", bin, "../mash")
+	cmd.Dir = pkgDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	return bin, nil
+})
+
+// runMash runs mash in the current folder with nothing configured.
+func runMash(t *testing.T, args ...string) (so, se string, code int) {
+	t.Helper()
+	bin, err := mashBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	cmd := exec.Command(bin, args...)
+	cmd.Env = []string{"HOME=" + t.TempDir()}
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return out.String(), errb.String(), cmd.ProcessState.ExitCode()
+}
+
+// followHint does what a hint says, step by step: move a file aside, never over another one, and run mashctl or mash
+// (in the current folder, so a test that follows a hint to mash changes to a temporary one first). A step that fails
+// ends it.
 func followHint(t *testing.T, h *fleetEnv, hint string) (so, se string, code int) {
 	t.Helper()
 	for _, step := range strings.Split(hint, " && ") {
+		if code != 0 {
+			break
+		}
 		w := strings.Fields(step)
 		for i := range w {
 			w[i] = strings.Trim(w[i], "'")
@@ -43,6 +90,8 @@ func followHint(t *testing.T, h *fleetEnv, hint string) (so, se string, code int
 			mustMove(t, w[2], w[3])
 		case len(w) > 1 && w[0] == "mashctl":
 			so, se, code = h.run(w[1:]...)
+		case len(w) > 1 && w[0] == "mash":
+			so, se, code = runMash(t, w[1:]...)
 		default:
 			t.Fatalf("not a step a person can run: %q", step)
 		}
@@ -103,6 +152,32 @@ func TestEndpointKeptPendingHintsOfCreate(t *testing.T) {
 		if string(mustRead(t, out+".old")) != "keep me\n" {
 			t.Error("the file in the way was not kept")
 		}
+	})
+	// The same with an endpoint that is there: the file is moved aside and reissue takes the staged key.
+	t.Run("output-in-the-way-of-an-endpoint", func(t *testing.T) {
+		h, pub, seed := keptEnv(t)
+		a, out := ad("way-there"), filepath.Join(t.TempDir(), "w.join")
+		h.seed(a)
+		mustWrite(t, out+".pending", seed)
+		mustWrite(t, out, []byte("keep me\n"))
+		hint := "mv -n " + out + " " + out + ".old && mashctl endpoint reissue " + a.String() + " --out " + out
+		keptRefusal(t, h, "already exists", out+".pending", hint, "endpoint", "create", a.String(), "--out", out)
+		_, se, code := followHint(t, h, hint)
+		finished(t, h, a, out, pub, se, code)
+	})
+	// The endpoint has the staged key: the same create finishes.
+	t.Run("output-in-the-way-of-its-own-key", func(t *testing.T) {
+		h, pub, seed := keptEnv(t)
+		a, out := ad("way-own"), filepath.Join(t.TempDir(), "w.join")
+		if _, err := enrollCreateFor(h, a, pub); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, out+".pending", seed)
+		mustWrite(t, out, []byte("keep me\n"))
+		hint := "mv -n " + out + " " + out + ".old && mashctl endpoint create " + a.String() + " --out " + out
+		keptRefusal(t, h, "already exists", out+".pending", hint, "endpoint", "create", a.String(), "--out", out)
+		_, se, code := followHint(t, h, hint)
+		finished(t, h, a, out, pub, se, code)
 	})
 	// The address has another key: reissue takes the staged one.
 	for _, join := range []bool{false, true} {
@@ -268,6 +343,61 @@ func TestEndpointCreatePublicKeyKeepsAnothersPending(t *testing.T) {
 				finished(t, h, a, out, want, se, code)
 			})
 		}
+	}
+}
+
+// The endpoint already has the key given to create, so a reissue would refuse it: once another run's marker is moved
+// aside the same create finishes.
+func TestEndpointCreateWithTheEndpointsOwnKeyBesideAnothersMarker(t *testing.T) {
+	h, other, _ := keptEnv(t)
+	a, out := ad("own-key"), filepath.Join(t.TempDir(), "p.join")
+	pub, file, _ := epKey(t, t.TempDir(), "mine")
+	if _, err := enrollCreateFor(h, a, pub); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out+".pending", epMarker(other, a, false))
+	args := []string{"endpoint", "create", a.String(), "--out", out, "--public-key", file}
+	_, se, code := h.run(args...)
+	hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl " + strings.Join(args, " ")
+	if code != 1 || hintLine(t, se) != hint {
+		t.Fatalf("%d %q, want hint %q", code, se, hint)
+	}
+	_, se, code = followHint(t, h, hint)
+	finished(t, h, a, out, pub, se, code)
+}
+
+// The hint that finishes a stopped reissue names --out once, and names it when the marker is beside the creds file,
+// whatever text the values of the other flags hold.
+func TestEndpointStoppedReissueHintNamesOutOnce(t *testing.T) {
+	for _, what := range []string{"dash-join-file", "out-in-a-global-flag"} {
+		t.Run(what, func(t *testing.T) {
+			h := newFleetEnvAt(t, filepath.Join(t.TempDir(), "work --out folder"))
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("once")
+			h.seed(a)
+			_, file, _ := epKey(t, t.TempDir(), "mine")
+			args := []string{"endpoint", "reissue", a.String()}
+			var out, want string
+			if what == "dash-join-file" {
+				t.Chdir(t.TempDir())
+				out = "-x.join"
+				args = append(args, "--public-key", file, "--out=-x.join")
+				want = "mashctl endpoint reissue " + a.String() + " --out=-x.join --public-key PATH"
+			} else {
+				// The join file is at the creds path, so the marker is beside the creds file.
+				out = h.creds(a)
+				args = append(args, "--config-dir", h.dir)
+				mustMove(t, out, out+".was")
+				want = " --out " + shellQuote(out) + " --public-key PATH"
+			}
+			mustWrite(t, out+".pending", epMarker(userOf(t, h, a), a, false))
+			_, se, code := h.run(args...)
+			got := hintLine(t, se)
+			if code != 1 || (what == "dash-join-file" && got != want) || !strings.HasSuffix(got, want) {
+				t.Fatalf("%d hint %q, want %q", code, got, want)
+			}
+		})
 	}
 }
 

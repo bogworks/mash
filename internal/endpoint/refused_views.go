@@ -15,7 +15,8 @@ import (
 // The views of refused mail (REQ-006 items 4 and 6). They read the two lists, not the stream, and every count is the
 // number of list entries the stream still holds: a message that aged out of the stream is no longer counted. A
 // sequence on both lists is one refusal, malformed, with its class. A refused message has no body, no sender and no
-// preview in any view: its number, its time, and its class.
+// preview in any view: its number, its time, its class, and, for one that was not verified, the address it says it is
+// from (ADR 0319).
 
 // TrustRefused is the trust value of a refused entry in the views (TO-2): the class is the reason.
 const TrustRefused sap.Trust = "refused"
@@ -101,6 +102,10 @@ func refusedMail(seq uint64, raw *jetstream.RawStreamMsg, class string) render.M
 	m := render.Mail{Seq: seq, From: "?", Trust: TrustRefused, Refused: class}
 	if raw != nil {
 		m.At = raw.Time
+		if class == ClassNotVerified { // never a name from a header that could not be read
+			h, _ := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
+			m.Claimed = ClaimedSender(h.Name)
+		}
 	}
 	return m
 }

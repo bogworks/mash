@@ -998,14 +998,14 @@
           "text": "error: acme.demo.bob already exists\n  the .pending file was kept:\n  acme.demo.bob.join.pending\nhint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join",
           "stream": "stderr",
           "exit": 1,
-          "note": "PATH.pending is normally removed once the output holds its key; and a run that is refused and leaves nothing to finish removes the .pending file it made, and a reissue that another one overtook removes that of its own key. Otherwise a file of an earlier run, or one kept after an unclear failure, may be the only copy of a seed: it is kept and named, and the hint is the command that finishes or clears it. The staged key is not the endpoint's here, so reissue takes it as the new key and removes the file. When another file is at the output path, the hint first moves that file to PATH.old with mv -n, then runs the same command again (or reissue). When the address was deleted, or the staged key was revoked, was issued to another address or cannot be checked, the hint moves the .pending file aside (to PATH.pending.old, which nothing reads) and, unless the address was deleted, runs the same command again, or reissue when the endpoint exists. A run whose output, read back, does not hold its key exits 1 and keeps the file, and the hint is the same command. Creds left at the creds path of an address with no endpoint are moved aside, not reissued. No hint removes a file or writes over one. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
+          "note": "PATH.pending is normally removed once the output holds its key; and a run that is refused and leaves nothing to finish removes the .pending file it made, and a reissue that another one overtook removes that of its own key. Otherwise a file of an earlier run, or one kept after an unclear failure, may be the only copy of a seed: it is kept and named, and the hint is the command that finishes or clears it. The staged key is not the endpoint's here, so reissue takes it as the new key and removes the file. When another file is at the output path, the hint first moves that file to PATH.old with mv -n, then runs the same command again (or reissue). When the address was deleted, or the staged key was revoked, was issued to another address or cannot be checked, the hint moves the .pending file aside (to PATH.pending.old, which nothing reads) and, unless the address was deleted, runs the same command again, or reissue when the endpoint exists. A run whose output, read back, does not hold its key exits 1, keeps the .pending file when there is one, and the hint is the same command, or reissue after a create that made its own key and found its .pending file gone. Creds left at the creds path of an address with no endpoint are moved aside, not reissued. No hint removes a file or writes over one. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
          },
          {
           "case": "--public-key, and the .pending file is not this rotation's marker",
           "text": "error: another run's staged file: it was kept and nothing was changed\n  acme.demo.bob.join.pending\nhint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join",
           "stream": "stderr",
           "exit": 1,
-          "note": "Refused before anything is written, in a dry run too, as reissue refuses it. The hint above is for a staged key: reissue without --public-key finishes it (a file at PATH is first moved aside; for an address with no endpoint the hint moves the .pending file aside and runs the same command again). For a marker of another public key, which holds no secret, the hint moves it to PATH.pending.old with mv -n and runs the same command again. When the directory already names the marker's key, the text is 'error: a stopped reissue's file, that reissue finishes it; nothing was changed:' with the path below, and the hint is that reissue, with --public-key PATH for its public key file; without --public-key too. When the supplied key of the marker at PATH.pending is revoked or has no room, the hint moves the marker aside first, then says to make a new key."
+          "note": "Refused before anything is written, in a dry run too, as reissue refuses it. The hint above is for a staged key: reissue without --public-key finishes it (a file at PATH is first moved aside; for an address with no endpoint the hint moves the .pending file aside and runs the same command again). For a marker of another public key, which holds no secret, the hint moves it to PATH.pending.old with mv -n and runs the same command again. When the endpoint exists with another key, the command after the move is reissue (with the same --public-key file), and for a deleted address the hint is the move alone. When the directory already names the marker's key, the text is 'error: a stopped reissue's file, that reissue finishes it; nothing was changed:' with the path below, and the hint is that reissue, with --public-key PATH for its public key file; without --public-key too; a marker beside the creds file gets --out naming that file, which --public-key needs. When the supplied key of the marker at PATH.pending is revoked or has no room, the hint moves the marker aside first, then says to make a new key with mash key create (or names the reissue that makes one)."
          },
          {
           "case": "The .pending file cannot be removed",
@@ -1973,7 +1973,7 @@
      },
      {
       "name": "reissue",
-      "description": "Give an endpoint new credentials and cancel the old ones.",
+      "description": "Give an endpoint new credentials and cancel the old ones. Mail it sent that is not read yet will be refused: let the receivers read it first.",
       "arguments": [
        {
         "name": "address",
@@ -2050,7 +2050,7 @@
         "value": [
          {
           "case": "Reissued",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file: acme.demo.bob.join",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500",
@@ -2058,22 +2058,22 @@
          },
          {
           "case": "Reissued, installed here",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.\nMail it sent that is not read yet will be refused: send that once more.",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500",
-          "note": "Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
+          "note": "With --dry-run, for a key that would change, after the Would line: 'Mail acme.demo.bob sent that is not read yet would be refused.' and 'Let the receivers read it first.' (ADR 0319). Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
          },
          {
           "case": "With --detail",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500"
          },
          {
           "case": "With proof lines",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
           "stream": "stdout",
           "exit": 0,
           "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them.",
@@ -2104,7 +2104,7 @@
           "text": "error: another run's staged file: it was kept and nothing was changed\n  acme.demo.bob.join.pending\nhint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join",
           "stream": "stderr",
           "exit": 1,
-          "note": "The hint above is for a staged key: reissue without --public-key finishes it (a file at PATH is first moved aside). For a marker of another public key, which holds no secret, the hint moves it to PATH.pending.old with mv -n and runs the same command again. A marker of a key the directory already names is refused with 'a stopped reissue's file, that reissue finishes it' and that reissue as the hint, with or without --public-key."
+          "note": "The hint above is for a staged key: reissue without --public-key finishes it (a file at PATH is first moved aside). For a marker of another public key, which holds no secret, the hint moves it to PATH.pending.old with mv -n and runs the same command again. A marker of a key the directory already names is refused with 'a stopped reissue's file, that reissue finishes it' and that reissue as the hint, with or without --public-key; without it, this comes before anything is said of a file at PATH, and a marker beside the creds file gets --out naming that file."
          },
          {
           "case": "A file was at the output path: it is backed up",
@@ -2123,7 +2123,7 @@
          },
          {
           "case": "A server still accepts an earlier key",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",

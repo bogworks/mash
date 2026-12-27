@@ -275,6 +275,12 @@ func (e *Endpoint) refuse(seq uint64, claimed string, trust sap.Trust) (recorded
 	if err != nil {
 		line += fmt.Sprintf("; the refusal could not be recorded: %v", err)
 	}
+	if id := e.refusedStream.Load(); added && id != nil {
+		// Only for the names shown of refused mail: a failure holds nothing up.
+		if serr := e.recordClaimedSender(*id, seq, claimed); serr != nil {
+			line += fmt.Sprintf("; who it says it is from could not be recorded: %v", serr)
+		}
+	}
 	e.log.Print(line)
 	return err == nil, added
 }

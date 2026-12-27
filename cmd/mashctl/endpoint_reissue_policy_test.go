@@ -182,7 +182,7 @@ func TestReissueUnderPolicyDryRunNeedsNoKey(t *testing.T) {
 	s.seed(ad("dry"))
 	fake, calls := fakeReissue(t, s, false)
 	out, se, code := s.run("endpoint", "reissue", "o.g.dry", "--dry-run")
-	if code != 0 || out != "Would reissue credentials for o.g.dry\n" {
+	if code != 0 || out != "Would reissue credentials for o.g.dry\nMail o.g.dry sent that is not read yet would be refused.\nLet the receivers read it first.\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
 	if len(fake.calls) != 0 || len(*calls) != 0 {

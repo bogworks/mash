@@ -379,7 +379,7 @@ func boundedInt(n uint64) int {
 // mailItem is a message as the commands read it: the sender's full address, the body safe to print.
 func mailItem(m render.Mail, floor uint64, waiting bool) cmds.MailItem {
 	if m.Refused != "" { // a refused entry: its number, its time and its class, nothing else
-		return cmds.MailItem{Number: boundedInt(m.Seq), From: "?", Sent: m.At, Trust: string(m.Trust), Refused: m.Refused}
+		return cmds.MailItem{Number: boundedInt(m.Seq), From: "?", Sent: m.At, Trust: string(m.Trust), Refused: m.Refused, ClaimedFrom: m.Claimed}
 	}
 	it := cmds.MailItem{Number: boundedInt(m.Seq), From: sap.Display(m.From), Sent: m.At, New: waiting && m.Seq > floor, Urgent: m.Urgent,
 		Kind: m.Kind.String(), Trust: string(m.Trust), Size: len(m.Body), ReplyTo: boundedInt(m.ReplyTo), Body: render.Plain(m.Body)}

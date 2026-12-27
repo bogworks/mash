@@ -501,6 +501,10 @@ func TestInboxAndReadMatchesSpec(t *testing.T) {
 		case "A refused message":
 			_, got, _ = runInbox(refusedBox(), cliframe.Global{})
 			got = strings.TrimRight(got, "\n")
+		case "A refused message that says who it is from":
+			_, got, _ = runInbox(&fakeBox{view: cmds.InboxView{Endpoint: "acme.demo.alice", Total: 1, Refused: 1, WakeCount: 15, WakeAge: time.Hour, WakeAgeText: "1h",
+				Messages: []cmds.MailItem{{Number: 1, From: "?", ClaimedFrom: "acme.demo.bob", Sent: ago(time.Hour), Refused: "not verified"}}}}, cliframe.Global{})
+			got = strings.TrimRight(got, "\n")
 		case "Every kind side by side":
 			_, got, _ = runInbox(everyKindBox(), cliframe.Global{})
 			got = strings.TrimRight(got, "\n")

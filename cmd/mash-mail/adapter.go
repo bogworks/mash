@@ -288,6 +288,9 @@ func (b *box) header(m render.Mail, isNew bool) mailmode.Header {
 	h := mailmode.Header{Number: toInt(m.Seq), At: m.At}
 	if m.Refused != "" { // no sender and no body: the class is the whole row, as mash inbox shows it
 		h.From, h.Trust, h.Kind, h.Preview = "?", "refused", "-", m.Refused
+		if m.Claimed != "" {
+			h.From = "says: " + m.Claimed
+		}
 		h.New = isNew
 		return h
 	}

@@ -694,7 +694,7 @@ func TestEndpointReissueDoesNotCancelAStagedKey(t *testing.T) {
 	*calls = nil
 	// the real run leaves the new key out once more just before it cancels, so only the dry run shows a key counted here
 	r := w.run("endpoint", "reissue", againAlice, "--dry-run")
-	if r.code != 0 || r.out != "Would reissue credentials for acme.demo.alice\n" || len(*calls) != 0 {
+	if r.code != 0 || r.out != "Would reissue credentials for acme.demo.alice\nMail acme.demo.alice sent that is not read yet would be refused.\nLet the receivers read it first.\n" || len(*calls) != 0 {
 		t.Fatalf("dry run: %d %q %q %v", r.code, r.out, r.errs, *calls)
 	}
 	r = w.run("endpoint", "reissue", againAlice)
