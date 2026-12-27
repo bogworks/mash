@@ -19,10 +19,13 @@ import (
 const (
 	waitStateFile = ".lease-wait"
 	waitToldFile  = ".lease-wait-told"
+	// unsignedToldFile names the session told that the records are not signed. It outlives the state: once per session.
+	unsignedToldFile = ".unsigned-told"
 )
 
 // WaitState is a waiting serve's record of the lease it waits for.
 type WaitState struct {
+	Unsigned    bool      `json:"unsigned,omitempty"` // no holder: serve gave up, the records were not signed
 	HolderPID   string    `json:"holder_pid"`
 	HolderHost  string    `json:"holder_host"`
 	HolderSince string    `json:"holder_since,omitempty"`
@@ -94,6 +97,15 @@ func (s Spool) LiveWaitState() (WaitState, bool) {
 	}
 	return w, true
 }
+
+// UnsignedTold reports whether the session named by key was told that the records are not signed.
+func (s Spool) UnsignedTold(key string) bool {
+	b, err := os.ReadFile(filepath.Join(s.Dir, unsignedToldFile))
+	return err == nil && strings.TrimSpace(string(b)) == key
+}
+
+// NoteUnsignedTold records that it was. Call it under Lock.
+func (s Spool) NoteUnsignedTold(key string) error { return s.writeOrRemove(unsignedToldFile, key) }
 
 // WaitNoticeDue reports whether the hook's notice is due: none was recorded since the state appeared, or the last was at
 // least every ago. Call it under Lock.

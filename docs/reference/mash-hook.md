@@ -83,7 +83,9 @@ https://github.com/bogworks/mash/releases/latest/download, written into the
 launcher; a fork or a mirror edits that line in its own launcher. It is not
 derived from the plugin's release setting, which names the versioned download
 base and has no install.sh under it. In 0.5.5, nothing was said and the agent
-simply had no mash tools.
+simply had no mash tools. When this session could not take its endpoint
+because the endpoint records are not signed, the prompt hook says so once per
+session, in one line that names the command to run. It says nothing otherwise.
 
 ## What it replaces
 
