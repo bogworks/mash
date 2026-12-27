@@ -26,11 +26,12 @@ func ourToolchain(o Options, x string) error {
 	return nil
 }
 
-// asPublished makes --assets judge a release that is already published with the toolchain and asset set x declares,
-// not this checkout's: releases differ in both (0.6.4 carries darwin amd64 and was built with another Go). A draft is
-// the candidate being made and keeps this checkout's. A release that cannot be read here keeps them too and counts as
-// not published: the gate's "the release exists" step reports one that still cannot be read, and if its later read says
-// published, the gate does not decide. restore is never nil.
+// asPublished makes --assets judge a release that is already published with the asset set x declares, not this
+// checkout's: releases differ (0.6.4 carries darwin amd64). Every build uses the toolchain x declares (release.BuildCmd);
+// a draft is the candidate being made, keeps this checkout's asset set and is refused for another toolchain
+// (ourToolchain). A release that cannot be read here is treated likewise and counts as not published: the gate's "the
+// release exists" step reports one that still cannot be read, and if its later read says published, the gate does not
+// decide. restore is never nil.
 func asPublished(o Options, x, tag string) (restore func(), published bool, err error) {
 	restore = func() {}
 	b, err := gh(o, "release", "view", tag, "--repo", o.GHRepo, "--json", "isDraft")
