@@ -42,7 +42,8 @@ Chosen option: A. The file `judged-since` gets more lines:
 * `judged <from> <to>`: an earlier stretch that serve judged, at most 32 of them. The oldest goes first.
 
 A message counts as judged by serve when its number lies in one of the stretches and, as before, at or below the ack
-floor. A file that has only the first line is read as before.
+floor. A file that has only the first line comes from version 0.6.6 and is read as before. A file that this version makes
+starts with nothing judged.
 
 Only `mash serve` writes the lines:
 
@@ -73,6 +74,12 @@ message.
   number is below the start of the new stretch.
 * Bad, because a delivery to serve that was lost on the way looks the same, so that one message is hidden after its
   sender has left, although serve judged it later.
+* Bad, because a file of version 0.6.6 does not say up to where serve judged. When a program receives between the last
+  run of serve 0.6.6 and the first run of the new one, the commands can show, as `[unknown-signer]`, mail that the
+  program refused. The first run of the new serve closes this window, but mail refused in it stays readable for as long
+  as the mailbox holds it. Not trusting the old file would hide mail that everybody can read today.
+* Bad, because a message that serve could not judge and that then leaves the mailbox keeps `<to>` below it until serve
+  starts again. Mail that serve judged meanwhile is hidden once its sender has left.
 
 ### Confirmation
 
