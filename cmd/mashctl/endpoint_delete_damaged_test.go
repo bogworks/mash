@@ -1119,7 +1119,7 @@ func (d *damageWorld) cancelledOnOneServer(key string, at time.Time) {
 		d.t.Fatal(err)
 	}
 	if _, err := nc.Subscribe("$SYS.REQ.ACCOUNT."+account+".CLAIMS.LOOKUP", func(m *nats.Msg) {
-		time.Sleep(200 * time.Millisecond) // after the real one
+		time.Sleep(time.Second) // after the real one, and later than testReadWait: a read window cut short misses it
 		if !changed.Load() {
 			_ = m.Respond([]byte(before[0]))
 		}
