@@ -197,12 +197,22 @@ func (e *Endpoint) saveJudgedLocked(end uint64) error {
 	return nil
 }
 
+// decidedLocked is the highest sequence serve has decided for the stream id, which <to> in the file lies below when a
+// write failed; 0 when serve has no record of this stream. The caller holds refusedMu.
+func (e *Endpoint) decidedLocked(id string) uint64 {
+	if e.judging.id != id {
+		return 0
+	}
+	return e.judging.highest
+}
+
 // writeFloorLocked writes the judged-since file after a list was lost: nothing at or below from is vouched for, so
-// the older ranges go. <to> of this stream stays. The caller holds refusedMu.
-func writeFloorLocked(path, id string, from uint64) error {
-	j := judgedSince{id: id, from: from, two: true}
+// the older ranges go. from rises at least to <to> of this stream and to what serve has decided: nothing judged before
+// the loss is vouched for. <to> stays, and may be below from: that range is empty. The caller holds refusedMu.
+func (e *Endpoint) writeFloorLocked(path, id string, from uint64) error {
+	j := judgedSince{id: id, from: max(from, e.decidedLocked(id)), two: true}
 	if old, ok := readJudgedSince(path); ok && old.id == id {
-		j.from, j.to = max(from, old.from), old.to
+		j.from, j.to = max(j.from, old.from, old.to), old.to
 	}
 	return writeJudgedSince(path, j)
 }
@@ -455,7 +465,7 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 				if info := e.bindInfo.Load(); info != nil {
 					floor = info.State.LastSeq
 				}
-				if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, floor); err != nil {
+				if err := e.writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, floor); err != nil {
 					return "", err
 				}
 				if err := replaceFile(filepath.Join(dir, RefusedFile), []byte("0\n")); err != nil {
@@ -524,7 +534,8 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 		floorVal = floor()
 	}
 	if sinceOK {
-		floorVal = max(floorVal, j.from) // never lower what an earlier start recorded
+		// Never lower what an earlier start recorded. A list was lost, so nothing judged so far is vouched for either.
+		floorVal = max(floorVal, j.from, j.to, e.decidedLocked(id))
 	}
 	if !droppedOK && statErr == nil {
 		// An older serve's acks may be out of order: anything stored may be a copy it acked, so the floor is the last
@@ -534,11 +545,12 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	// Judged-since first, the files it vouches for after: a crash between leaves a missing file, which the next start
 	// rebuilds. The "list exists, no judged-since" case is therefore never produced by this path, nor by bindRefusalsTo:
 	// it is only a list an older serve wrote, as is a list with no dropped-duplicate file.
-	// A list was lost, so any older ranges go. A known <to> stays. A new file has a second line with nothing judged, so
-	// that startJudged begins at the last delivered sequence: one line would read as v0.6.6's file.
+	// A list was lost, so any older ranges go. A known <to> stays, at or below from. The file has a second line, with
+	// nothing judged, so that startJudged begins at the last delivered sequence: one line would read as v0.6.6's file,
+	// and vouch for all mail above from.
 	next := judgedSince{id: id, from: floorVal, two: true}
 	if sinceOK {
-		next.two, next.to = j.two, j.to
+		next.to = j.to
 	}
 	if err := writeJudgedSince(sp, next); err != nil {
 		return err
@@ -669,7 +681,7 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 		// The list is gone while serve runs (deleted by hand): the file made below is a fresh one, which says nothing of
 		// the mail refused and acked before it. Judged-since goes first, with a floor no lower than anything stored so
 		// far (no network call), so that mail is not vouched for.
-		if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
+		if err := e.writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
 			return 0, false, err
 		}
 	}
@@ -844,7 +856,7 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 		if name == droppedSeqsFile {
 			// The file is gone while serve runs (deleted by hand) or is another stream's: the fresh one says nothing of the
 			// copies acked before it. Judged-since goes first, no lower than it is, so those are not vouched for.
-			if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
+			if err := e.writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
 				return err
 			}
 		}

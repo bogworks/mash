@@ -349,7 +349,7 @@ func TestJudgedRanges(t *testing.T) {
 	}
 }
 
-// A list that was lost takes the older ranges with it; <to> stays.
+// A list that was lost takes the older ranges with it; <to> stays, and from rises to it.
 func TestALostListDropsOlderRanges(t *testing.T) {
 	for _, lost := range []string{refusedSeqsFile, droppedSeqsFile} {
 		t.Run(lost, func(t *testing.T) {
@@ -370,15 +370,115 @@ func TestALostListDropsOlderRanges(t *testing.T) {
 		})
 	}
 	t.Run("while serving", func(t *testing.T) {
-		_, p := judgedEndpoint(t)
+		e, p := judgedEndpoint(t)
 		writeFileT(t, p, []byte("s 4\njudged 9\njudged 0 2\n"))
-		if err := writeFloorLocked(p, "s", 3); err != nil {
+		if err := e.writeFloorLocked(p, "s", 3); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(readFileT(t, p)); got != "s 4\njudged 9\n" {
+		if got := string(readFileT(t, p)); got != "s 9\njudged 9\n" {
 			t.Fatalf("file %q", got)
 		}
 	})
+}
+
+// lostRecordEndpoint is judgedEndpoint for stream "s" with both lists, as serve starts: it can record refusals.
+func lostRecordEndpoint(t *testing.T) (*Endpoint, string) {
+	t.Helper()
+	e, p := judgedEndpoint(t)
+	id := "s"
+	e.refusedStream.Store(&id)
+	e.bindInfo.Store(&jetstream.StreamInfo{}) // the stream was empty at bind
+	if err := e.markJudging(id, func() uint64 { return 0 }); err != nil {
+		t.Fatal(err)
+	}
+	return e, p
+}
+
+// refusedByServe records each of seqs as refused and decided, as serve does; #n is the consumer's delivery n.
+func refusedByServe(t *testing.T, e *Endpoint, seqs ...uint64) {
+	t.Helper()
+	for _, seq := range seqs {
+		if _, err := e.recordRefusal(seq); err != nil {
+			t.Fatal(err)
+		}
+		judged(e, seq, seq, 1, true)
+	}
+}
+
+// wantKept checks which of the messages 1 to 6 count as judged and kept, with the ack floor past them.
+func wantKept(t *testing.T, e *Endpoint, want ...uint64) {
+	t.Helper()
+	s := e.refusedSnapshot()
+	s.floor = 6
+	id := "s"
+	var kept []uint64
+	for seq := uint64(1); seq <= 6; seq++ {
+		if s.judgedAndKept(seq, &id) {
+			kept = append(kept, seq)
+		}
+	}
+	if !slices.Equal(kept, want) {
+		t.Errorf("judged and kept %v, want %v; judged-since %q", kept, want,
+			readFileT(t, judgedPath(t, e.cfg)))
+	}
+}
+
+// The list is lost while serve runs, and an older message is refused next: what was refused before it, and recorded
+// only in the lost list, does not count as judged and kept. Mail kept afterwards does.
+func TestRefusedRecordLostWhileServing(t *testing.T) {
+	for _, by := range []string{"this serve", "an earlier serve"} {
+		t.Run(by, func(t *testing.T) {
+			e, p := lostRecordEndpoint(t)
+			e.startJudged("s", 0, 0)
+			judged(e, 1, 1, 1, false) // #1 keeps <to> at 0
+			refusedByServe(t, e, 2, 3, 4, 5)
+			n := uint64(5) // the consumer's deliveries so far
+			if by == "an earlier serve" {
+				n++
+				judged(e, 1, n, 2, true) // <to> reaches 5
+				e.startJudged("s", 5, n)
+			}
+			if err := os.Remove(filepath.Join(filepath.Dir(p), refusedSeqsFile)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.recordRefusal(1); err != nil {
+				t.Fatal(err)
+			}
+			judged(e, 1, n+1, 3, true)
+			wantKept(t, e)
+			judged(e, 6, n+2, 1, true)
+			wantKept(t, e, 6)
+		})
+	}
+}
+
+// The same at a start, with the ack floor below the refused mail. A file with one line, v0.6.6's, has no <to>: what
+// was delivered before the start is not vouched for either.
+func TestRefusedRecordLostBeforeAStart(t *testing.T) {
+	for _, file := range []string{"with <to>", "of one line"} {
+		t.Run(file, func(t *testing.T) {
+			e, p := lostRecordEndpoint(t)
+			e.startJudged("s", 0, 0)
+			judged(e, 1, 1, 1, true) // kept and not yet acknowledged: the ack floor stays at 0
+			refusedByServe(t, e, 2, 3, 4, 5)
+			if file == "of one line" {
+				writeFileT(t, p, []byte("s 0\n"))
+			}
+			e.judging = judging{} // serve stops
+			for _, name := range []string{refusedSeqsFile, RefusedFile} {
+				if err := os.Remove(filepath.Join(filepath.Dir(p), name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.markJudging("s", func() uint64 { return 0 }); err != nil {
+				t.Fatal(err)
+			}
+			e.startJudged("s", 5, 5)
+			wantKept(t, e)
+			judged(e, 6, 6, 1, true)
+			wantKept(t, e, 6)
+		})
+	}
 }
 
 // Serve loses the name without seeing it, a program takes it and refuses a message, and serve takes the name back
