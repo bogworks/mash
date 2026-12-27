@@ -347,7 +347,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	}
 	if args[0] == "join" { // before config: it makes the configuration, so it reads none
 		mk := func(context.Context) (*cmdcore.Env, error) {
-			return &cmdcore.Env{Svc: joinSvc{env: env, home: home}}, nil
+			return &cmdcore.Env{Svc: joinSvc{env: env, home: home, stderr: stderr}}, nil
 		}
 		return newCommands(mk).RunCLI("join", args[1:], stdin, stdout, stderr, global)
 	}
