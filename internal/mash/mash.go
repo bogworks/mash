@@ -39,7 +39,8 @@ type Options struct {
 
 	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
-	// administrator sends by mail is written to it while the program holds its name, as mash serve does.
+	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
+	// file beside it (<path>.lock) that stays. The package writes no other file.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
