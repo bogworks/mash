@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -63,7 +64,12 @@ func TestUnreadSenderRecordIsNoVerdict(t *testing.T) {
 	forget(ep, tkey("b"), bid.User)
 	hdr, _ := bid.Sign(subj, []byte("new sender"), tkey("b"), time.Now(), "")
 	publishRaw(t, f.e.ConnAs(t, f.creds["b"], tkey("b")), subj, hdr.Encode(), "new sender")
-	until(t, "the mail is tried again", func() bool { return reads.Load() >= 3 })
+	state := func() string {
+		_, consumer := inboxPulls(ep)
+		return fmt.Sprintf("%d reads, serve began reading after %s, events %q, %s%s",
+			reads.Load(), ev.began, ev.all(), consumer, ev.ended())
+	}
+	untilWithin(t, waitBound, "the mail is tried again", func() bool { return reads.Load() >= 3 }, state)
 	if n := RefusedCount(cfg); n != 0 {
 		t.Fatalf("refused count %d while the record cannot be read, want 0", n)
 	}
@@ -78,7 +84,8 @@ func TestUnreadSenderRecordIsNoVerdict(t *testing.T) {
 		t.Fatalf("delivered unchecked: %v", got)
 	}
 	failing.Store(false)
-	if got := ev.waitFor(t, 1, 10*time.Second); !strings.Contains(got[0], "[verified]") {
+	untilWithin(t, 10*time.Second, "the mail is delivered", func() bool { return len(ev.all()) >= 1 }, state)
+	if got := ev.all(); !strings.Contains(got[0], "[verified]") {
 		t.Fatalf("event: %s", got[0])
 	}
 	if n := RefusedCount(cfg); n != 0 {

@@ -22,6 +22,19 @@ import (
 // given state, and the inbox stream still there.
 func (h *fleetEnv) killedDelete(a sap.Address, state string) {
 	h.t.Helper()
+	ctx, js := context.Background(), h.markRetired(a, state)
+	dk, err := js.KeyValue(ctx, store.DirectoryBucket)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := dk.Purge(ctx, a.Flat()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// markRetired writes a's retired marker in state and leaves its directory record: a delete that stopped between the two.
+func (h *fleetEnv) markRetired(a sap.Address, state string) jetstream.JetStream {
+	h.t.Helper()
 	rec, ok := h.record(a)
 	if !ok {
 		h.t.Fatal("no record")
@@ -41,13 +54,7 @@ func (h *fleetEnv) killedDelete(a sap.Address, state string) {
 	if _, err := rk.Put(ctx, a.Flat(), v); err != nil {
 		h.t.Fatal(err)
 	}
-	dk, err := js.KeyValue(ctx, store.DirectoryBucket)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if err := dk.Purge(ctx, a.Flat()); err != nil {
-		h.t.Fatal(err)
-	}
+	return js
 }
 
 func (h *fleetEnv) assertCleaned(a sap.Address) {
