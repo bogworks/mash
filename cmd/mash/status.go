@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/mcp"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // statusSource is what a serve's tools read, live, in every serve mode. state is nil when no endpoint start was
@@ -99,6 +101,15 @@ func (s *statusSource) lease() (state, cause string) {
 	return "", ""
 }
 
+// leaseUnsigned is whether what stopped serve taking its endpoint is records that are not signed.
+func (s *statusSource) leaseUnsigned() bool {
+	if s.state == nil {
+		return false
+	}
+	st := s.state.Load()
+	return st != nil && (errors.Is(st.retrying, storedmsg.ErrUnsigned) || errors.Is(st.failed, storedmsg.ErrUnsigned))
+}
+
 // leaseCause words why a serve could not take its endpoint, as the sign-in row words a failed sign-in.
 func leaseCause(cfg config.Config, err error) string {
 	switch msg := err.Error(); {
@@ -122,7 +133,7 @@ type sessionSvc struct {
 }
 
 func (s sessionSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
-	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, lease: s.src.lease, hooks: s.src.hookState}).Health(ctx)
+	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, lease: s.src.lease, leaseUnsigned: s.src.leaseUnsigned, hooks: s.src.hookState}).Health(ctx)
 	if err == nil {
 		rep.Session = s.src.sessionNow(rep.Lease == "")
 	}
