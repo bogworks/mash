@@ -459,7 +459,7 @@ A full inbox drops its oldest mail, read or not, and the server keeps no counter
 
 `mashctl` never makes an existing endpoint's inbox anew. Before you delete the stream with another NATS tool and make it again, stop the sessions and programs that read the inbox.
 
-An acknowledgement names a message by its number only, and the numbers of the new stream start at 1 again. If a program still runs, its confirmation of an old message can confirm a new one with the same number, and nobody gets that one. The program notices the new inbox by itself, but not before the first such message.
+An acknowledgement names a message by its number only, and the numbers of the new stream start at 1 again. If a program still runs, its confirmation of an old message can confirm a new one with the same number, and nobody gets that one. The program notices the new inbox by itself, usually within about a minute, but that can be after the first such message.
 
 ## Limits
 
