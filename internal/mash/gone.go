@@ -19,10 +19,10 @@ const (
 // serve runs call, a method that needs the server. Once the client has closed for good no further call is run, one that
 // waits is ended through its context, and the error says what to do. atStart ends the text of a call that was not run.
 func (e *Endpoint) serve(caller context.Context, atStart string, call func(context.Context) error) error {
-	if e.closed.Load() {
+	gone := e.ep.Gone()
+	if e.closed.Load() || gone == nil { // nil: a handle of the door, which is not watched for it
 		return call(caller)
 	}
-	gone := e.ep.Gone()
 	if gone.Err() != nil && caller.Err() == nil {
 		return goneError(context.Cause(gone), atStart)
 	}
