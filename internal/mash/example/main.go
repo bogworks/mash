@@ -62,11 +62,10 @@ func run(ctx context.Context, folder string) error {
 }
 
 // retry calls f again as long as the server cannot be reached and ctx has not ended. Any other error is returned.
-// A call that took longer than mash's own limit ends with DeadlineExceeded: ctx has no deadline here.
 func retry(ctx context.Context, f func() error) error {
 	for {
 		err := f()
-		if !errors.Is(err, mash.ErrUnreachable) && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, mash.ErrUnreachable) {
 			return err
 		}
 		select {
