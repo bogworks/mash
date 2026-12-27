@@ -231,6 +231,8 @@ func TestNoForeignToolInSource(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
 	checked := 0
+	const mashDir = "internal/mash" // where package mash is
+	sawMash := false
 	for _, top := range []string{"cmd", "internal"} {
 		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
@@ -241,6 +243,7 @@ func TestNoForeignToolInSource(t *testing.T) {
 				return err
 			}
 			checked++
+			sawMash = sawMash || filepath.Dir(p) == filepath.Join(root, mashDir)
 			for _, imp := range f.Imports {
 				path, _ := strconv.Unquote(imp.Path.Value)
 				if hasForeign(path) {
@@ -258,6 +261,9 @@ func TestNoForeignToolInSource(t *testing.T) {
 	}
 	if checked < 20 {
 		t.Fatalf("only %d source files checked: wrong root?", checked)
+	}
+	if !sawMash {
+		t.Fatalf("no source file of package mash was checked in %s", mashDir)
 	}
 }
 

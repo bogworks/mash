@@ -92,6 +92,8 @@ func accountCall(c *ast.CallExpr) string {
 func TestAccountWritersAreListed(t *testing.T) {
 	found, holds := map[string]bool{}, map[string]bool{}
 	fset := token.NewFileSet()
+	const mashDir = "internal/mash" // where package mash is
+	sawMash := false
 	for _, top := range []string{"cmd", "internal", "scripts"} {
 		err := filepath.WalkDir(filepath.Join("..", "..", top), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -102,6 +104,7 @@ func TestAccountWritersAreListed(t *testing.T) {
 				return err
 			}
 			dir := strings.TrimPrefix(filepath.ToSlash(filepath.Dir(path)), "../../")
+			sawMash = sawMash || dir == mashDir
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok {
@@ -141,6 +144,9 @@ func TestAccountWritersAreListed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if !sawMash {
+		t.Fatalf("no source file of package mash was read in %s", mashDir)
 	}
 	for call := range found {
 		if _, ok := accountCalls[call]; !ok {
