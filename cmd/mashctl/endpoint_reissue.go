@@ -905,8 +905,9 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			switch {
 			case resume && ours:
 				// The file a restore found at the path is not the output of its stopped run, so it is backed up and a new one
-				// is signed and written (ADR 0307). A marker that does not say which file that was counts it as that one.
-				if _, restore, saw := epMarkerFor(outPath, pub, addr); restore && (saw == "" || saw == sum) {
+				// is signed and written (ADR 0307). A marker that does not say which file that was counts it as that one, and
+				// so does one that cannot be read this time.
+				if ok, restore, saw := epMarkerFor(outPath, pub, addr); !ok || restore && (saw == "" || saw == sum) {
 					k.existed = true
 					break
 				}
