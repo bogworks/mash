@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,17 +265,42 @@ func unconfirmed(t *testing.T, err error) {
 
 // The context ends while the first flush waits: no plain terminator.
 func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
-	a, b, prompts := taking(t)
-	res := askedOnce(t, b, "ping")
-	p := <-prompts
+	f := newFixture(t, "a", "b")
+	proxy := newPausing(t, f.e.URL)
+	cfg := f.cfg("a")
+	cfg.URL = proxy.url
+	a, err := OpenClient(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	t.Cleanup(proxy.resume) // before a.Close, should the test end early
+	if err := a.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.LoadDirectory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan PromptEvent, 1)
+	a.TakePrompts(func(p PromptEvent) { got <- p })
+	if err := a.StartServiceAs(context.Background(), Agent{Name: "other-agent", Description: "d"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	res := askedOnce(t, f.client(t, "b"), "ping")
+	p := <-got
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hook := func() { cancel() }
+	// Held first, so the server's PONG cannot come before the context ends: with both there, the flush may take either.
+	hook := sync.OnceFunc(func() {
+		proxy.hold()
+		cancel()
+	})
 	answerSentHook.Store(&hook)
 	t.Cleanup(func() { answerSentHook.Store(nil) })
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
+	proxy.resume()
 	unconfirmed(t, (<-res).err)
 }
 
