@@ -213,14 +213,14 @@ type undecidedMsg struct {
 }
 
 func (m undecidedMsg) Metadata() (*jetstream.MsgMetadata, error) {
-	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: m.seq}, NumDelivered: 1}, nil
+	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: m.seq, Consumer: 1}, NumDelivered: 1}, nil
 }
 func (undecidedMsg) NakWithDelay(time.Duration) error { return nil }
 
 // A message judge could not decide keeps <to> below it until it is decided.
 func TestUndecidedKeepsJudgedBelowIt(t *testing.T) {
 	e, p := judgedEndpoint(t)
-	e.startJudged("s", 0)
+	e.startJudged("s", 0, 0)
 	e.noteJudged(2, true)
 	e.leaseGone.Store(true)
 	e.judge(context.Background(), undecidedMsg{seq: 3})
@@ -305,7 +305,7 @@ func TestJudgedWriteFails(t *testing.T) {
 func TestJudgedRanges(t *testing.T) {
 	e, p := judgedEndpoint(t)
 	for i := range uint64(judgedRangesKeep + 3) { // ranges (10i, 10i+1]
-		e.startJudged("s", 10*i)
+		e.startJudged("s", 10*i, 0)
 		e.noteJudged(10*i+1, true)
 	}
 	j, _ := readJudgedSince(p)
@@ -318,7 +318,7 @@ func TestJudgedRanges(t *testing.T) {
 	if !j.two || j.covers(5) || !j.covers(2) || j.covers(4) || len(j.older) != 1 {
 		t.Fatalf("damaged lines: %+v", j)
 	}
-	e.startJudged("s", 8)
+	e.startJudged("s", 8, 0)
 	e.noteJudged(9, true)
 	if j, _ = readJudgedSince(p); j.covers(8) || !j.covers(9) || !j.covers(2) {
 		t.Fatalf("after a damaged second line: %+v", j)
@@ -357,9 +357,157 @@ func TestALostListDropsOlderRanges(t *testing.T) {
 	})
 }
 
+// Serve loses the name without seeing it, a program takes it and refuses a message, and serve takes the name back
+// without a new start: the refused one is not shown, mail before and after stays shown.
+func TestMailRefusedWhileServeWasAway(t *testing.T) {
+	setVar(t, &LeaseRefresh, 100*time.Millisecond)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	cfg := g.f.cfgState("a", g.state, false)
+	away := cfg
+	away.URL = g.line.url()
+	ep, _, stop := serveCfg(t, away)
+	g.send("before") // #1
+	waitJudged(t, cfg, 1)
+	waitAckFloor(t, ep, 1)
+	g.reconnect(program{ep: ep}, func() {
+		g.freeName()
+		p := g.take(g.open(g.f.e.URL))
+		g.f.unknownSignerMsg(t, "a") // #2
+		g.wantUnconfirmed(0)
+		p.r.Stop()
+		p.ep.Close()
+	})
+	kv := putLeaseKV(t, g.f)
+	untilWithin(t, 10*time.Second, "the name taken again", func() bool {
+		_, err := kv.Get(context.Background(), tkey("a"))
+		return err == nil
+	}, nil)
+	g.send("after") // #3
+	waitAckFloor(t, ep, 3)
+	stop()
+	g.deprovisionB()
+	wantShown(t, cfg, []uint64{1, 3}, []uint64{2})
+}
+
+// A sender's record that cannot be read keeps <to> below its message.
+func TestUnreadSenderKeepsJudgedBelowIt(t *testing.T) {
+	shortUnread(t)
+	f := newFixture(t, "a", "b")
+	cfg := f.cfgState("a", t.TempDir(), false)
+	ep, _, _ := serveCfg(t, cfg)
+	b := f.client(t, "b")
+	failing, reads := failReads(t, tkey("b"))
+	forget(ep, tkey("b"), identity(t, f.creds["b"]).User)
+	if _, err := b.Send(context.Background(), tdot("a"), "unread", 0); err != nil { // #1
+		t.Fatal(err)
+	}
+	until(t, "the mail is tried", func() bool { return reads.Load() >= 1 })
+	f.unknownSignerMsg(t, "a") // #2: refused
+	untilWithin(t, 10*time.Second, "#2 refused", func() bool { return RefusedCount(cfg) == 1 }, nil)
+	before := reads.Load()
+	until(t, "#1 is tried again", func() bool { return reads.Load() > before })
+	if j, ok := readJudgedSince(judgedPath(t, cfg)); !ok || j.covers(1) || j.covers(2) {
+		t.Fatalf("with #1 unread: %+v %v", j, ok)
+	}
+	failing.Store(false)
+	waitJudged(t, cfg, 2)
+}
+
+// judged is one delivery, decided or not: stream and consumer sequence, and how often the message was delivered.
+func judged(e *Endpoint, seq, consumer, times uint64, decided bool) {
+	e.noteDelivered(&jetstream.MsgMetadata{
+		Sequence: jetstream.SequencePair{Stream: seq, Consumer: consumer}, NumDelivered: times})
+	e.noteJudged(seq, decided)
+}
+
+func wantFile(t *testing.T, p, want string) {
+	t.Helper()
+	if got := string(readFileT(t, p)); got != want {
+		t.Fatalf("file %q, want %q", got, want)
+	}
+}
+
+// A delivery that serve did not see stops <to> until a first delivery above all known numbers.
+func TestJudgedGap(t *testing.T) {
+	start := func(t *testing.T, delivered, seen uint64) (*Endpoint, string) {
+		e, p := judgedEndpoint(t)
+		e.startJudged("s", delivered, seen)
+		return e, p
+	}
+	t.Run("ended by a first delivery", func(t *testing.T) {
+		e, p := start(t, 0, 0)
+		judged(e, 1, 1, 1, true)
+		judged(e, 3, 3, 1, true) // consumer 2 went elsewhere
+		wantFile(t, p, "s 2\njudged 3\njudged 0 1\n")
+		judged(e, 4, 4, 1, true)
+		wantFile(t, p, "s 2\njudged 4\njudged 0 1\n")
+	})
+	t.Run("a redelivery does not end it", func(t *testing.T) {
+		e, p := start(t, 0, 0)
+		judged(e, 1, 1, 1, true)
+		judged(e, 3, 3, 2, true)
+		judged(e, 4, 4, 2, true)
+		wantFile(t, p, "s 0\njudged 1\n")
+		judged(e, 6, 5, 1, true)
+		wantFile(t, p, "s 5\njudged 6\njudged 0 1\n")
+	})
+	t.Run("an undecided first delivery", func(t *testing.T) {
+		e, p := start(t, 0, 0)
+		judged(e, 1, 1, 1, true)
+		judged(e, 3, 3, 1, false)
+		wantFile(t, p, "s 0\njudged 1\n")
+		judged(e, 3, 4, 2, true)
+		wantFile(t, p, "s 0\njudged 1\n")
+		judged(e, 4, 5, 1, true)
+		wantFile(t, p, "s 3\njudged 4\njudged 0 1\n")
+	})
+	t.Run("the consumer counts from 1 again", func(t *testing.T) {
+		e, p := start(t, 4, 4)
+		judged(e, 1, 1, 1, true)
+		judged(e, 4, 2, 1, true)
+		wantFile(t, p, "s 0\njudged 4\n")
+		judged(e, 5, 3, 1, true)
+		wantFile(t, p, "s 4\njudged 5\njudged 0 4\n")
+	})
+	t.Run("a failed write keeps it", func(t *testing.T) {
+		e, p := start(t, 0, 0)
+		judged(e, 1, 1, 1, true)
+		write := writeJudgedSince
+		setVar(t, &writeJudgedSince, func(string, judgedSince) error { return errors.New("disk full") })
+		judged(e, 3, 3, 1, true)
+		writeJudgedSince = write
+		judged(e, 3, 4, 2, true)
+		wantFile(t, p, "s 0\njudged 1\n")
+		judged(e, 4, 5, 1, true)
+		wantFile(t, p, "s 3\njudged 4\njudged 0 1\n")
+	})
+	t.Run("none when serve sees every delivery", func(t *testing.T) {
+		e, p := start(t, 0, 7)
+		judged(e, 1, 8, 1, true)
+		judged(e, 2, 9, 1, false)
+		judged(e, 3, 10, 1, true)
+		judged(e, 2, 11, 2, true)
+		judged(e, 1, 12, 2, true)
+		judged(e, 4, 13, 1, true)
+		wantFile(t, p, "s 0\njudged 4\n")
+	})
+	t.Run("at most 32 older ranges", func(t *testing.T) {
+		e, p := start(t, 0, 0)
+		for i := range uint64(judgedRangesKeep + 3) { // a gap before each of #10, #20, ...
+			judged(e, 10*(i+1), 2*(i+1), 1, true)
+		}
+		j, _ := readJudgedSince(p)
+		last := uint64(10 * (judgedRangesKeep + 3))
+		if len(j.older) != judgedRangesKeep || j.covers(20) || !j.covers(30) || j.covers(29) || !j.covers(last) {
+			t.Fatalf("%+v", j)
+		}
+	})
+}
+
 func BenchmarkNoteJudged(b *testing.B) {
 	e, _ := judgedEndpoint(b)
-	e.startJudged("s", 0)
+	e.startJudged("s", 0, 0)
 	for i := uint64(1); b.Loop(); i++ {
 		e.noteJudged(i, true)
 	}

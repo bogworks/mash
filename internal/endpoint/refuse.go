@@ -77,6 +77,15 @@ func (j judgedSince) covers(seq uint64) bool {
 	return slices.ContainsFunc(j.older, func(r [2]uint64) bool { return seq > r[0] && seq <= r[1] })
 }
 
+// next makes the present range an older one, unless it is empty, and begins an empty one at at.
+func (j *judgedSince) next(at uint64) {
+	if j.to > j.from {
+		j.older = append(j.older, [2]uint64{j.from, j.to})
+		j.older = j.older[max(0, len(j.older)-judgedRangesKeep):]
+	}
+	j.from, j.to = max(j.from, at), at
+}
+
 // judging is what serve holds in memory to raise <to>; guarded by refusedMu. It is zero, and nothing is written, until
 // startJudged: only serve writes what it judged.
 type judging struct {
@@ -84,19 +93,35 @@ type judging struct {
 	delivered uint64 // the consumer's last delivered stream sequence when serve started
 	highest   uint64 // the highest sequence decided since
 	undecided map[uint64]bool
-	told      bool // a failed write was logged
+	told      bool   // a failed write was logged
+	seen      uint64 // the consumer's own sequence of the last delivery serve saw
+	gap       bool   // somebody else may have received mail: <to> does not rise
+	fresh     uint64 // the stream sequence of the delivery now judged, when it is its first
 }
 
 // startJudged begins serve's record, before its first message. What was delivered before and lies above <to> was not
 // judged by a serve that wrote it down: that gap is left out.
-func (e *Endpoint) startJudged(id string, delivered uint64) {
+func (e *Endpoint) startJudged(id string, delivered, seen uint64) {
 	if e.noRecords || e.cfg.StateDir == "" {
 		return
 	}
 	refusedMu.Lock()
-	e.judging = judging{id: id, delivered: delivered, undecided: map[uint64]bool{}}
+	e.judging = judging{id: id, delivered: delivered, seen: seen, undecided: map[uint64]bool{}}
 	refusedMu.Unlock()
 	e.noteJudged(0, true)
+}
+
+// noteDelivered looks at every delivery before it is judged. The consumer counts its deliveries to anybody, one by one:
+// a number that serve did not see means that somebody else may have received mail, and refused it.
+func (e *Endpoint) noteDelivered(meta *jetstream.MsgMetadata) {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	g := &e.judging
+	g.gap = g.gap || meta.Sequence.Consumer != g.seen+1
+	g.seen, g.fresh = meta.Sequence.Consumer, 0
+	if meta.NumDelivered == 1 {
+		g.fresh = meta.Sequence.Stream
+	}
 }
 
 // noteJudged records that seq was decided, or could not be. It is called before a decided message is acked, nak'd or
@@ -106,13 +131,17 @@ func (e *Endpoint) noteJudged(seq uint64, decided bool) {
 	g := &e.judging
 	var err error
 	if g.id != "" {
+		end := uint64(0) // a first delivery above all known: what others got first is below it, and the gap ends
 		if decided {
 			delete(g.undecided, seq)
+			if g.gap && seq == g.fresh && seq > max(g.highest, g.delivered) {
+				end = seq
+			}
 			g.highest = max(g.highest, seq)
 		} else {
 			g.undecided[seq] = true
 		}
-		err = e.saveJudgedLocked()
+		err = e.saveJudgedLocked(end)
 	}
 	tell := err != nil && !g.told
 	g.told = g.told || err != nil
@@ -123,8 +152,8 @@ func (e *Endpoint) noteJudged(seq uint64, decided bool) {
 }
 
 // saveJudgedLocked brings the file up to what serve knows. It reads the file again and only raises: another process
-// may have written it. The caller holds refusedMu.
-func (e *Endpoint) saveJudgedLocked() error {
+// may have written it. end, when not 0, is the message that ends the gap. The caller holds refusedMu.
+func (e *Endpoint) saveJudgedLocked(end uint64) error {
 	g := &e.judging
 	dir, err := SpoolDir(e.cfg)
 	if err != nil {
@@ -135,18 +164,21 @@ func (e *Endpoint) saveJudgedLocked() error {
 	if !ok || j.id != g.id {
 		return nil
 	}
-	changed := false
+	changed, ended := false, false
 	switch {
 	case !j.two:
 		j.two, j.to, changed = true, g.delivered, true
 	case g.delivered > j.to:
-		if j.to > j.from {
-			j.older = append(j.older, [2]uint64{j.from, j.to})
-			j.older = j.older[max(0, len(j.older)-judgedRangesKeep):]
-		}
-		j.from, j.to, changed = max(j.from, g.delivered), g.delivered, true
+		j.next(g.delivered)
+		changed = true
+	case end > max(j.from, j.to):
+		j.next(end - 1)
+		changed, ended = true, true
 	}
 	to := g.highest
+	if g.gap && !ended {
+		to = 0
+	}
 	for seq := range g.undecided {
 		if seq > max(j.from, j.to) { // one at or below is in a range already, or never will be
 			to = min(to, seq-1)
@@ -158,7 +190,11 @@ func (e *Endpoint) saveJudgedLocked() error {
 	if !changed {
 		return nil
 	}
-	return writeJudgedSince(p, j)
+	if err := writeJudgedSince(p, j); err != nil {
+		return err // the gap stays: the next write must not stretch the old range over it
+	}
+	g.gap = g.gap && !ended
+	return nil
 }
 
 // writeFloorLocked writes the judged-since file after a list was lost: nothing at or below from is vouched for, so

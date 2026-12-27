@@ -49,6 +49,9 @@ Only `mash serve` writes the lines:
   below it.
 * When serve starts and the server has handed out mail above `<to>`, somebody else received it. The present stretch
   becomes an earlier one, and a new one starts at the highest number handed out.
+* The same can happen while serve runs: it loses its name in an outage, a program receives, and serve takes the name
+  back. The server counts its deliveries one by one, so serve sees that one is missing. `<to>` then stays where it is
+  until a message above all known numbers is delivered for the first time. The new stretch starts right below it.
 * When the list of refused or dropped mail was lost, no stretch before that point counts any more.
 
 A line that cannot be read means "not judged". The file is replaced as a whole and not synced to the disk for each
@@ -64,6 +67,8 @@ message.
 * Bad, because mail that a program received and kept is not shown by the commands after its sender has left: nobody
   recorded that it was kept. The same holds for mail that a program gave back unconfirmed and serve then took: its
   number is below the start of the new stretch.
+* Bad, because a delivery to serve that was lost on the way looks the same, so that one message is hidden after its
+  sender has left, although serve judged it later.
 
 ### Confirmation
 

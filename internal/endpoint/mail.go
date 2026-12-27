@@ -468,7 +468,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	// lowers this bound, which delays readiness to the server's rule and never makes it early; a later arrival is above it.
 	ci := cons.CachedInfo()
 	e.waking.start(int(ci.NumPending)+ci.NumAckPending, ci.Delivered.Stream+ci.NumPending, true, e.wakingProbe(cons, stream))
-	e.startJudged(id, ci.Delivered.Stream)
+	e.startJudged(id, ci.Delivered.Stream, ci.Delivered.Consumer)
 	quit := make(chan struct{})
 	workerDone := make(chan struct{})
 	go e.deliverLoop(deliver, queue, quit, workerDone, map[string]func() (uint64, bool){"": e.consumerAckFloor(cons)})
@@ -522,6 +522,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		return p, false, false
 	}
 	ref := MsgRef{Seq: meta.Sequence.Stream}
+	e.noteDelivered(meta)
 	if meta.NumDelivered > 1 && !e.noRecords {
 		// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
 		// setting says now. Acknowledged without a second count.
@@ -591,6 +592,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		if e.tellUnread(h) {
 			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), unread)
 		}
+		e.noteJudged(ref.Seq, false)
 		_ = m.NakWithDelay(unreadRetryDelay(meta.NumDelivered))
 		return p, false, false
 	}
