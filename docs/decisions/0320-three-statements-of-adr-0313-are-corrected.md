@@ -40,8 +40,9 @@ Chosen: A. Three statements of ADR 0313 now read:
   is delivered for the first time and counts as judged before the next one arrives. A message that may be a copy can be
   decided too late for that. Then a later message ends the wait.
 * **A message that is not judged yet** keeps `<to>` below it, also when it stays in the mailbox. When serve starts again
-  before it is judged, the new stretch begins at the highest number handed out. Mail between the two that serve had
-  judged and delivered is hidden once its sender has left the directory.
+  before it is judged, the new stretch begins at the highest number handed out. That message, and the mail after it that
+  serve had judged and delivered before the new start, are in no stretch, also when the message is judged later. They are
+  hidden once their sender has left the directory.
 
 ### Consequences
 
@@ -51,7 +52,8 @@ Chosen: A. Three statements of ADR 0313 now read:
 
 ### Confirmation
 
-`internal/endpoint/judged_copy_test.go`, with a test in which the write of the drop fails.
+`internal/endpoint/judged_copy_test.go`, with a test in which the write of the drop fails, and
+`TestARestartWithAnUndecidedMessageHidesLaterMail` in `internal/endpoint/judged_test.go`.
 
 ## Pros and Cons of the Options
 
