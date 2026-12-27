@@ -105,6 +105,23 @@ type PromptEvent struct {
 	From      string
 	Trust     sap.Trust
 	Text      string
+	Done      <-chan struct{} // closed once the prompt was answered, refused or has timed out
+}
+
+// NoOpenPromptError is an answer to a prompt that is not open: it was answered or has timed out, or there never was
+// one.
+type NoOpenPromptError struct{ RequestID string }
+
+func (e *NoOpenPromptError) Error() string {
+	return fmt.Sprintf("mash: no open prompt %s (already answered or timed out)", echo.Quote(e.RequestID))
+}
+
+// AnswerTooLargeError is an answer that does not fit one message: Size is the bytes of the response chunk as it is
+// published, Limit what the server takes.
+type AnswerTooLargeError struct{ Size, Limit int64 }
+
+func (e *AnswerTooLargeError) Error() string {
+	return fmt.Sprintf("mash: the answer is %d bytes as it is sent and the limit is %d", e.Size, e.Limit)
 }
 
 // openPrompt is one live prompt. mu serialises everything published on its
@@ -192,6 +209,9 @@ var promptAddedHook atomic.Pointer[func()]
 
 // serviceAddedHook, set only by tests, runs after micro has added a service and before it is installed.
 var serviceAddedHook atomic.Pointer[func()]
+
+// answerSentHook, set only by tests, runs between the publish of an AnswerPrompt and its flush.
+var answerSentHook atomic.Pointer[func()]
 
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
@@ -311,11 +331,15 @@ type Agent struct {
 	Name, Description string
 }
 
+// TakePrompts gives the prompts of a service that was started with a nil onPrompt to on from now on, also of one that
+// runs already. on runs on the subscription's goroutine, so it must not block.
+func (e *Endpoint) TakePrompts(on func(PromptEvent)) { e.takePrompts.Store(&on) }
+
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
-// starts the signed heartbeat. Prompts that pass verification go to onPrompt. With a nil onPrompt the service takes none:
-// such a prompt is refused before the ack, with 503. When ctx has ended, or StopService was called, by the time micro
-// has added the service, it is stopped again, the service installed before is not replaced, and the error wraps ctx's
-// error or errServiceStopped.
+// starts the signed heartbeat. Prompts that pass verification go to onPrompt. With a nil onPrompt the service takes
+// none until TakePrompts: such a prompt is refused before the ack, with 503. When ctx has ended, or StopService was
+// called, by the time micro has added the service, it is stopped again, the service installed before is not replaced,
+// and the error wraps ctx's error or errServiceStopped.
 func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
 	e.mu.RLock()
 	stops := e.svcStops
@@ -502,8 +526,12 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 		return
 	}
 	if onPrompt == nil {
-		e.end(reply, "503", "this program takes no prompts")
-		return
+		taken := e.takePrompts.Load()
+		if taken == nil {
+			e.end(reply, "503", "this program takes no prompts")
+			return
+		}
+		onPrompt = *taken
 	}
 	_ = e.nc.Publish(reply, chunk("status", "ack"))
 	id := nuid.Next()
@@ -529,7 +557,7 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 			}
 		}
 	}()
-	onPrompt(PromptEvent{RequestID: id, From: from, Trust: res.Trust, Text: text})
+	onPrompt(PromptEvent{RequestID: id, From: from, Trust: res.Trust, Text: text, Done: p.done})
 }
 
 // forget removes a finished prompt from the open set.
@@ -546,25 +574,109 @@ func (e *Endpoint) Reply(requestID, text string, done bool) error {
 	if svc == nil {
 		return errors.New("mash: no live prompts (SAP service not started)")
 	}
-	svc.mu.Lock()
-	p, ok := svc.prompts[requestID]
-	svc.mu.Unlock()
-	if ok {
-		// The identity being answered is checked first. A refused one is told why (the prompt ends with the rule's
-		// error) and the caller gets the same error.
-		if err := e.checkKey(pointReply, p.from); err != nil {
-			e.send(p, nil, true, "403", err.Error())
-			svc.forget(requestID)
-			return err
-		}
+	p, err := e.answerable(svc, requestID)
+	if err != nil {
+		return err
 	}
-	if !ok || !e.send(p, chunk("response", text), done, "", "") {
-		return fmt.Errorf("mash: no open prompt %s (already answered or timed out)", echo.Quote(requestID))
+	if p == nil || !e.send(p, chunk("response", text), done, "", "") {
+		return &NoOpenPromptError{RequestID: requestID}
 	}
 	if done {
 		svc.forget(requestID)
 	}
 	return nil
+}
+
+func (s *service) open(id string) *openPrompt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.prompts[id]
+}
+
+// answerable is the open prompt requestID, nil when there is none. The identity being answered is checked first: a
+// refused one is told why (the prompt ends with the rule's error) and the caller gets the same error.
+func (e *Endpoint) answerable(svc *service, requestID string) (*openPrompt, error) {
+	p := svc.open(requestID)
+	if p == nil {
+		return nil, nil
+	}
+	if err := e.checkKey(pointReply, p.from); err != nil {
+		e.send(p, nil, true, "403", err.Error())
+		svc.forget(requestID)
+		return nil, err
+	}
+	return p, nil
+}
+
+// AnswerPrompt is Reply with done for a caller that has to know the outcome. A text that does not fit one message is an
+// *AnswerTooLargeError and the prompt stays open; no open prompt is a *NoOpenPromptError. It returns nil only once the
+// server has the answer. ctx must have a deadline.
+func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) error {
+	svc := e.svc()
+	if svc == nil {
+		return &NoOpenPromptError{RequestID: requestID}
+	}
+	p, err := e.answerable(svc, requestID)
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		return &NoOpenPromptError{RequestID: requestID}
+	}
+	data := chunk("response", text)
+	if limit := e.nc.MaxPayload(); int64(len(data)) > limit {
+		return &AnswerTooLargeError{Size: int64(len(data)), Limit: limit}
+	}
+	was := e.nc.Stats().Reconnects
+	ended, err := e.sendLast(ctx, p, requestID, data)
+	if ended {
+		svc.forget(requestID)
+	}
+	if err != nil {
+		return err
+	}
+	if hp := answerSentHook.Load(); hp != nil {
+		(*hp)()
+	}
+	if err := e.nc.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	// What was written to a connection that then broke is gone, and a flush on the next one does not show it.
+	if e.nc.Stats().Reconnects != was {
+		return fmt.Errorf("mash: the connection was made anew while the answer was sent: %w", nats.ErrDisconnected)
+	}
+	return nil
+}
+
+// sendLast publishes the last chunk of p and its terminator; ended is whether p has ended with that. A chunk that the
+// client did not take leaves p open.
+func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string, data []byte) (ended bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false, &NoOpenPromptError{RequestID: requestID}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := e.nc.Publish(p.reply, data); err != nil {
+		return false, err
+	}
+	p.closed = true
+	close(p.done)
+	return true, e.nc.Publish(p.reply, nil) // §6.5 terminator
+}
+
+// RefusePrompt ends an open prompt with 503 and desc.
+func (e *Endpoint) RefusePrompt(requestID, desc string) {
+	svc := e.svc()
+	if svc == nil {
+		return
+	}
+	if p := svc.open(requestID); p != nil {
+		e.send(p, nil, true, "503", desc)
+		svc.forget(requestID)
+	}
 }
 
 // DiscoverRecipient is Discover for a recipient argument: the dotted address owner.group.instance as who shows it, or

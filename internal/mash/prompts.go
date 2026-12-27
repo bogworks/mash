@@ -1,0 +1,203 @@
+package mash
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/namerule"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+const (
+	// refuseWait bounds Close's refusing of the prompts that the program did not take.
+	refuseWait = time.Second
+	notTaken   = "this program ended before it took the prompt"
+	mayHave    = "the asker may or may not have the answer"
+)
+
+// promptQueue holds the live prompts that no NextPrompt has returned yet.
+type promptQueue struct {
+	taking  sync.Once     // the first NextPrompt has the core hand the prompts over
+	wake    chan struct{} // of capacity 1: something may wait
+	mu      sync.Mutex    // guards waiting and ended
+	waiting []endpoint.PromptEvent
+	ended   bool // the name is lost or the Endpoint closes: nothing more is taken
+}
+
+// over is whether the prompt was answered, refused or has timed out.
+func over(p endpoint.PromptEvent) bool {
+	select {
+	case <-p.Done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (q *promptQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// add is false once the queue has ended. It never blocks.
+func (q *promptQueue) add(p endpoint.PromptEvent) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.ended {
+		return false
+	}
+	// Those that are over go here, so that the queue does not grow while the program does not ask.
+	q.waiting = append(slices.DeleteFunc(q.waiting, over), p)
+	q.signal()
+	return true
+}
+
+// take removes and returns the oldest prompt that is not over, and wakes the next caller when more wait.
+func (q *promptQueue) take() (endpoint.PromptEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = slices.DeleteFunc(q.waiting, over)
+	if len(q.waiting) == 0 {
+		return endpoint.PromptEvent{}, false
+	}
+	p := q.waiting[0]
+	q.waiting = slices.Delete(q.waiting, 0, 1)
+	if len(q.waiting) > 0 {
+		q.signal()
+	}
+	return p, true
+}
+
+// passOn wakes another caller when something waits: for one that leaves and may have taken the wake with it.
+func (q *promptQueue) passOn() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.waiting) > 0 {
+		q.signal()
+	}
+}
+
+// end stops the taking and returns what waited, for the caller to refuse.
+func (q *promptQueue) end() []endpoint.PromptEvent {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	left := q.waiting
+	q.waiting, q.ended = nil, true
+	return left
+}
+
+// queuePrompt gets each prompt from the core, on the subscription's goroutine.
+func (e *Endpoint) queuePrompt(p endpoint.PromptEvent) {
+	if !e.prompts.add(p) {
+		e.ep.RefusePrompt(p.RequestID, notTaken)
+	}
+}
+
+func (e *Endpoint) refusePrompts(queued []endpoint.PromptEvent) {
+	for _, p := range queued {
+		e.ep.RefusePrompt(p.RequestID, notTaken)
+	}
+}
+
+func (e *Endpoint) nextPrompt(ctx context.Context) (*Prompt, error) {
+	if err := e.holding(); err != nil { // says closed first
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("mash: the context had ended before NextPrompt started: %w", err)
+	}
+	e.holdMu.Lock()
+	kept := e.kept
+	e.holdMu.Unlock()
+	q := &e.prompts
+	q.taking.Do(func() { e.ep.TakePrompts(e.queuePrompt) })
+	for {
+		if err := e.holding(); err != nil {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			q.passOn()
+			return nil, e.receiveError(ctx, nil, "NextPrompt waited for a prompt")
+		}
+		if p, ok := q.take(); ok {
+			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID}, nil
+		}
+		select {
+		case <-q.wake:
+		case <-ctx.Done():
+		case <-e.life.Done():
+		case <-kept:
+		}
+	}
+}
+
+func (p *Prompt) answer(ctx context.Context, text string) error {
+	if p == nil || p.ep == nil {
+		return errors.New("mash: this Prompt is not one that NextPrompt returned")
+	}
+	e := p.ep
+	if e.closed.Load() {
+		return errClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("mash: the context had ended before Answer started, so nothing was sent and Answer can be "+
+			"called again: %w", err)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
+		defer cancel()
+	}
+	// Close ends it too.
+	act, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(e.life, cancel)()
+	err, ok := beside(act, func() error { return e.ep.AnswerPrompt(act, p.id, text) })
+	if ok && err == nil {
+		return nil
+	}
+	return e.answerError(ctx, err)
+}
+
+// answerError words why Answer failed; err is nil when the wait was given up.
+func (e *Endpoint) answerError(ctx context.Context, err error) error {
+	var large *endpoint.AnswerTooLargeError
+	var gone *endpoint.NoOpenPromptError
+	var refused *namerule.Refusal
+	switch {
+	case errors.As(err, &large):
+		return &apiError{text: fmt.Sprintf("mash: the answer is too long: it is %d bytes as it is sent and the server "+
+			"takes at most %d; send a shorter one", large.Size, large.Limit), kind: ErrTooLarge, cause: err}
+	case errors.As(err, &gone):
+		return &apiError{text: "mash: this prompt was answered already, or nobody answered it within 10 minutes",
+			cause: err}
+	case errors.As(err, &refused):
+		return apiErr(err)
+	case e.closed.Load():
+		return fmt.Errorf("%w; %s", errClosed, mayHave)
+	}
+	var down error
+	if e.ep.Down() {
+		down = downError(e.ep.Disconnected())
+	}
+	if end := ctx.Err(); end != nil {
+		out := &apiError{text: "mash: the context ended while Answer sent the answer; " + mayHave + ": " + end.Error(),
+			cause: end}
+		if down != nil {
+			out.text, out.kind = out.text+"; the connection is down: "+said(down), down
+		}
+		return out
+	}
+	if down != nil {
+		return &apiError{text: "mash: the connection is down; " + mayHave + ": " + said(down), kind: down, cause: err}
+	}
+	return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Answer sent the answer; " + mayHave,
+		kind: ErrUnreachable, cause: err}
+}
