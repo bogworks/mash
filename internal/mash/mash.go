@@ -94,8 +94,8 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
-// "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost, Close
-// this Endpoint and Open a new one.
+// "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost it
+// returns that loss, ErrNameHeld or ErrNotHeld: Close this Endpoint and Open a new one.
 //
 // Where an older mash serve ran on this address, start the new mash serve once before a program holds the name.
 // Otherwise mash read and mash inbox can show mail that the program refused.
@@ -166,7 +166,7 @@ type Signed struct {
 
 // Receive waits for the next mail that this program has not been given yet. It needs Hold. It rides out a lost
 // connection. When ctx has ended, or on ErrUnreachable, it can be called again. A connection lost for longer than about
-// 90 seconds can end in ErrNameHeld though nobody else holds the name: Close, Open and Hold again, and mail not
+// 90 seconds can end in ErrNotHeld though nobody else holds the name: Close, Open and Hold again, and mail not
 // confirmed comes again.
 //
 // A mail stays with the program until Confirm or Close, however long the work takes. Up to 1000 can be unconfirmed at
@@ -193,7 +193,7 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 // without a deadline gets the configuration's call_timeout, or 15 seconds. On ErrUnreachable it can be called again.
 //
 // When the mailbox is deleted and made anew while the program holds the name, the old mail is given up and the program
-// gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
+// gets ErrNotHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
 // number, which is then not handed out. mashctl makes no mailbox anew. Whoever does it by hand stops the programs that
 // read it first.
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
@@ -270,10 +270,16 @@ var (
 	// The server did not answer or could not serve the call just now, or the connection was lost. The same call can be
 	// made again. After Ask and Answer the text says when the other side may already have the prompt or the answer.
 	ErrUnreachable = errors.New("the server cannot be reached")
-	ErrNotOnline   = errors.New("the endpoint is not online")          // Ask
-	ErrTooLarge    = errors.New("the text is too long")                // Send, Ask, Answer
-	ErrNameHeld    = errors.New("another program holds this name")     // Hold; also Receive, once another took it over
-	ErrNotHeld     = errors.New("this program does not hold its name") // a method that needs Hold
+	ErrNotOnline   = errors.New("the endpoint is not online") // Ask
+	ErrTooLarge    = errors.New("the text is too long")       // Send, Ask, Answer
+	// Another program holds the name (Hold), or took it over (every method that needs Hold). After a loss, Close, Open
+	// and Hold again; while the other program has the name, that Hold returns ErrNameHeld.
+	ErrNameHeld = errors.New("another program holds this name")
+	// Hold was not called, or the name was given up: after about 90 seconds without a connection, or because the
+	// mailbox was made anew. Also when another program had the name meanwhile and gave it back, or the server could not
+	// say who has it. Before any Hold, call Hold. After a loss, Close, Open and Hold again; when another program still
+	// has the name, that Hold returns ErrNameHeld.
+	ErrNotHeld = errors.New("this program does not hold its name")
 	// ErrCredentials comes from Open, and later when the endpoint was removed or its user revoked. After the server
 	// drops a revoked user, calls return ErrUnreachable until a new connection has been refused, and ErrCredentials from
 	// then on.
