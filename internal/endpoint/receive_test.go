@@ -768,8 +768,19 @@ func TestReceiveStuckLog(t *testing.T) {
 		g.deleteConsumer()
 		untilWithin(t, 5*time.Second, "a line held", func() bool { return l.stuck.Load() > 0 }, nil)
 		within(t, 4*time.Second, "Next, Fetch and Confirm", func() {
-			m := g.next(p, s1)
-			g.next(p, s2)
+			// Not g.next: this is not the test's goroutine.
+			next := func(seq uint64) *Received {
+				m, err := p.r.Next(ctxFor(t, 10*time.Second))
+				if err != nil || m.Mail.Seq != seq {
+					t.Errorf("Next gave %+v, %v; want #%d", m, err, seq)
+					return nil
+				}
+				return m
+			}
+			m := next(s1)
+			if m == nil || next(s2) == nil {
+				return
+			}
 			ctx := ctxFor(t, time.Second)
 			if err := p.r.Confirm(ctx, m); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("Confirm: %v", err)
@@ -798,7 +809,11 @@ func TestReceiveStuckLog(t *testing.T) {
 		untilWithin(t, 5*time.Second, "both delivered", func() bool { return g.info().Delivered.Stream == 2 }, nil)
 		time.Sleep(300 * time.Millisecond)
 		l.blocked.Store(true)
-		within(t, 4*time.Second, "Next", func() { g.nothing(p, time.Second) })
+		within(t, 4*time.Second, "Next", func() {
+			if m, err := p.r.Next(ctxFor(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Next gave %+v, %v; want nothing", m, err)
+			}
+		})
 		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
 	})
 }
@@ -1069,7 +1084,7 @@ func TestReceiveNameLost(t *testing.T) {
 		g.freeName()
 		q := g.open(g.line.url())
 		if err := q.ep.TakeName(context.Background()); err != nil {
-			t.Fatal(err)
+			g.t.Fatal(err) // g.t: the subtest's, whose goroutine this is
 		}
 		time.Sleep(2 * leaseConfirmFor) // the first's last look is out of date
 		return q
@@ -1077,7 +1092,7 @@ func TestReceiveNameLost(t *testing.T) {
 	receive := func(g *rig, q program) program {
 		r, err := q.ep.StartReceiving(context.Background())
 		if err != nil {
-			t.Fatal(err)
+			g.t.Fatal(err)
 		}
 		g.t.Cleanup(r.Stop)
 		q.r = r
