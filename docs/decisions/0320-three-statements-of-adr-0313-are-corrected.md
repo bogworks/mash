@@ -40,6 +40,8 @@ Chosen: A. Three statements of ADR 0313 now read:
   could not deliver it, and before it tried again it delivered the other copy: what a stretch covers is not taken back.
   Or serve has forgotten the key, which it keeps for a limited time once it has seen many. If the write of the drop then
   fails and somebody else acknowledges the copy, `mash read` shows the mail twice once its sender has left.
+  This stays: were every message to wait until it is delivered, one that is tried again would hold `<to>` back, and a
+  start of serve at that moment would hide more good mail.
 * **After somebody else received mail** while serve ran, `<to>` stays where it is until a message above all known numbers
   is delivered for the first time and counts as judged before the next one arrives. A message that may be a copy can be
   decided too late for that. Then a later message ends the wait.
