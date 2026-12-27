@@ -218,12 +218,15 @@ func unreachable(err error) bool {
 func uncertainText(e *UncertainError) string {
 	text := "mash: the server did not answer, so the mail may or may not be stored: " +
 		"send it again within 2 minutes with the Key of this error, and it is stored once"
-	if e.Err != nil {
+	if e.Err != nil && e.gone == "" {
 		text += " (" + said(e.Err) + ")"
 	}
 	if e.ambiguous {
 		text += "; a refusal by the server was seen while several sends to this address were on their way, " +
 			"so it cannot be told which one it was for"
+	}
+	if e.gone != "" {
+		text += "; " + e.gone
 	}
 	return text
 }

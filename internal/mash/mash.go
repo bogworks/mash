@@ -126,7 +126,7 @@ type Endpoint struct {
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
-// program holds its name. It reconnects by itself until Close.
+// program holds its name. It reconnects by itself until Close; for the one case where it cannot, see the errors.
 func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, o) }
 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
@@ -140,7 +140,7 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 //
 // Where an older mash serve ran on this address, start the new mash serve once before a program holds the name.
 // Otherwise mash read and mash inbox can show mail that the program refused.
-func (e *Endpoint) Hold(ctx context.Context) error { return e.hold(ctx) }
+func (e *Endpoint) Hold(ctx context.Context) error { return e.serve(ctx, "", e.hold) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox. The asker of a live
 // prompt that was not answered, also one that NextPrompt returned, gets an error.
@@ -213,7 +213,10 @@ type Signed struct {
 //
 // A mail stays with the program until Confirm or Close, however long the work takes. Up to 1000 can be unconfirmed at
 // once; then Receive waits, and Fetch returns none, until one is confirmed.
-func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receive(ctx) }
+func (e *Endpoint) Receive(ctx context.Context) (m *Mail, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { m, err = e.receive(ctx); return err })
+	return m, err
+}
 
 // Fetch returns up to max mails that are waiting now, and none when there are none. It needs Hold. They are oldest
 // first within one call; a mail that is being sent again can come in a later call than a newer one. A mail stored just
@@ -223,7 +226,10 @@ func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receiv
 // program held when it was killed can take 30 seconds to be waiting again. Fetch waits for it, so it can end with the
 // error of its context although nothing else waits. A context without a deadline gets the configuration's call_timeout,
 // or 15 seconds. After an error no mail was taken; when ctx has ended, or on ErrUnreachable, it can be called again.
-func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
+func (e *Endpoint) Fetch(ctx context.Context, max int) (m []*Mail, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { m, err = e.fetch(ctx, max); return err })
+	return m, err
+}
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
 // is saved. A mail that is never confirmed comes again after the next Hold, unless the mailbox has dropped it by then
@@ -240,7 +246,9 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 // gets ErrNotHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
 // number, which is then not handed out. mashctl makes no mailbox anew. Whoever does it by hand stops the programs that
 // read it first.
-func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
+func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error {
+	return e.serve(ctx, "", func(ctx context.Context) error { return e.confirm(ctx, m) })
+}
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.
 type SendOptions struct {
@@ -258,16 +266,18 @@ type SendOptions struct {
 // configuration's call_timeout, or 15 seconds. A Send whose context ends while it waits for the NATS client returns an
 // *UncertainError also when it had not got as far as publishing. The package keeps no record of what it sent, so a
 // session that shares this endpoint's address is not woken by the answer to a mail sent here.
-func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error) {
-	return e.send(ctx, to, text, o)
+func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (n uint64, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { n, err = e.send(ctx, to, text, o); return err })
+	return n, err
 }
 
 // Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
 // error the text is what had arrived, and the other side may have got the prompt. Ask reads the directory record of to
 // first, and sends nothing when it cannot. A context without a deadline gets none: Ask ends after 60 s of silence.
 // When the connection broke, the prompt may already have arrived: asking again can have the work done twice.
-func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) {
-	return e.ask(ctx, to, text)
+func (e *Endpoint) Ask(ctx context.Context, to, text string) (answer string, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { answer, err = e.ask(ctx, to, text); return err })
+	return answer, err
 }
 
 // Prompt is a live prompt from another endpoint, which waits for the answer. Its sender is always proven.
@@ -284,7 +294,10 @@ type Prompt struct {
 // the asker reads that this program takes none. From then on they wait, also between calls, until they are taken, at
 // most 10 minutes; Close refuses those not yet answered. When ctx has ended, or on ErrUnreachable, it can be called
 // again.
-func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.nextPrompt(ctx) }
+func (e *Endpoint) NextPrompt(ctx context.Context) (p *Prompt, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { p, err = e.nextPrompt(ctx); return err })
+	return p, err
+}
 
 // Answer sends the answer, once per prompt, and returns nil once the server has it and is known to have let it
 // through. Until then the asker is told that work goes on, for at most 10 minutes. A context without a deadline gets
@@ -294,7 +307,12 @@ func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.n
 // learned whether the server let it through, the asker may have it all the same; a second call then says that the
 // prompt was answered already.
 // A program that is being stopped passes a context that the stop does not end, e.g. context.WithoutCancel(ctx).
-func (p *Prompt) Answer(ctx context.Context, text string) error { return p.answer(ctx, text) }
+func (p *Prompt) Answer(ctx context.Context, text string) error {
+	if p == nil || p.ep == nil {
+		return p.answer(ctx, text)
+	}
+	return p.ep.serve(ctx, nothingSent, func(ctx context.Context) error { return p.answer(ctx, text) })
+}
 
 // Peer is an endpoint that exists, whether or not a program holds its name.
 type Peer struct {
@@ -307,15 +325,23 @@ type Peer struct {
 // directory at each call, and waits up to 2 seconds for answers; one call runs at a time. A context without a deadline
 // gets the configuration's call_timeout, or 15 seconds. A directory record that is not usable is left out.
 // Endpoints of other owners are not listed.
-func (e *Endpoint) Who(ctx context.Context) ([]Peer, error) { return e.who(ctx) }
+func (e *Endpoint) Who(ctx context.Context) (peers []Peer, err error) {
+	err = e.serve(ctx, "", func(ctx context.Context) error { peers, err = e.who(ctx); return err })
+	return peers, err
+}
 
-// The errors a program can tell apart, with errors.Is. Their text says what to do. An error that is none of these, and
-// does not say otherwise, is final for this call.
+// The errors a program can tell apart, with errors.Is. Their text says what to do. An error that does not match
+// ErrUnreachable is final for that call, unless it or the method says that the call can be made again; an
+// *UncertainError says itself what to do.
+//
+// On a server error that it does not know, the NATS client closes for good: from then on no error matches
+// ErrUnreachable, and the program must Close this Endpoint and Open a new one.
 var (
 	ErrNoEndpoint = errors.New("no endpoint has this address")
 	ErrNotAllowed = errors.New("the server does not allow this")
-	// The server did not answer or could not serve the call just now, or the connection was lost. The same call can be
-	// made again. After Ask and Answer the text says when the other side may already have the prompt or the answer.
+	// The server did not answer or could not serve the call just now, or the connection was lost. The call may be made
+	// again on the same Endpoint. After Ask and Answer the text says when the other side may already have the prompt or
+	// the answer.
 	//
 	// When mash's own time limit ends a call (call_timeout, for a context without a deadline), its error matches this and
 	// context.DeadlineExceeded, unless it is an *UncertainError or Answer may have sent the answer. When the context that
@@ -343,7 +369,8 @@ type UncertainError struct {
 	Key string
 	Err error
 
-	ambiguous bool // a refusal was seen that may or may not be this send's; only the text says so
+	ambiguous bool   // a refusal was seen that may or may not be this send's; only the text says so
+	gone      string // set when the Endpoint's connection closed for good: what to do; only the text says so
 }
 
 func (e *UncertainError) Error() string { return uncertainText(e) }

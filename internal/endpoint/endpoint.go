@@ -4,6 +4,7 @@
 package endpoint
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,8 @@ type Endpoint struct {
 	// down is what the callbacks of a connection with IgnoreAuthErrorAbort said last (nil: nothing yet, so up); the
 	// pointer is nil for any other. One value, so that no reader sees it up again and the reconnect not yet counted.
 	down *atomic.Pointer[connState]
+	// gone ends when that connection has closed, its cause the client's last error; nil for any other.
+	gone context.Context
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
@@ -583,6 +586,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	}
 	var more []nats.Option
 	var down *atomic.Pointer[connState] // nil: the commands' connection, which is asked for its state
+	var gone context.Context
 	creds := natsauth.UserCredentials(cfg.Creds)
 	if opts.IgnoreAuthErrorAbort {
 		more = append(more, nats.IgnoreAuthErrorAbort())
@@ -593,6 +597,12 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		}
 		// -1: nothing is kept while cut off, so a send that failed cannot go out later, after its retry window.
 		more = append(more, nats.ReconnectBufSize(-1), nats.DisconnectErrHandler(is), nats.ReconnectErrHandler(is))
+		// The client closes for good on a server error that it does not know, and calls no error handler then.
+		ctx, end := context.WithCancelCause(context.Background())
+		gone = ctx
+		more = append(more, nats.ClosedHandler(func(nc *nats.Conn) {
+			end(cmp.Or(nc.LastError(), nats.ErrConnectionClosed))
+		}))
 	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
 		creds,
@@ -622,7 +632,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down, gone: gone,
 		plainLog: plain, routineLog: opts.RoutineLog, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
 		delivery: deliveryState{spoolReq: make(chan spoolBind)},
@@ -1297,6 +1307,10 @@ func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 
 // NameLost reports that the name TakeName took is lost; KeepName returns why, once.
 func (e *Endpoint) NameLost() bool { return e.leaseGone.Load() }
+
+// Gone ends once a connection with IgnoreAuthErrorAbort has closed, by Close too; context.Cause says why. It is nil for
+// any other connection. It never waits for the NATS client.
+func (e *Endpoint) Gone() context.Context { return e.gone }
 
 // ClientState asks the NATS client whether the connection is up and how often it was made anew. Unlike ConnState it
 // does not lag behind the callbacks, but it can wait for the client, which holds its lock while it connects.
