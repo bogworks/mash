@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/bogworks/mash/internal/delivery"
 )
 
 // What the session's own connection to the server has carried, for mash status --detail: the NATS client counts the
@@ -13,16 +15,6 @@ import (
 // TrafficCounters are the connection's cumulative counters (nats.Statistics): messages and message bytes (headers and content), in and out.
 type TrafficCounters struct {
 	InMsgs, OutMsgs, InBytes, OutBytes uint64
-}
-
-// Traffic is the traffic of the last hour, and the seconds it covers (less than an hour until the session has run one).
-// Bytes are message bytes, headers and content, without the protocol's own framing (the wire carries more).
-type Traffic struct {
-	InMsgs   uint64 `json:"in_msgs"`
-	OutMsgs  uint64 `json:"out_msgs"`
-	InBytes  uint64 `json:"in_bytes"`
-	OutBytes uint64 `json:"out_bytes"`
-	WindowS  int64  `json:"window_s"`
 }
 
 // trafficSamples is how many one-minute samples the ring keeps.
@@ -94,8 +86,8 @@ func (r *trafficRing) lastHour(now time.Time, raw TrafficCounters) (TrafficCount
 	return TrafficCounters{}, 0, false
 }
 
-func trafficFigures(c TrafficCounters, window time.Duration) Traffic {
-	return Traffic{c.InMsgs, c.OutMsgs, c.InBytes, c.OutBytes, int64(window / time.Second)}
+func trafficFigures(c TrafficCounters, window time.Duration) delivery.Traffic {
+	return delivery.Traffic{InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, InBytes: c.InBytes, OutBytes: c.OutBytes, WindowS: int64(window / time.Second)}
 }
 
 // Add records a sample of the counters read (under the lock) at at. It records nothing when read has no counters.
@@ -120,26 +112,26 @@ func (r *trafficRing) LastHour(now time.Time, read TrafficReader) (TrafficCounte
 	return r.lastHour(now, raw)
 }
 
-func (r *trafficRing) figures(now time.Time, read TrafficReader) (Traffic, bool) {
+func (r *trafficRing) figures(now time.Time, read TrafficReader) (delivery.Traffic, bool) {
 	c, window, ok := r.LastHour(now, read)
 	if !ok {
-		return Traffic{}, false
+		return delivery.Traffic{}, false
 	}
 	return trafficFigures(c, window), true
 }
 
 // Sample records a sample at now and returns the figures, both from one reading taken under the lock.
-func (r *trafficRing) Sample(now time.Time, read TrafficReader) (Traffic, bool) {
+func (r *trafficRing) Sample(now time.Time, read TrafficReader) (delivery.Traffic, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	raw, ok := read()
 	if !ok {
-		return Traffic{}, false
+		return delivery.Traffic{}, false
 	}
 	r.add(now, raw)
 	c, window, ok := r.lastHour(now, raw)
 	if !ok {
-		return Traffic{}, false
+		return delivery.Traffic{}, false
 	}
 	return trafficFigures(c, window), true
 }
@@ -153,7 +145,7 @@ func (e *Endpoint) trafficCounters() (TrafficCounters, bool) {
 }
 
 // Traffic is the traffic of this session's connection over the last hour, read now. ok is false before the first sample.
-func (e *Endpoint) Traffic() (Traffic, bool) {
+func (e *Endpoint) Traffic() (delivery.Traffic, bool) {
 	return e.traffic.figures(time.Now(), e.trafficCounters)
 }
 

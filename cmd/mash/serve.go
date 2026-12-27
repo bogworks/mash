@@ -363,7 +363,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		}
 		return mailEvents{ep: ep, gone: func() bool { st := state.Load(); return st == nil || st.ep != ep }}, nil
 	}
-	// Each ended tool call is evidence for the hookless detector (endpoint/hookless.go): a hook runs after every
+	// Each ended tool call is evidence for the hookless detector (delivery/hookless.go): a hook runs after every
 	// successful tool call, so two calls well apart with no hook between them mean the hooks do not run.
 	srv.OnToolCall = func(string) {
 		if st := state.Load(); st != nil && st.ep != nil {

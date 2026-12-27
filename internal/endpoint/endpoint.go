@@ -60,7 +60,7 @@ type Endpoint struct {
 	// traffic is the last hour of the connection's own counters (traffic.go); trafficSnap is the figures at the last sample,
 	// which the hook record carries to a shell on this machine.
 	traffic     trafficRing
-	trafficSnap atomic.Pointer[Traffic]
+	trafficSnap atomic.Pointer[delivery.Traffic]
 
 	// delivery is how held mail reaches the session: the spool, the wakes and the hook state (ADR 0302).
 	delivery deliveryState
@@ -208,9 +208,9 @@ type deliveryState struct {
 	faultOn  bool
 	spoolReq chan spoolBind
 
-	// hl is the hookless detector's state (hookless.go), guarded by its own mutex: tool calls and the read tool reach
+	// hl is the hookless detector's state (delivery/hookless.go), guarded by its own mutex: tool calls and the read tool reach
 	// it from other goroutines than Run's.
-	hl hookless
+	hl delivery.HooklessDetector
 	// hookRecorded is what RecordHookState last wrote (hookstate.go), without its time.
 	hookRecorded atomic.Pointer[string]
 

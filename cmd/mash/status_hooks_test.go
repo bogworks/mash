@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
@@ -90,7 +91,7 @@ func TestStatusDetailHookStatesAgreeAtShellAndInSession(t *testing.T) {
 	if out := resultText(s.call(t, 31, "doctor", `{}`)); !strings.Contains(out, "delivery  warn  hooks have not run in this session yet; they run with\n                the first prompt or tool call\n") {
 		t.Errorf("doctor: %s", out)
 	}
-	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 100*time.Millisecond)
 	toolSession(t, s, 32) // a second tool call, well after the first: no hook ran, so serve records degraded
 	const degraded = `{"holds_endpoint":true,"hooks":"degraded","storage":"ok"}`
 	if got := toolSession(t, s, 33); got != degraded {
@@ -159,7 +160,7 @@ func TestDoctorDeliveryRowHookTexts(t *testing.T) {
 	if row := deliveryRow(t, sc); row["detail"] != "hooks have not run in this session yet; they run with the first prompt or tool call" || row["fix"] != nil {
 		t.Errorf("row: %v", row)
 	}
-	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 100*time.Millisecond)
 	toolSession(t, s, 83)
 	toolSession(t, s, 84) // two calls well apart, no hook: degraded
 	const fail = "delivery  FAIL  hooks are not delivering mail to this session;\n                restart the session after reinstalling\n"

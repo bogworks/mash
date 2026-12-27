@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -16,9 +16,9 @@ import (
 // detector's knobs shortened.
 func hooklessWorld(t *testing.T, grace time.Duration) (*world, *session) {
 	t.Helper()
-	og, ow := endpoint.HookGrace, endpoint.HooklessWakes
-	endpoint.HookGrace, endpoint.HooklessWakes = grace, 1
-	t.Cleanup(func() { endpoint.HookGrace, endpoint.HooklessWakes = og, ow })
+	og, ow := delivery.HookGrace, delivery.HooklessWakes
+	delivery.HookGrace, delivery.HooklessWakes = grace, 1
+	t.Cleanup(func() { delivery.HookGrace, delivery.HooklessWakes = og, ow })
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	s := startServe(t, w.env["a"])
@@ -75,7 +75,7 @@ func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
 	}
 	waitFor(t, acked, "the first read's AfterWrite")
 	held("first read")
-	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 100*time.Millisecond)
 	// Proven by now, but inbox never acks.
 	if out := resultText(s.call(t, 21, "inbox", `{}`)); !strings.Contains(out, "\n"+itoa(int(e.Seq))+" ") || !strings.Contains(out, "the body") {
 		t.Fatalf("inbox: %s", out)
@@ -112,9 +112,9 @@ func (g *gatedWriter) Write(p []byte) (int, error) {
 // A read whose result cannot be written to the client leaves the message held: the model never got the body, so
 // serve must not ack it. A read that is written drains it.
 func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
-	og, ow := endpoint.HookGrace, endpoint.HooklessWakes
-	endpoint.HookGrace, endpoint.HooklessWakes = 150*time.Millisecond, 1
-	t.Cleanup(func() { endpoint.HookGrace, endpoint.HooklessWakes = og, ow })
+	og, ow := delivery.HookGrace, delivery.HooklessWakes
+	delivery.HookGrace, delivery.HooklessWakes = 150*time.Millisecond, 1
+	t.Cleanup(func() { delivery.HookGrace, delivery.HooklessWakes = og, ow })
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	gw := &gatedWriter{id: `"id":32`, failed: make(chan struct{}, 1)}
@@ -124,7 +124,7 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 	e := sendAndWaitSpooled(t, w, "the body")
 	seqArg := `{"number":` + itoa(int(e.Seq)) + `}`
 	s.call(t, 30, "inbox", `{}`)
-	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 100*time.Millisecond)
 	s.call(t, 31, "inbox", `{}`) // the second call, far enough after the first: proven hookless
 	gw.down.Store(true)
 	s.send(t, `{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"read","arguments":`+seqArg+`}}`)
@@ -160,13 +160,13 @@ func (g *stallWriter) Write(p []byte) (int, error) {
 // hookless, so the message stays held (ADR 0041). The stall only has to be longer than the grace; a slower machine
 // makes it longer still.
 func TestOneSlowReadDoesNotAck(t *testing.T) {
-	og, ow := endpoint.HookGrace, endpoint.HooklessWakes
-	endpoint.HookGrace, endpoint.HooklessWakes = 150*time.Millisecond, 1
-	t.Cleanup(func() { endpoint.HookGrace, endpoint.HooklessWakes = og, ow })
+	og, ow := delivery.HookGrace, delivery.HooklessWakes
+	delivery.HookGrace, delivery.HooklessWakes = 150*time.Millisecond, 1
+	t.Cleanup(func() { delivery.HookGrace, delivery.HooklessWakes = og, ow })
 	acked := readAcks(t)
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
-	gw := &stallWriter{id: `"id":20`, wait: endpoint.HookGrace + 100*time.Millisecond}
+	gw := &stallWriter{id: `"id":20`, wait: delivery.HookGrace + 100*time.Millisecond}
 	s := startServeOut(t, w.env["a"], func(out io.Writer) io.Writer { gw.w = out; return gw }, "serve")
 	s.initialize(t)
 	waitStoredScan(t, w.env["a"])

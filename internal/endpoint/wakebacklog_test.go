@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
@@ -65,7 +66,7 @@ func (r *backlogRig) tick(d time.Duration) *backlogRig {
 	r.e.wakeBacklog(func(text string, meta map[string]string) error {
 		r.wakes = append(r.wakes, text)
 		return nil
-	}, r.h, HooklessNone)
+	}, r.h, delivery.HooklessNone)
 	return r
 }
 
