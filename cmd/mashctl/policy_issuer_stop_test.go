@@ -21,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // issuerErr is the refusal of the issuer check itself, for an account record signed by a key the trust does not accept.
@@ -216,6 +217,35 @@ func TestCreateIssuerRefusalOfTheRevocationRead(t *testing.T) {
 	want := "mashctl endpoint create " + addr + " --out " + join + " --public-key " + file + " --dry-run"
 	if got := repairCommand(t, errb); got != want {
 		t.Errorf("command %q, want %q", got, want)
+	}
+}
+
+// A .pending file kept by a create that the issuer check stops is named.
+func TestCreateIssuerRefusalNamesTheKeptPendingFile(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	useFakeCreate(t, s)
+	refusal := issuerErr(t)
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, refusal })
+	out := t.TempDir()
+	pub, file, _ := epKey(t, out, "k")
+	join := filepath.Join(out, "k.join")
+	addr := testenvOwnerAddr("dev", "nk")
+	a, err := sap.ParseAddress(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, join+".pending", epMarker(pub, a, false))
+	args := []string{"endpoint", "create", addr, "--out", join, "--public-key", file}
+	_, errb, code := s.run(args...)
+	if code != 1 || !strings.Contains(squeezed(errb), squeezed(join+".pending was kept")) {
+		t.Fatalf("exit %d:\n%s", code, errb)
+	}
+	narrow(t, errb)
+	so, _, _ := s.run(append(args, "--json")...)
+	if msg, _ := hintOf(t, so); !strings.Contains(msg, join+".pending was kept") {
+		t.Errorf("json %q", msg)
 	}
 }
 

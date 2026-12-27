@@ -113,6 +113,9 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 						hint = reissue
 					}
 				}
+				if c.verb == "reissue" && c.named && !c.staged { // the marker is this key's: it is moved aside
+					hint = "mv -n " + pending + " " + pending + ".old && mashctl key create --out NAME.seed"
+				}
 				if old {
 					hint, more = setupFix, ""
 				}
@@ -121,14 +124,11 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				rev := h.issueRevision(pub)
 				before := epSnapshot(t, h, h.dir, dir)
 				runs := [][]string{args, append(slices.Clone(args), "--dry-run")}
-				for i, args := range runs {
+				for _, args := range runs {
 					so, se, code := h.run(args...)
 					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-					wanted := want
-					if i == 1 && c.staged && c.named && c.verb == "create" && !old { // the hint of a dry run keeps --dry-run
-						wanted = strings.ReplaceAll(want, reissue, reissue+" --dry-run")
-					}
-					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(wanted) {
+					// a dry run names the same reissue: one with --dry-run makes no new key
+					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(want) {
 						t.Fatalf("%v: %d %q %q", args, code, so, se)
 					}
 				}
@@ -156,18 +156,13 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				case c.staged:
 					mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
 				default:
+					if c.verb == "reissue" && c.named { // the hint's first step
+						mustMove(t, pending, pending+".old")
+					}
 					_, file, _ := epKey(t, t.TempDir(), "new")
 					args[len(args)-1] = file
 				}
 				so, se, code := h.run(args...)
-				if !old && c.verb == "reissue" && c.named && !c.staged {
-					// The marker of the stopped run is of the old key, so it is not this rotation's (ADR 0297): its
-					// hint moves it aside and runs again.
-					if code != 1 || !strings.Contains(flat(se), "staged file: it was kept") {
-						t.Fatalf("the earlier marker: %d %q %q", code, so, se)
-					}
-					so, se, code = followHint(t, h, hintLine(t, se))
-				}
 				if code != 0 || !gone(t, pending) || gone(t, out) {
 					t.Fatalf("after the hint: %d %q %q", code, so, se)
 				}

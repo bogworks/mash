@@ -2,14 +2,20 @@ package endpoint
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/spool"
 )
 
-// hdrMsg is an ackCounter with a stored subject and headers.
-type hdrMsg struct{ ackCounter }
+// hdrMsg is an ackCounter with a stored subject and headers, which counts delayed naks apart from naks.
+type hdrMsg struct {
+	ackCounter
+	delayed int
+}
+
+func (m *hdrMsg) NakWithDelay(time.Duration) error { m.delayed++; return nil }
 
 func (*hdrMsg) Subject() string      { return "s.u.b" }
 func (*hdrMsg) Headers() nats.Header { return nats.Header{"K": {"value", "v2"}} }
@@ -49,6 +55,9 @@ func TestHeldRedeliveryHandleTakesKeepAliveAndLeaseLossNak(t *testing.T) {
 	e.dropHeld(h)
 	if third.naks != 1 || first.naks+second.naks != 0 || first.acks+second.acks+third.acks != 0 {
 		t.Fatalf("lease lost: naks %d, %d, %d, acks %d", first.naks, second.naks, third.naks, first.acks+second.acks+third.acks)
+	}
+	if first.delayed+second.delayed+third.delayed != 0 {
+		t.Fatalf("lease lost: delayed naks %d, %d, %d, want none", first.delayed, second.delayed, third.delayed)
 	}
 	if len(h.msgs) != 0 || h.stored != 0 || h.bytes != 0 {
 		t.Fatalf("after the drop: %d held, stored %d, bytes %d", len(h.msgs), h.stored, h.bytes)

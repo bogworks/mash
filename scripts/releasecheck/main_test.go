@@ -317,7 +317,12 @@ func goodCIAsset(name string) string {
 // setAssets serves a draft release carrying exactly our builds, then lets mutate change it.
 func setAssets(t *testing.T, f *fixture, mutate func(map[string]string)) {
 	t.Helper()
-	h := f.ourBuilds()
+	setAssetsOf(t, f, f.ourBuilds(), mutate)
+}
+
+// setAssetsOf is setAssets with h as the binaries' hashes, for a fixture whose source must not be built.
+func setAssetsOf(t *testing.T, f *fixture, h map[release.Binary]string, mutate func(map[string]string)) {
+	t.Helper()
 	have := map[string]string{}
 	for _, tg := range release.Binaries() {
 		have[tg.AssetName()] = "sha256:" + h[tg]
