@@ -389,6 +389,7 @@ type policyCreated struct {
 type epBare struct {
 	lines []string // the first line is the headline, the rest the detail, as printed
 	hint  string
+	whole string // a path on a line of its own in lines, indented two spaces, which is never folded
 }
 
 func (e *epBare) Error() string { return strings.TrimPrefix(e.lines[0], "not applied: ") }
@@ -402,18 +403,26 @@ func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
 	if jsonOut {
 		// One sentence per line, the detail lines trimmed, and no "error: " of its own (Report adds none in JSON); a hint
 		// folded over lines is one line again.
-		parts := make([]string, len(b.lines))
-		for i, l := range b.lines {
-			parts[i] = strings.TrimSpace(l)
+		msg := strings.TrimPrefix(strings.TrimSpace(b.lines[0]), "error: ")
+		for _, l := range b.lines[1:] {
+			sep := "; "
+			if strings.HasSuffix(msg, ":") { // a label and what it names
+				sep = " "
+			}
+			msg += sep + strings.TrimSpace(l)
 		}
-		parts[0] = strings.TrimPrefix(parts[0], "error: ")
-		e := cliframe.Failf("%s", strings.Join(parts, "; "))
+		e := cliframe.Failf("%s", msg)
 		if b.hint != "" {
 			e = e.WithHint(strings.ReplaceAll(b.hint, "\n  ", " "))
 		}
 		return cliframe.Report(stdout, stderr, e, true)
 	}
-	fmt.Fprintln(stderr, cliframe.Fold(strings.Join(b.lines, "\n")))
+	for _, l := range b.lines {
+		if b.whole == "" || l != "  "+b.whole {
+			l = cliframe.Fold(l)
+		}
+		fmt.Fprintln(stderr, l)
+	}
 	if b.hint != "" {
 		fmt.Fprintln(stderr, "hint: "+b.hint)
 	}

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -346,5 +349,89 @@ func TestEndpointRefusedMarkedKeyHintMovesTheMarker(t *testing.T) {
 	args[len(args)-1] = filepath.Join(dir, "NAME.seed.pub")
 	if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || gone(t, out) {
 		t.Fatalf("after the hint: %d %q", code, se)
+	}
+}
+
+// An endpoint deleted while a reissue waits for the lock is a missing endpoint, not a server failure, in every key mode.
+func TestEndpointReissueOfAnEndpointDeletedWhileItWaits(t *testing.T) {
+	for _, mode := range []string{"made-key", "public-key", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			deleted := false
+			a := ad("late-delete")
+			h.seed(a)
+			dir := t.TempDir()
+			out := filepath.Join(dir, "d.join")
+			pub, file, _ := epKey(t, dir, "given")
+			// a delete cancels the endpoint's key
+			fakeKeyRevoked(t, func(p string) (bool, error) { return deleted && mode == "resume" && p == pub, nil })
+			args := []string{"endpoint", "reissue", a.String(), "--out", out}
+			if mode != "made-key" {
+				args = append(args, "--public-key", file)
+			}
+			if mode == "resume" {
+				if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+					t.Fatalf("not stopped: %d", code)
+				}
+			}
+			epBeforeReissueLock = func() {
+				epBeforeReissueLock = nil
+				if _, se, code := h.run("endpoint", "delete", a.String(), "--yes"); code != 0 {
+					t.Fatalf("delete: %d %q", code, se)
+				}
+				deleted = true
+			}
+			t.Cleanup(func() { epBeforeReissueLock = nil })
+			_, se, code := h.run(args...)
+			if code != 1 || !deleted || !strings.Contains(squeezed(se), squeezed("no endpoint "+a.String())) ||
+				hintLine(t, se) != "mashctl endpoint list" {
+				t.Fatalf("%d %q", code, se)
+			}
+			if _, se, code = followHint(t, h, hintLine(t, se)); code != 0 {
+				t.Fatalf("after the hint: %d %q", code, se)
+			}
+		})
+	}
+}
+
+// The note on a kept file is one sentence in JSON, and its path stands whole on a line of its own in text, also a
+// relative path with spaces that passes 80 columns, and beside another such path.
+func TestEndpointKeptNoteKeepsPathsWhole(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := strings.Repeat("a folder of files ", 5)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := dir + "/x.join"
+	pending := out + ".pending"
+	mustWrite(t, pending, nil)
+	note := "the .pending file was kept:"
+	for name, c := range map[string]struct {
+		err   error
+		whole []string
+	}{
+		"bare":    {&epBare{lines: []string{"not applied: x: y; nothing was changed"}}, []string{pending}},
+		"plain":   {cliframe.Failf("the clock is behind"), []string{pending}},
+		"wrapped": {cliframe.Failf("the clock is behind").WithWrap(), []string{pending}},
+		"headed":  {headlined(cliframe.Failf("%s already exists", out), out), []string{out, pending}},
+	} {
+		err := epNoteKept(c.err, pending)
+		var so, se bytes.Buffer
+		epReport(&so, &se, err, false)
+		for _, p := range c.whole {
+			if !strings.Contains(se.String(), "\n  "+p+"\n") {
+				t.Errorf("%s: %q is not whole in %q", name, p, se.String())
+			}
+		}
+		so.Reset()
+		epReport(&so, &se, err, true)
+		var got struct{ Error string }
+		if jerr := json.Unmarshal(so.Bytes(), &got); jerr != nil {
+			t.Fatalf("%s: %v", name, jerr)
+		}
+		if strings.Contains(got.Error, ":;") || name == "bare" && !strings.HasSuffix(got.Error, note+" "+pending) {
+			t.Errorf("%s: %q", name, got.Error)
+		}
 	}
 }

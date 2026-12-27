@@ -143,14 +143,14 @@ func TestEndpointOutputLockBusy(t *testing.T) {
 		{h.creds(ad("ob-creds")), []string{"endpoint", "create", ad("ob-creds").String()}},
 		{filepath.Join(dir, "p.join"), []string{"endpoint", "create", ad("ob-creds").String(), "--out", filepath.Join(dir, "p.join")}},
 	} {
-		state := epSnapshot(t, h, dir)
+		state := epSnapshot(t, h, h.dir, dir) // the creds files are in h.dir
 		issued := len(h.issued())
 		so, se, code := h.run(c.args...)
 		if code != 1 || so != "" || squeezed(se) != squeezed("error: another run is writing this file; run this again later: "+c.out) &&
 			squeezed(se) != squeezed("error: another run is writing "+c.out+"; run this again later") {
 			t.Errorf("%v: %d %q %q", c.args, code, so, se)
 		}
-		if epSnapshot(t, h, dir) != state || len(h.issued()) != issued || !gone(t, out) || !gone(t, out+".pending") || len(*calls) != 0 {
+		if epSnapshot(t, h, h.dir, dir) != state || len(h.issued()) != issued || !gone(t, out) || !gone(t, out+".pending") || len(*calls) != 0 {
 			t.Errorf("%v changed something", c.args)
 		}
 	}
@@ -329,6 +329,16 @@ func TestEndpointRefusalLeavesNothing(t *testing.T) {
 	so, se, code := h.run("endpoint", "create", a.String(), "--out", out)
 	if code != 1 || so != "" || flat(se) != flat("error: "+a.String()+" already exists") || !gone(t, out+".pending") {
 		t.Errorf("%d %q %q", code, so, se)
+	}
+	d := ad("left-d")
+	h.seed(d)
+	if _, se, code = h.run("endpoint", "delete", d.String(), "--yes"); code != 0 {
+		t.Fatalf("delete: %d %q", code, se)
+	}
+	gonePath := filepath.Join(dir, "d.join")
+	so, se, code = h.run("endpoint", "create", d.String(), "--out", gonePath)
+	if code != 1 || so != "" || !strings.Contains(squeezed(se), "wasdeleted") || !gone(t, gonePath+".pending") || !gone(t, gonePath) {
+		t.Errorf("deleted: %d %q %q", code, so, se)
 	}
 	var bound bytes.Buffer
 	bound.WriteString(userOf(t, h, b))

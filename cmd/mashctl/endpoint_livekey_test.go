@@ -115,6 +115,23 @@ func liveKey(t *testing.T, h *fleetEnv, name string, at time.Time) (a sap.Addres
 	return a, pub, pubFile(t, pub)
 }
 
+// followNewKey follows the hint "mash key create --out NAME.seed" as printed, and reissues the endpoint, which exists,
+// with the key it made.
+func followNewKey(t *testing.T, h *fleetEnv, a sap.Address) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if _, se, code := followHint(t, h, "mash key create --out NAME.seed"); code != 0 {
+		t.Fatalf("the hint: %d %q", code, se)
+	}
+	file := filepath.Join(dir, "NAME.seed.pub")
+	pub := strings.TrimSpace(string(mustRead(t, file)))
+	out := filepath.Join(t.TempDir(), "new.join")
+	if so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", file); code != 0 || userOf(t, h, a) != pub {
+		t.Errorf("after the hint: %d %q %q", code, so, se)
+	}
+}
+
 // reissue --public-key of the live key: a revocation one second before the newest issue time cancels an older
 // credential only, so the check passes and the refusal is that nothing would be rotated. At that time or later the key
 // is revoked.
@@ -218,6 +235,7 @@ func TestEndpointRevokedKeyStaysRefused(t *testing.T) {
 		if got := epSnapshot(t, h, h.dir); got != before {
 			t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 		}
+		followNewKey(t, h, a)
 	}
 	t.Run("not the current key", func(t *testing.T) {
 		a, _, _ := liveKey(t, h, "nc", at)
@@ -377,6 +395,7 @@ func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
 		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 	}
 	check(at.Add(-time.Second), true)
+	followNewKey(t, h, a)
 }
 
 // An untagged record later than its credential, as mashctl v0.6.5 and earlier could write it, does not show that a key
@@ -435,6 +454,14 @@ func TestEndpointRevokedKeyOfAnUntaggedLaterRecord(t *testing.T) {
 				}
 				if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
 					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+				}
+				time.Sleep(time.Until(iat.Add(3 * time.Second))) // the record planted above is dated after the credential
+				if !staged {
+					followNewKey(t, h, a)
+					return
+				}
+				if so, se, code := followHint(t, h, hint); code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == pub {
+					t.Errorf("after the hint: %d %q %q", code, so, se)
 				}
 			})
 		}

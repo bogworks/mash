@@ -1153,6 +1153,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// supplied key since.
 	if !makeKey {
 		r.ctx = r.limit.next()
+		// Deleted meanwhile: said as look says it, before the reads below answer for a missing record.
+		if _, _, err := r.adm.UserOf(r.ctx, addr); errors.Is(err, admin.ErrNoRecord) {
+			return "", 0, nil, &epFail{refused: true, code: "endpoint_missing"}
+		}
 		// This key alone: the earlier keys were listed and read with the first read, and are not listed again.
 		read, rerr := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, nil)
 		after, f := epKeyRevokedFail(r.ctx, r.adm, addr, pub, read[pub], rerr, r.reissueCmd)
