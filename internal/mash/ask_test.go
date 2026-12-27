@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -495,6 +497,120 @@ func TestAskServerLost(t *testing.T) {
 	}
 }
 
+// The connection is lost between two pieces of an answer and is back before the last one: the end comes, and the piece
+// sent meanwhile is gone. The pieces come from the core's service, and from one with a connection of its own.
+func TestAskConnectionLostBetweenPieces(t *testing.T) {
+	for _, forged := range []bool{false, true} {
+		name := "the core's service"
+		if forged {
+			name = "another service"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := start(t, testenv.Options{})
+			a, _ := d.add(t, alice)
+			b, _ := d.add(t, peer)
+			// send takes the next piece of the answer and has it at the server when it returns.
+			prompted := make(chan func(piece string, last bool), 2)
+			if forged {
+				d.forged(t, b, "", func(nc *nats.Conn, r micro.Request) {
+					reply := r.Reply()
+					prompted <- func(piece string, last bool) {
+						_ = nc.Publish(reply, []byte(`{"type":"response","data":"`+piece+`"}`))
+						if last {
+							_ = nc.Publish(reply, nil)
+						}
+						_ = nc.Flush()
+					}
+				})
+			} else {
+				answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+					prompted <- func(piece string, last bool) {
+						_ = ep.Reply(p.RequestID, piece, last)
+						_ = ep.Conn().Flush()
+					}
+				})
+			}
+			g := newGate(t, d.env.URL)
+			a.Servers = []string{g.url}
+			e := openOK(t, a)
+			type res struct {
+				answer string
+				err    error
+			}
+			out := make(chan res, 1)
+			go func() {
+				answer, err := e.Ask(within(t, 40*time.Second), peer, "x")
+				out <- res{answer, err}
+			}()
+			var send func(string, bool)
+			select {
+			case send = <-prompted:
+			case r := <-out:
+				t.Fatalf("%q %v", r.answer, r.err)
+			}
+			send("a", false)
+			time.Sleep(300 * time.Millisecond) // for the piece to arrive
+			g.set(gateRefuses)
+			eventually(t, "down", e.ep.Down)
+			send("b", false)
+			g.set(gateOpen)
+			eventually(t, "up", func() bool { return !e.ep.Down() })
+			if err := e.ep.Conn().Flush(); err != nil { // the server has the subscription again
+				t.Fatal(err)
+			}
+			send("c", true)
+			r := <-out
+			wantKind(t, r.err, ErrUnreachable)
+			if r.answer != "ac" || !strings.Contains(r.err.Error(), "part of the answer may be missing"+mayHaveIt) {
+				t.Errorf("%q %v", r.answer, r.err)
+			}
+			if len(prompted) != 0 {
+				t.Error("a second prompt")
+			}
+		})
+	}
+}
+
+// The whole answer has come and the connection goes down for good before Prompt has returned: the answer is whole.
+func TestAskConnectionLostAfterTheWholeAnswer(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	sent := make(chan struct{}, 1)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		_ = ep.Reply(p.RequestID, "whole", true)
+		_ = ep.Conn().Flush()
+		sent <- struct{}{}
+	})
+	g := newGate(t, d.env.URL)
+	a.Servers = []string{g.url}
+	e := openOK(t, a)
+	var answer partial
+	answer.mu.Lock() // holds Prompt at the piece, with the end behind it
+	unlock := sync.OnceFunc(answer.mu.Unlock)
+	defer unlock()
+	ctx := within(t, 40*time.Second)
+	out := make(chan error, 1)
+	go func() { out <- e.prompt(ctx, sap.KeyOf(peer), "x", &answer) }()
+	select {
+	case <-sent:
+	case err := <-out:
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // for the answer and its end to arrive
+	g.set(gateRefuses)
+	eventually(t, "down", e.ep.Down)
+	unlock()
+	if err := <-out; err != nil {
+		t.Errorf("%v", err)
+	}
+	if got := answer.take(); got != "whole" {
+		t.Errorf("answer %q", got)
+	}
+}
+
 // The ends of a wait that a test with a server would take a minute to reach.
 func TestAskErrors(t *testing.T) {
 	d := start(t, testenv.Options{})
@@ -570,5 +686,54 @@ func TestAskNameRuleWhileTheConnectionIsDown(t *testing.T) {
 	_, err := askFails(t, e, within(t, time.Second), peer, "x", nil, "not here")
 	if errors.Is(err, ErrUnreachable) {
 		t.Errorf("%v", err)
+	}
+}
+
+// The whole answer came and the client, asked whether the connection was lost, is held up as while it dials: the answer
+// is not lost with that wait, and Ask does not wait for it for long.
+func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
+	t.Parallel()
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, "yes", true) })
+	for _, ended := range []bool{true, false} {
+		e := openOK(t, a)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		asked, open := make(chan time.Time, 1), make(chan struct{})
+		defer close(open)
+		e.beforeAskedAfter = func() {
+			asked <- time.Now()
+			if ended {
+				cancel()
+			}
+			<-open
+		}
+		type res struct {
+			answer string
+			err    error
+		}
+		out := make(chan res, 1)
+		go func() {
+			answer, err := e.Ask(ctx, peer, "x")
+			out <- res{answer, err}
+		}()
+		select {
+		case r := <-out:
+			if r.answer != "yes" || r.err != nil {
+				t.Errorf("context ended %t: %q %v", ended, r.answer, r.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("context ended %t: Ask did not return", ended)
+		}
+		select {
+		case at := <-asked:
+			if took := time.Since(at); took > 3*time.Second {
+				t.Errorf("context ended %t: Ask waited %v for the client", ended, took)
+			}
+		default:
+			t.Errorf("context ended %t: the client was not asked, nothing was tested", ended)
+		}
 	}
 }

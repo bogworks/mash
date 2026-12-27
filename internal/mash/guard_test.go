@@ -342,24 +342,12 @@ func TestOpenSeveralServersAfterTheConnect(t *testing.T) {
 	}
 }
 
-// muter finds its mark also when it arrives in two pieces.
+// muter finds its mark also when it arrives in pieces. The pieces go to its matcher, as TCP may join what is written.
 func TestMuterSplitMark(t *testing.T) {
-	url, mute := muter(t, "nats://"+listen(t, func(net.Conn) {}))
-	seen := mute("abc")
-	c, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	for _, piece := range []string{"xa", "b", "c"} {
-		if _, err := io.WriteString(c, piece); err != nil {
-			t.Fatal(err)
+	var seek markSeeker
+	for i, piece := range []string{"xa", "b", "c"} {
+		if got, want := seek.found([]byte(piece), "abc"), i == 2; got != want {
+			t.Errorf("after %q: found %v, want %v", piece, got, want)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	select {
-	case <-seen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("not seen")
 	}
 }

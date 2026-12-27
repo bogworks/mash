@@ -27,6 +27,18 @@ func ParentSession(session string) SessionIdent {
 	return id
 }
 
+func (e *Endpoint) setSession(who SessionIdent) {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	e.session = who
+}
+
+func (e *Endpoint) sessionIdent() SessionIdent {
+	e.sessionMu.Lock()
+	defer e.sessionMu.Unlock()
+	return e.session
+}
+
 // sameSession reports whether the holder recorded in lv is an earlier serve of this endpoint's own session: same machine
 // (boot and pid namespace) and the same non-empty session id (two different non-empty ids always refuse), or, when a side has no session id, the
 // same parent pid with the same parent start time. Anything absent on either side, a parent pid <= 1, another machine, or two different launch tokens (another launch
@@ -36,7 +48,7 @@ func (e *Endpoint) sameSession(lv leaseValue) bool {
 	if machine == "" || lv.Machine != machine {
 		return false
 	}
-	me := e.session
+	me := e.sessionIdent()
 	if pp, err := strconv.Atoi(me.PPID); err != nil || pp <= 1 {
 		return false
 	}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -570,5 +571,83 @@ func TestPromptSignedBeforeServiceStartIsRefused(t *testing.T) {
 	case <-delivered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a prompt signed after the start did not reach the session")
+	}
+}
+
+// The sequence of a program that gives up taking its name while the service registers: the context ends and DropName
+// stops the service. No subscription is taken after the stop, which nothing would remove, and no heartbeat is sent.
+func TestStopServiceWhileItRegisters(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	ep, err := OpenClient(ctx, f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ep.Close)
+	nc := f.e.ConnAs(t, f.creds["b"], tkey("b"))
+	beats, err := nc.SubscribeSync(mustSubj(taddr("a")).HB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ep.TakeName(ctx); err != nil {
+		t.Fatal(err)
+	}
+	between, open := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(open) })
+	defer letGo()
+	hook := func() {
+		close(between)
+		<-open
+	}
+	promptAddedHook.Store(&hook)
+	t.Cleanup(func() { promptAddedHook.Store(nil) })
+
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan error, 1)
+	go func() {
+		started <- ep.StartServiceAs(sctx, Agent{Name: "mash", Description: "test"}, nil)
+	}()
+	select {
+	case <-between:
+	case err := <-started:
+		t.Fatalf("StartServiceAs returned before the hook: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the registration did not reach the hook")
+	}
+	cancel()
+	dropped := make(chan struct{})
+	go func() {
+		ep.DropName()
+		close(dropped)
+	}()
+	select {
+	case <-dropped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DropName waits for the registration that is held")
+	}
+	letGo()
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Error("StartServiceAs returned no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("StartServiceAs did not return")
+	}
+	ep.publishHeartbeat()
+	if err := ep.Conn().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for _, subj := range []string{mustSubj(taddr("a")).Prompt, mustSubj(taddr("a")).Status} {
+		if _, err := nc.Request(subj, []byte("x"), 2*time.Second); !errors.Is(err, nats.ErrNoResponders) {
+			t.Errorf("%s: %v, want no responders", subj, err)
+		}
+	}
+	if m, err := beats.NextMsg(200 * time.Millisecond); err == nil {
+		t.Errorf("a heartbeat after the stop: %s", m.Data)
 	}
 }

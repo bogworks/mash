@@ -171,8 +171,9 @@ func TestPromptPublishesNothingWhenTheContextEndedBeforeThePublish(t *testing.T)
 		ep.refusals.mu.Lock()
 		dirty := ep.refusals.dirty[subj]
 		ep.refusals.mu.Unlock()
-		if ends && dirty != 0 {
-			t.Errorf("a prompt that was not published marked the subject: %d", dirty)
+		// The barrier failed, so the mark set above is kept; only a published prompt adds one.
+		if want := map[bool]int{true: 1, false: 2}[ends]; dirty != want {
+			t.Errorf("ends %v: the subject has %d marks, want %d", ends, dirty, want)
 		}
 
 		// The context ends while another send's barrier is waited for: begin itself fails.

@@ -78,23 +78,29 @@ func (e *RefusedError) Is(target error) bool {
 // delivered. note swallows the sentinel's violation: it never refuses or taints a waiter. Violations delivered
 // meanwhile find no waiter and are dropped. The wait is bounded by the caller's context and sentinelCap. The barrier is
 // per subject: while one runs, other sends on that subject wait for it (bounded by their contexts) and register only
-// when it is done, and the dirty mark is cleared only after the flush returns. If the flush fails the send registers
-// unattributable (blind): it never reports a definite refusal and keeps timeout semantics. A send that ended by ack or
-// by a definite refusal leaves nothing in flight and does not mark the subject, so the barrier costs only after a
-// timeout.
+// when it is done. The dirty mark is cleared only by a barrier that succeeds. If it fails (the flush or the settle, or
+// the caller's context ending), the mark stays, since the earlier violation may still come: the send registers
+// unattributable (blind), so it never reports a definite refusal and keeps timeout semantics, and the next send on the
+// subject, one that waited for this barrier included, runs its own. No send runs more than one. A send that ended by
+// ack or by a definite refusal leaves nothing in flight and does not mark the subject, so the barrier costs only after
+// a timeout.
 //
 // Residual limit: the sentinel closes the window only for an account that denies it. Every permission set mash issues
-// allows publishing only to agents.*, $SRV, $JS, $KV and _INBOX.<owner> subjects, so _MASH.settle.* is denied. For
-// credentials that do not deny it (a broad admin user), or when the sentinel cannot be sent, no violation comes
-// back: the wait ends at sentinelCap and falls back to the older timer-bounded settle (the count of connection errors
-// seen unchanged for two ticks, at most settleCap), which narrows the window and does not close it: a violation still
-// queued behind a slow handler for longer than that can be taken for a later send's. The refusal error carries the
-// send's idempotency key, so acting on such a false refusal by retrying with that key is harmless: it sends at most
-// once within the duplicate window.
+// allows publishing only to agents.*, $SRV, $JS, $KV and _INBOX.<owner> subjects, so _MASH.settle.* is denied. For a
+// user that may publish everything, which mash never issues, no violation comes back, and the wait for it lasts until
+// the barrier's own limit: the barrier fails and the mark stays. After one send that timed out, each later one on that
+// subject waits up to 2 s and reports no definite refusal. Sends that wait on the same subject then run their barriers
+// one after another: the Nth waits up to about 2N s, and one whose context ends while it waits is not published.
+//
+// When the sentinel cannot be sent, the barrier falls back to the older timer-bounded settle (the count of connection
+// errors seen unchanged for two ticks, at most settleCap), which narrows the window and does not close it: a violation
+// still queued behind a slow handler for longer than that can be taken for a later send's. The refusal error carries
+// the send's idempotency key, so acting on such a false refusal by retrying with that key is harmless: it sends at
+// most once within the duplicate window.
 type refusals struct {
 	mu      sync.Mutex
 	waiters map[string]*waiterSet
-	dirty   map[string]int           // subject -> count of unsettled ends; cleared after the barrier it triggers
+	dirty   map[string]int           // subject -> count of unsettled ends; cleared by a barrier that succeeds
 	gates   map[string]chan struct{} // subject -> closed when its running barrier is done
 	seen    atomic.Uint64            // every connection error handed to note, counted before it is parsed
 	// flush is the ordering barrier; a test replaces it. It is called with a deadline-bearing context.
@@ -247,7 +253,7 @@ func (r *refusals) begin(ctx context.Context, subject string) (refused <-chan st
 		ok := r.runBarrier(ctx) // no lock held: note must keep running
 
 		r.mu.Lock()
-		if r.dirty[subject] == n { // an unsettled end during the barrier keeps the mark
+		if ok && r.dirty[subject] == n { // a failed barrier, or an unsettled end during it, keeps the mark
 			delete(r.dirty, subject)
 		}
 		delete(r.gates, subject)

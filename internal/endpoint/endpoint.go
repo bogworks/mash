@@ -77,8 +77,12 @@ type Endpoint struct {
 	version, commit string // ClientOptions.Version and Commit; read with build
 
 	cfg config.Config
-	// session is who takes and holds the lease, as TakeNameAs was told.
-	session SessionIdent
+	// leaseMayBeStored is set once a lease write may have been stored: a lease with this instance can then be its own.
+	leaseMayBeStored bool
+	// session is who takes and holds the lease, as TakeNameAs was told. A lease goroutine can outlive DropName, so
+	// it is written by setSession and read by sessionIdent.
+	session   SessionIdent
+	sessionMu sync.Mutex
 	// ident is the endpoint's address (cfg.Identity()) and key its directory, stream and lease key, ident.Flat():
 	// owner_group_instance. Every key and subject of the endpoint derives from these.
 	ident   sap.Address
@@ -91,11 +95,14 @@ type Endpoint struct {
 	self    store.Record
 	log     *log.Logger
 	badSeen map[string]string // directory key -> the error last warned about (guarded by mu)
+	badSay  []string          // warnBad's lines that unlockAndWarn has yet to write (guarded by mu)
 
 	// noRecords is ClientOptions.NoRecords.
 	noRecords bool
 
-	instance    string // this process's id (lease holder, SAP instance)
+	instance string // this process's id (lease holder, SAP instance)
+	// adopted: instance is the holder's (AdoptLaunchInstance).
+	adopted     bool
 	dirKV       jetstream.KeyValue
 	leaseKV     jetstream.KeyValue
 	hold        holdProbe // what Open read of the lease before taking it
@@ -104,6 +111,8 @@ type Endpoint struct {
 	leaseCancel context.CancelFunc
 	leaseDone   chan struct{}
 	leaseLost   chan error
+	// giveUpLease makes a loss that the current lease's goroutines report from now on count for nothing (keepLease).
+	giveUpLease func()
 	// leaseGone: this endpoint's own lease is lost (a failed refresh, or the watch saw another holder). From then on no
 	// message of any stream is delivered or acknowledged by it (mayAck, dropUnleased, dropHeld): JetStream redelivers
 	// it all to the new holder.
@@ -118,6 +127,11 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
+	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed: a
+	// load that began before it installs nothing.
+	loadStarted, loadInstalled uint64
+	// loadPartial is the error of the last installed full load that could not read every record, else nil.
+	loadPartial *partialLoadError
 	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
 	// generation markLearnedOutside gave it (learnGen, which every mark increments). loadDirectory snapshots the keys and
 	// generations before its fetch and, only when it fully succeeded (a load that errors or is partial clears nothing),
@@ -324,7 +338,7 @@ func (e *Endpoint) lease() []byte {
 func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
-	id := e.session
+	id := e.sessionIdent()
 	version, commit := e.build()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
@@ -628,7 +642,7 @@ func (e *Endpoint) AdoptLaunchInstance(ctx context.Context) error {
 	if lv.LaunchToken != e.cfg.LaunchToken {
 		return fmt.Errorf("mash: MASH_LAUNCH_TOKEN does not match the launch holding %s's lease: this shell is not that session's", e.Display())
 	}
-	e.instance = lv.Instance
+	e.instance, e.adopted = lv.Instance, true
 	return nil
 }
 
@@ -658,13 +672,17 @@ func OpenSessionWith(ctx context.Context, cfg config.Config, who SessionIdent, o
 }
 
 // TakeName takes the lease on an endpoint that OpenClientWith opened, so that it holds its name. After an error it
-// holds nothing, the connection stays up and can still send, and TakeName may be called again. It is an error to call
+// holds nothing, the connection stays up and can still send, and TakeName may be called again. A lease of its own that
+// it could not delete then is taken back by that call. It is an error to call
 // it while the name is held, or after the name was taken and lost.
 //
 // Sends and directory reads may run at the same time. Close, Run and another TakeName or TakeNameAs may not: the caller
 // keeps them apart, and calls Run only after TakeName has returned.
 //
 // It gives no session identity: a held name is taken over only from a holder that is gone.
+//
+// It is refused after AdoptLaunchInstance: that endpoint carries the holder's instance, and would take the holder's
+// lease for its own.
 func (e *Endpoint) TakeName(ctx context.Context) error {
 	return e.TakeNameAs(ctx, SessionIdent{})
 }
@@ -672,35 +690,64 @@ func (e *Endpoint) TakeName(ctx context.Context) error {
 // TakeNameAs is TakeName as the session who, which may take the name over from an earlier serve of that same session
 // (ADR 0092). After an error the endpoint keeps no identity: each call gives its own.
 func (e *Endpoint) TakeNameAs(ctx context.Context, who SessionIdent) error {
+	if e.adopted { // before anything is written
+		return fmt.Errorf("mash: %s signs as the session that holds its name, so it cannot take the name", e.Display())
+	}
 	if e.leaseKV != nil {
 		if e.leaseGone.Load() {
 			return fmt.Errorf("mash: %s's name was lost; the endpoint must be opened again", e.Display())
 		}
 		return fmt.Errorf("mash: %s already holds its name", e.Display())
 	}
-	e.session = who
+	e.setSession(who)
 	err := e.takeLease(ctx)
 	e.hold = holdProbe{} // what the open read is used once
 	if err != nil {
-		e.leaseKV, e.session = nil, SessionIdent{}
+		e.leaseKV = nil
+		e.setSession(SessionIdent{})
 		return err
 	}
+	e.pre.forgetLease() // what was read ahead is from before the name was taken
 	if afterLeaseHook != nil {
 		afterLeaseHook()
 	}
 	// The directory record was read before the lease was taken: a deprovision in between would leave this session
-	// online for an endpoint that no longer exists. Read it again now that the name is held.
-	if _, err := e.getRecordChecked(ctx, e.key); err != nil {
-		e.stopLease() // gives the lease back
-		e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
-		e.session = SessionIdent{}
-		e.leaseGone.Store(false) // a loss seen during this attempt does not count against the next
+	// online for an endpoint that no longer exists, and a change of key would leave it holding the name with a key the
+	// record no longer has. Read it again now that the name is held.
+	rec, err := e.getRecordChecked(ctx, e.key)
+	if err != nil {
+		e.dropLease()
 		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return fmt.Errorf("%w: %s's directory record is gone", ErrDeprovisioned, e.Display())
 		}
 		return fmt.Errorf("mash: directory: %w", err)
 	}
+	if rec.User != e.id.User {
+		e.dropLease()
+		// Also natsauth.ErrOtherUser: the key changed under an open connection.
+		return &sentinelError{kind: ErrCredsMismatch, err: fmt.Errorf(
+			"mash: %s has another key now than this connection was opened with: %w", e.Display(), natsauth.ErrOtherUser)}
+	}
 	return nil
+}
+
+// DropName gives the name back and leaves the connection up, so that TakeName may be called again. It stops the service
+// if there is one. Close, KeepName, Run, TakeName and TakeNameAs may not run at the same time.
+func (e *Endpoint) DropName() {
+	e.StopService()
+	e.dropLease()
+}
+
+// dropLease gives the lease back and forgets it, with the identity it was taken as.
+func (e *Endpoint) dropLease() {
+	e.stopLease()
+	if e.giveUpLease != nil {
+		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
+	}
+	e.leaseKV, e.leaseCancel, e.leaseLost = nil, nil, nil
+	e.setSession(SessionIdent{})
+	e.pre.forgetLease()
+	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -716,13 +763,21 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	// A write follows ctx and, once ctx ends, gets leaseCleanupTimeout more to settle: a cancelled write would return
 	// at once but the request may already be on its way, and the server could apply it after the cleanup below has
 	// looked. A write that settles after ctx ended is deleted at the revision it returned. The deferred dropOwnLease
-	// stays as the fallback for a write that failed, among them one that ran out its extra time.
+	// stays as the fallback for a write that failed, among them one that ran out its extra time, and takes a write whose
+	// outcome is unknown whether or not ctx ended.
+	earlier, unknown := e.leaseMayBeStored, false
 	write := func(do func(wctx context.Context) (uint64, error)) (uint64, error) {
 		wctx, wcancel := context.WithCancel(context.WithoutCancel(ctx))
 		defer wcancel()
 		stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseCleanupTimeout, wcancel) })
 		defer stop()
 		rev, werr := do(wctx)
+		if werr != nil && !e.writeRefused(werr) {
+			unknown = true
+		}
+		if werr == nil || unknown {
+			e.leaseMayBeStored = true
+		}
 		if werr == nil && ctx.Err() != nil {
 			dctx, dcancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 			defer dcancel()
@@ -732,7 +787,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		return rev, werr
 	}
 	defer func() {
-		if err != nil && ctx.Err() != nil && e.leaseKV != nil {
+		if err != nil && (ctx.Err() != nil || unknown) && e.leaseKV != nil {
 			e.dropOwnLease()
 		}
 	}()
@@ -775,6 +830,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	}
 	rev, err := write(stamped(func(wctx context.Context, val []byte) (uint64, error) { return kv.Create(wctx, e.key, val) }))
 	if errors.Is(err, jetstream.ErrKeyExists) {
+		var ownErr error // why the endpoint's own lease could not be taken back: it is not held by another
 		held := &LeaseHeldError{Name: e.key, Host: "?", PID: "?", Since: "?"}
 		// The compare-and-set loses to any write made since the lease was read, a refresh by the holder among them. It
 		// is then read once more and the takeover decided again, so a holder that refreshed in between is not mistaken
@@ -782,8 +838,12 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		for attempt := 0; attempt < 2; attempt++ {
 			cur, gerr := kv.Get(ctx, e.key)
 			if gerr != nil {
+				if ownErr != nil {
+					ownErr = gerr
+				}
 				break
 			}
+			ownErr = nil // what this read finds decides anew
 			if fenced(cur.Value()) {
 				return fmt.Errorf("%w: %s", ErrDeprovisioned, e.Display())
 			}
@@ -791,7 +851,8 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			if json.Unmarshal(cur.Value(), &lv) != nil {
 				break
 			}
-			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && !e.warnedToken {
+			// The endpoint's own leftover lease carries its token too, and shares it with no other session.
+			if e.cfg.LaunchToken != "" && lv.LaunchToken == e.cfg.LaunchToken && lv.Instance != e.instance && !e.warnedToken {
 				e.warnedToken = true
 				e.plainLog.Print("MASH_LAUNCH_TOKEN is shared with the session holding the lease; hooks cannot tell the two sessions apart (use a fresh value per launch)")
 			}
@@ -805,6 +866,12 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// never judged and expires normally. The same applies to an earlier serve of this same session, which
 			// is alive but superseded (ADR 0092).
 			reason := e.takeoverReason(lv)
+			// The endpoint's own lease, left by a failed earlier call, is taken back with no grace and no log line. So is one
+			// left by a write of this call whose reply was lost, unless the session is known: the reason is then "same",
+			// and it is treated as a takeover from the same session, with the grace and the log line.
+			if e.leaseMayBeStored && lv.Instance == e.instance && (earlier || reason == "") {
+				reason = "own"
+			}
 			if reason == "" {
 				break
 			}
@@ -812,7 +879,9 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				return kv.Update(wctx, e.key, val, cur.Revision())
 			}))
 			if uerr == nil {
-				e.log.Print(e.tookOverLine(reason, lv))
+				if reason != "own" {
+					e.log.Print(e.tookOverLine(reason, lv))
+				}
 				if reason == "same" {
 					e.startGrace()
 				}
@@ -820,12 +889,18 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				e.keepLease()
 				return nil
 			}
+			if reason == "own" {
+				ownErr = uerr
+			}
 			if ctx.Err() != nil {
 				break
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err() // cancelled while looking up the holder: not "held"
+		}
+		if ownErr != nil {
+			return fmt.Errorf("mash: lease: %w", ownErr)
 		}
 		return held
 	}
@@ -841,9 +916,26 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 // read and delete of the cleanup get; a write follows ctx until then.
 var leaseCleanupTimeout = 2 * time.Second
 
-// dropOwnLease is for a takeLease whose context ended: the server may have stored the lease write before the reply was
-// lost, and Close is not called on a failed Open. The key is read again and, if it holds this process's lease, deleted
-// at that revision, so the name is free at once instead of after the TTL. Errors are ignored: the lease then expires.
+// writeRefused reports whether a failed lease write was certainly not stored: the server answered no, nothing answered
+// for the stream, or the server does not let this user publish to the key (that write gets no reply, only an error on
+// the connection).
+func (e *Endpoint) writeRefused(err error) bool {
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) || errors.Is(err, jetstream.ErrNoStreamResponse) {
+		return true
+	}
+	last := e.nc.LastError()
+	if !errors.Is(last, nats.ErrPermissionViolation) {
+		return false
+	}
+	subject, ok := parseViolation(last)
+	return ok && subject == "$KV."+store.LeaseBucket+"."+e.key
+}
+
+// dropOwnLease is for a takeLease whose context ended or whose write has an unknown outcome: the server may have stored
+// the lease write before the reply was lost, and Close is not called on a failed Open. The key is read again and, if it
+// holds this process's lease, deleted at that revision, so the name is free at once instead of after the TTL. Errors are
+// ignored: the lease then expires.
 func (e *Endpoint) dropOwnLease() {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 	defer cancel()
@@ -863,15 +955,29 @@ func (e *Endpoint) dropOwnLease() {
 // leaseLost, which Run watches.
 func (e *Endpoint) keepLease() {
 	ctx, cancel := context.WithCancel(context.Background())
-	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, make(chan struct{}), make(chan error, 1)
+	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
+	done, lost := make(chan struct{}), make(chan error, 1)
+	kv := e.leaseKV // DropName sets the field to nil
+	e.leaseCancel, e.leaseDone, e.leaseLost = cancel, done, lost
+	var mu sync.Mutex // so that no loss is stored once givenUp is set
+	givenUp := false
+	e.giveUpLease = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		givenUp = true
+	}
 	var watching sync.WaitGroup
 	// lose marks the lease lost once, whoever saw it first: no more delivery or acks from this instant, the refresh and
 	// the watch stop, and Run is told.
 	lose := func(err error) {
-		e.leaseGone.Store(true)
-		select {
-		case e.leaseLost <- err:
-		default:
+		mu.Lock()
+		defer mu.Unlock()
+		if !givenUp {
+			e.leaseGone.Store(true)
+			select {
+			case lost <- err:
+			default:
+			}
 		}
 		cancel()
 	}
@@ -879,10 +985,10 @@ func (e *Endpoint) keepLease() {
 	watching.Add(1)
 	go func() {
 		defer watching.Done()
-		e.watchLease(ctx, e.key, lose)
+		e.watchLease(ctx, kv, e.key, lose)
 	}()
 	go func() {
-		defer close(e.leaseDone)
+		defer close(done)
 		defer watching.Wait()
 		defer cancel()
 		t := time.NewTicker(LeaseRefresh)
@@ -898,11 +1004,14 @@ func (e *Endpoint) keepLease() {
 		}
 		defer stopLater()
 		write := func() bool {
+			if ctx.Err() != nil { // the lease may have been given up, and the next one taken
+				return false
+			}
 			stopLater()
 			lastWrite = wakingClock()
-			if err := e.refreshLease(ctx); err != nil {
+			if err := e.refreshLease(ctx, kv); err != nil {
+				lose(err) // before the line, as in watchLease
 				e.log.Print(err)
-				lose(err)
 				return false
 			}
 			return true
@@ -945,7 +1054,7 @@ var LeaseWatchEvery = 5 * time.Second
 // endpoint's credentials allow (fixedPubKeyed grants a direct get of the endpoint's own lease key only). A key that is
 // absent or deleted is not a loss: the refresh re-takes a free lease, or finds who took it. A failed read is retried at
 // the next look.
-func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error)) {
+func (e *Endpoint) watchLease(ctx context.Context, kv jetstream.KeyValue, key string, lost func(error)) {
 	t := time.NewTicker(LeaseWatchEvery)
 	defer t.Stop()
 	for {
@@ -954,8 +1063,11 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			return
 		case <-t.C:
 		}
+		if ctx.Err() != nil { // both may have been ready, and the lease may be given up
+			return
+		}
 		gctx, cancel := context.WithTimeout(ctx, LeaseWatchEvery*3)
-		cur, err := e.leaseKV.Get(gctx, key)
+		cur, err := kv.Get(gctx, key)
 		cancel()
 		if err != nil {
 			continue
@@ -969,24 +1081,27 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			continue
 		}
 		l := &LeaseLostError{Key: key, Host: lv.Host, PID: lv.PID, Since: lv.Since, SameSession: e.sameSession(lv)}
+		lost(l) // before the line: a log that blocks must not keep the loss from being told
 		e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
-		lost(l)
 		return
 	}
 }
 
 // refreshLease renews the lease. A conflict means another session took the
 // name (ours expired); that is fatal. Transport errors are retried next tick.
-func (e *Endpoint) refreshLease(ctx context.Context) error {
+func (e *Endpoint) refreshLease(ctx context.Context, kv jetstream.KeyValue) error {
 	e.waking.reconcile(ctx)
+	if ctx.Err() != nil {
+		return nil // the lease was given up meanwhile
+	}
 	e.startPruneAsked(time.Now())
-	return e.refreshKey(ctx, e.key, &e.leaseRev)
+	return e.refreshKey(ctx, kv, e.key, &e.leaseRev)
 }
 
 // refreshKey is refreshLease for the lease named key, whose last known revision is *revp.
-func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint64) error {
+func (e *Endpoint) refreshKey(ctx context.Context, kv jetstream.KeyValue, key string, revp *atomic.Uint64) error {
 	val := e.lease()
-	rev, err := e.leaseKV.Update(ctx, key, val, revp.Load())
+	rev, err := kv.Update(ctx, key, val, revp.Load())
 	if err == nil {
 		revp.Store(rev)
 		return nil
@@ -999,14 +1114,14 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 	// Our revision is stale. Either an earlier refresh landed but its reply was
 	// lost (the entry is still ours: adopt it), the entry expired during an
 	// outage (re-take it if free), or another session holds the name.
-	if cur, gerr := e.leaseKV.Get(ctx, key); gerr == nil {
+	if cur, gerr := kv.Get(ctx, key); gerr == nil {
 		if fenced(cur.Value()) {
 			return fmt.Errorf("%w: %s", ErrDeprovisioned, e.Display())
 		}
 		var lv leaseValue
 		if json.Unmarshal(cur.Value(), &lv) == nil && lv.Instance == e.instance {
 			revp.Store(cur.Revision())
-			if rev, uerr := e.leaseKV.Update(ctx, key, val, cur.Revision()); uerr == nil {
+			if rev, uerr := kv.Update(ctx, key, val, cur.Revision()); uerr == nil {
 				revp.Store(rev)
 			} else {
 				e.log.Printf("lease refresh: %v (will retry)", uerr)
@@ -1017,7 +1132,7 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 		e.log.Printf("lease check: %v (will retry)", gerr)
 		return nil
 	}
-	rev, cerr := e.leaseKV.Create(ctx, key, val)
+	rev, cerr := kv.Create(ctx, key, val)
 	if cerr == nil {
 		revp.Store(rev)
 		return nil
@@ -1027,7 +1142,7 @@ func (e *Endpoint) refreshKey(ctx context.Context, key string, revp *atomic.Uint
 		return nil
 	}
 	lost := &LeaseLostError{Key: key}
-	if cur, gerr := e.leaseKV.Get(ctx, key); gerr == nil {
+	if cur, gerr := kv.Get(ctx, key); gerr == nil {
 		var lv leaseValue
 		if json.Unmarshal(cur.Value(), &lv) == nil {
 			if lv.Instance == e.instance {
@@ -1107,6 +1222,40 @@ func (e *Endpoint) Down() bool { return read(e.down).down }
 func (e *Endpoint) ConnState() (down bool, reconnects uint64) {
 	s := read(e.down)
 	return s.down, s.reconnects
+}
+
+// NameLost reports that the name TakeName took is lost; KeepName returns why, once.
+func (e *Endpoint) NameLost() bool { return e.leaseGone.Load() }
+
+// ClientState asks the NATS client whether the connection is up and how often it was made anew. Unlike ConnState it
+// does not lag behind the callbacks, but it can wait for the client, which holds its lock while it connects.
+func (e *Endpoint) ClientState() (up bool, reconnects uint64) {
+	up = e.nc.Status() == nats.CONNECTED // first: a connection made anew after it is then counted
+	return up, e.nc.Stats().Reconnects
+}
+
+// KeepName is for a holder of the name that does not Run: it keeps the directory current until ctx ends (nil) or the name
+// is lost (why, as Run returns it). Call it after TakeName has returned. Only one of Run and KeepName may be used, one
+// call at a time; DropName may not run beside it. A loss is returned at once, while the directory poller, told to end,
+// may still be running.
+func (e *Endpoint) KeepName(ctx context.Context) error {
+	lost := e.leaseLost
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	polled := make(chan struct{})
+	every := DirectoryPoll // read here, as in Run
+	go func() { e.pollDirectory(ctx, every); close(polled) }()
+	select {
+	case <-ctx.Done():
+		// The poller may be stuck in a log line on a terminal that blocks: it is not waited for without limit.
+		select {
+		case <-polled:
+		case <-time.After(leaseStopWait):
+		}
+		return nil
+	case err := <-lost:
+		return err // not waited for: the caller stops answering for the name
+	}
 }
 
 // Disconnected is why the connection is down: nil while it is up or no reason is known. With IgnoreAuthErrorAbort it

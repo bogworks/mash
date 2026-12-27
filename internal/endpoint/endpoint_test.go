@@ -457,16 +457,16 @@ func TestLeaseRefreshAfterLostReply(t *testing.T) {
 	if _, err := kv.Put(context.Background(), tkey("a"), []byte(mine)); err != nil { // the "lost" update
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatalf("own entry treated as lost: %v", err)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatalf("refresh after adopting the revision: %v", err)
 	}
 	if _, err := kv.Put(context.Background(), tkey("a"), []byte(`{"instance_id":"someone-else"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.refreshLease(context.Background()); err == nil || !strings.Contains(err.Error(), "lost the lease") {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err == nil || !strings.Contains(err.Error(), "lost the lease") {
 		t.Fatalf("a lease held by another instance must be reported lost: %v", err)
 	}
 }
@@ -533,7 +533,7 @@ func TestLeaseRefreshTransportErrorIsNotLoss(t *testing.T) {
 	f.e.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := ep.refreshLease(ctx); err != nil {
+	if err := ep.refreshLease(ctx, ep.leaseKV); err != nil {
 		t.Fatalf("a transport failure was reported as a lost lease: %v", err)
 	}
 }
@@ -853,7 +853,7 @@ func TestLeaseCarriesTheLaunchToken(t *testing.T) {
 	if lv := read("a"); lv.LaunchToken != "tok-1.A" || lv.PID != fmt.Sprint(os.Getpid()) {
 		t.Fatalf("lease %+v", lv)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := read("a"); lv.LaunchToken != "tok-1.A" {
@@ -1088,7 +1088,7 @@ func TestDeprovisionedLiveSessionDoesNotRetakeTheLease(t *testing.T) {
 	if err := f.adm.Deprovision(context.Background(), taddr("a")); err != nil {
 		t.Fatal(err)
 	}
-	err = ep.refreshLease(context.Background())
+	err = ep.refreshLease(context.Background(), ep.leaseKV)
 	if !errors.Is(err, ErrDeprovisioned) {
 		t.Fatalf("refresh after deprovision: %v, want ErrDeprovisioned", err)
 	}
@@ -1293,7 +1293,7 @@ func TestLeaseCarriesVersionAndCommit(t *testing.T) {
 	if lv := read(); lv.Version != "9.8.7" || lv.Commit != "abc123" {
 		t.Fatalf("lease %+v", lv)
 	}
-	if err := ep.refreshLease(context.Background()); err != nil {
+	if err := ep.refreshLease(context.Background(), ep.leaseKV); err != nil {
 		t.Fatal(err)
 	}
 	if lv := read(); lv.Version != "9.8.7" || lv.Commit != "abc123" {
@@ -1334,4 +1334,87 @@ func waitText(t *testing.T, ev *events, wants ...string) string {
 		return true
 	})
 	return got
+}
+
+// failLeaseKV fails every Update, after before has run; with readFails every Get after the first Update fails too.
+type failLeaseKV struct {
+	jetstream.KeyValue
+	before    func()
+	readFails bool
+	updates   *int
+}
+
+var errUpdateLost, errReadLost = errors.New("no reply to the write"), errors.New("no reply to the read")
+
+func (k failLeaseKV) Update(context.Context, string, []byte, uint64) (uint64, error) {
+	*k.updates++
+	if k.before != nil {
+		k.before()
+	}
+	return 0, errUpdateLost
+}
+
+func (k failLeaseKV) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	if k.readFails && *k.updates > 0 {
+		return nil, errReadLost
+	}
+	return k.KeyValue.Get(ctx, key)
+}
+
+// The endpoint's own leftover lease that cannot be taken back is not held by another: the error is what failed. Another
+// holder found on the second read is still "held".
+func TestTakeLeaseOwnLeaseNotTakenBackIsNotHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		readFails, other bool
+		want             error // nil: held
+		updates          int
+	}{
+		{"the write fails twice", false, false, errUpdateLost, 2},
+		{"the read again fails", true, false, errReadLost, 1},
+		{"another holds it at the second read", false, true, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "a")
+			ctx := context.Background()
+			e, err := OpenClient(ctx, f.cfg("a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.nc.Close()
+			admin := putLeaseKV(t, f)
+			if _, err := admin.Put(ctx, tkey("a"), e.leaseAt(time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			e.leaseMayBeStored = true
+			kv, err := e.js.KeyValue(ctx, store.LeaseBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updates := 0
+			fail := failLeaseKV{KeyValue: kv, readFails: tc.readFails, updates: &updates}
+			if tc.other {
+				fail.before = func() {
+					other := []byte(`{"instance":"other","host":"elsewhere","pid":"1"}`)
+					if _, err := admin.Put(ctx, tkey("a"), other); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			e.hold = holdProbe{kv: fail}
+			err = e.takeLease(ctx)
+			var held *LeaseHeldError
+			switch {
+			case tc.want == nil:
+				if !errors.As(err, &held) || held.Host != "elsewhere" {
+					t.Errorf("got %v, want held by the other", err)
+				}
+			case errors.As(err, &held) || !errors.Is(err, tc.want) || !strings.HasPrefix(err.Error(), "mash: lease: "):
+				t.Errorf("got %v, want mash: lease: %v", err, tc.want)
+			}
+			if updates != tc.updates {
+				t.Errorf("%d updates, want %d", updates, tc.updates)
+			}
+		})
+	}
 }

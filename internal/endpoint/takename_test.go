@@ -344,3 +344,125 @@ func TestTakeNameAsTheSameSession(t *testing.T) {
 	}
 	wantHolds(t, f, e)
 }
+
+// A program that gives no identity, or that finds a holder that gave none, never takes the name over, and neither does
+// one whose parent cannot be read. The identities are fixed ones: the two have the same parent, as two programs under
+// one session do, except where it is unknown.
+func TestTakeNameNeverTakesFromALivingHolder(t *testing.T) {
+	for _, session := range []string{"sess-1", ""} {
+		id := SessionIdent{PPID: "4242", PStart: "1", Session: session}
+		unknown := SessionIdent{Session: session} // what ParentSession gives when the parent cannot be read
+		none := SessionIdent{}
+		for _, tc := range []struct {
+			name          string
+			first, second *SessionIdent // nil: TakeName
+		}{
+			{"neither gives one", nil, nil},
+			{"the holder gave one", &id, nil},
+			{"the second gives one", nil, &id},
+			{"the holder gave an empty one", &none, &id},
+			{"neither could read its parent", &unknown, &unknown},
+		} {
+			t.Run(tc.name+", session "+session, func(t *testing.T) {
+				f := newFixture(t, "a")
+				take := func(e *Endpoint, who *SessionIdent) error {
+					if who == nil {
+						return e.TakeName(context.Background())
+					}
+					return e.TakeNameAs(context.Background(), *who)
+				}
+				first, second := f.client(t, "a"), f.client(t, "a")
+				if err := take(first, tc.first); err != nil {
+					t.Fatal(err)
+				}
+				var held *LeaseHeldError
+				if err := take(second, tc.second); !errors.As(err, &held) || held.SameSession {
+					t.Fatalf("the second: %v", err)
+				}
+				wantHolds(t, f, first)
+			})
+		}
+	}
+}
+
+// endingKV ends the context once the server has answered the lease write.
+type endingKV struct {
+	jetstream.KeyValue
+	end context.CancelFunc
+}
+
+func (k endingKV) Create(ctx context.Context, key string, v []byte, o ...jetstream.KVCreateOpt) (uint64, error) {
+	defer k.end()
+	return k.KeyValue.Create(ctx, key, v, o...)
+}
+
+// An endpoint that adopted the holder's instance is refused the name, so it cannot delete that lease as its own.
+func TestTakeNameAfterAdoptLaunchInstance(t *testing.T) {
+	for _, when := range []string{"live", "ended before", "ends during the write"} {
+		t.Run(when, func(t *testing.T) {
+			f := newFixture(t, "a")
+			cfg := f.cfg("a")
+			cfg.LaunchToken = "launch-1"
+			holder, err := Open(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(holder.Close)
+			e, err := OpenClient(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e.Close)
+			if err := e.AdoptLaunchInstance(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			switch when {
+			case "ended before":
+				cancel()
+			case "ends during the write":
+				e.js = wrapKVJS{e.js, func(kv jetstream.KeyValue) jetstream.KeyValue { return endingKV{kv, cancel} }}
+			}
+			err = e.TakeName(ctx)
+			wantHolds(t, f, holder)
+			if err == nil || !strings.Contains(err.Error(), "cannot take the name") {
+				t.Fatalf("TakeName: %v", err)
+			}
+		})
+	}
+}
+
+// The lease read at open is from before the name was taken or given back, and OwnLease does not answer with it.
+func TestOwnLeaseAfterTakeNameAndDropName(t *testing.T) {
+	f := newFixture(t, "a")
+	open := func() *Endpoint {
+		e, err := OpenClientWith(context.Background(), f.cfg("a"), ClientOptions{Lease: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(e.Close)
+		return e
+	}
+	e := open() // reads that nobody holds the name
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := e.OwnLease(context.Background()); !ok || !info.Ours {
+		t.Errorf("after TakeName: %+v %v", info, ok)
+	}
+	e.DropName()
+	holder, err := Open(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e = open() // reads the holder's lease
+	holder.Close()
+	if err := e.TakeName(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.DropName()
+	if info, ok := e.OwnLease(context.Background()); ok {
+		t.Fatalf("after DropName: %+v", info)
+	}
+}

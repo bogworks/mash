@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	agents "github.com/bogworks/synadia-agents.go"
 	"github.com/nats-io/nats.go"
@@ -18,11 +19,23 @@ import (
 // mayHaveIt ends the text of an Ask that failed after the prompt was published.
 const mayHaveIt = "; the other side may have got the prompt"
 
-// lostError is a discovery whose answers were lost with the connection, with no time to ask again.
-type lostError struct{ err error }
+// lostError is a discovery whose answers were lost with the connection; why says why it was not asked again.
+type lostError struct {
+	why string
+	err error
+}
 
 func (e *lostError) Error() string { return e.err.Error() }
 func (e *lostError) Unwrap() error { return e.err }
+
+// cutError is a published prompt during which the connection was lost; err is what Prompt returned, nil included.
+type cutError struct{ err error }
+
+func (e *cutError) Error() string {
+	return "the connection was lost during the prompt"
+}
+
+func (e *cutError) Unwrap() error { return e.err }
 
 // unreadError is a directory record of the recipient that could not be read: nothing was published.
 type unreadError struct{ err error }
@@ -109,7 +122,7 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	}
 	type found struct {
 		subject string
-		lost    bool
+		lost    string
 		err     error
 	}
 	r, ok := beside(ctx, func() found {
@@ -125,22 +138,74 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	if !ok {
 		return &endpoint.PromptUnsentError{Err: ctx.Err()}
 	}
-	if r.lost && !errors.Is(ctx.Err(), context.Canceled) {
-		return &lostError{r.err}
+	if r.lost != "" && !errors.Is(ctx.Err(), context.Canceled) {
+		return &lostError{r.lost, r.err}
 	}
 	if r.err != nil {
 		return r.err
 	}
 	ended := ctx.Err()
-	err, ok = beside(ctx, func() error { return e.ep.Prompt(ctx, r.subject, text, answer) })
+	type prompted struct {
+		was uint64
+		err error
+	}
+	_, before := e.ep.ConnState()
+	// The client is asked, as the count of ConnState can lag behind: its callbacks may be held up in a log line.
+	p, ok := beside(ctx, func() prompted {
+		_, was := e.ep.ClientState()
+		return prompted{was, e.ep.Prompt(ctx, r.subject, text, answer)}
+	})
+	err = p.err
+	var cut bool
 	switch {
 	case !ok && ended != nil:
 		return &endpoint.PromptUnsentError{Err: ended}
 	case !ok:
 		// Whether the prompt was published is not known.
-		return &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
+		err = &endpoint.PromptSilentError{Err: ctx.Err(), Ctx: ctx.Err()}
+		down, after := e.ep.ConnState()
+		cut = down || after != before
+	default:
+		cut = e.cutSince(ctx, before, p.was, err)
+	}
+	// Prompt returns nil or a PromptSilentError once it has published. Pieces of the answer may have gone with a lost
+	// connection, also when Prompt saw the end. No second prompt. A whole answer after whose last piece the connection
+	// was made anew at once cannot be told apart from one with a piece missing. With no new connection, an end that
+	// Prompt saw means every piece came, although the connection may be down by now.
+	var silent *endpoint.PromptSilentError
+	if cut && (err == nil || errors.As(err, &silent)) {
+		return &cutError{err}
 	}
 	return err
+}
+
+// askedAfterWait is how long the NATS client has to say, after a prompt, whether the connection was lost during it.
+const askedAfterWait = 2 * time.Second
+
+// cutSince is whether the connection was lost during a prompt that ended with err; before and was are the counts of
+// ConnState and ClientState from before it. The client is asked apart from the prompt, and not for long: it holds its
+// lock while it dials, and what Prompt returned must not be lost with that wait. Then ConnState has to do.
+func (e *Endpoint) cutSince(ctx context.Context, before, was uint64, err error) bool {
+	ctx, cancel := context.WithTimeout(ctx, askedAfterWait)
+	defer cancel()
+	type state struct {
+		up  bool
+		now uint64
+	}
+	s, ok := beside(ctx, func() state {
+		if e.beforeAskedAfter != nil {
+			e.beforeAskedAfter()
+		}
+		up, now := e.ep.ClientState()
+		return state{up, now}
+	})
+	// The connection was made anew, or it is down and the prompt failed.
+	lost := func(down bool, before, after uint64) bool { return after != before || down && err != nil }
+	if ok {
+		return lost(!s.up, was, s.now)
+	}
+	down, after := e.ep.ConnState()
+	return lost(down, before, after)
 }
 
 // askError is err, from the core's discovery or prompt of to, as Ask returns it.
@@ -151,9 +216,11 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 	var unread *unreadError
 	var unsent *endpoint.PromptUnsentError
 	var lost *lostError
+	var cut *cutError
 	sent := ""
 	errors.As(err, &offline)
-	if errors.As(err, &silent) {
+	errors.As(err, &cut) // by itself: a cutError may wrap a PromptSilentError, and both are looked for
+	if errors.As(err, &silent) || cut != nil {
 		sent = mayHaveIt
 	}
 	switch {
@@ -166,6 +233,18 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		}
 		return &apiError{text: "mash: " + to + " refused the prompt: " + config.Clean(refused.Code) + " " +
 			config.Clean(refused.Desc), kind: kind, cause: err}
+	case cut != nil:
+		missing := "; part of the answer may be missing" + sent
+		cause := errors.Join(err, ctx.Err(), nats.ErrDisconnected)
+		if why := e.ep.Disconnected(); why != nil && saysWhatToDo(why) {
+			out := apiErr(why)
+			if a, ok := out.(*apiError); ok {
+				a.text, a.cause = a.text+missing, errors.Join(a.cause, cause)
+			}
+			return out
+		}
+		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask waited for the answer of " +
+			to + missing, kind: ErrUnreachable, cause: cause}
 	case e.ep.Down():
 		out := e.downDuring(err)
 		if a, ok := out.(*apiError); ok {
@@ -174,7 +253,7 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 		return out
 	case errors.As(err, &lost):
 		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask looked for " + to +
-			", and there was no time to ask again", kind: ErrUnreachable,
+			", and " + lost.why, kind: ErrUnreachable,
 			cause: errors.Join(err, ctx.Err(), nats.ErrDisconnected)}
 	case ctx.Err() != nil && (silent != nil || offline != nil || errors.As(err, &unread) || errors.As(err, &unsent)):
 		what := "the context ended while Ask looked for " + to

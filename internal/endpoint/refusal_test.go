@@ -410,6 +410,46 @@ func TestFailedBarrierNeverReportsDefiniteRefusal(t *testing.T) {
 	}
 }
 
+// A failed barrier keeps the dirty mark: the next send runs it again, and the violation from before arrives during it.
+func TestFailedBarrierKeepsTheMark(t *testing.T) {
+	r := newRefusals()
+	const subj = "a.b"
+	flushes, fail := 0, true
+	r.flush = func(context.Context) error {
+		flushes++
+		if fail {
+			return errors.New("flush failed")
+		}
+		r.note(violation(subj))
+		return nil
+	}
+	r.markDirty(subj)
+	begin := func() <-chan struct{} {
+		t.Helper()
+		ch, rel, err := r.begin(context.Background(), subj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel(true)
+		return ch
+	}
+	begin()
+	if flushes != 1 || r.dirty[subj] != 1 {
+		t.Fatalf("after a failed barrier: %d flushes, %d marks, want 1 and 1", flushes, r.dirty[subj])
+	}
+	fail = false
+	if signalled(begin()) {
+		t.Fatal("a violation from before the barrier refused the next send")
+	}
+	if flushes != 2 || r.dirty[subj] != 0 {
+		t.Fatalf("after a barrier that succeeds: %d flushes, %d marks, want 2 and 0", flushes, r.dirty[subj])
+	}
+	begin()
+	if flushes != 2 {
+		t.Fatalf("%d flushes with no mark, want 2", flushes)
+	}
+}
+
 // A send that ended by ack, or by a definite refusal, leaves nothing in flight: no barrier follows.
 func TestSettledSendsDoNotMarkDirty(t *testing.T) {
 	f := newFixture(t, "ok", "denied")

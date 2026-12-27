@@ -130,6 +130,33 @@ func TestOpenTimeouts(t *testing.T) {
 	}
 }
 
+// files is every file and directory under roots, with its mode and content.
+func files(t *testing.T, roots ...string) (out []string) {
+	t.Helper()
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			var body []byte
+			if !entry.IsDir() {
+				body, err = os.ReadFile(p)
+			}
+			// A hash: a failure must not print what a credentials file holds.
+			out = append(out, fmt.Sprintf("%s %v %x", p, info.Mode(), sha256.Sum256(body)))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
 // The options from the environment carry the name rule, and opening writes no file.
 func TestOpenFromEnv(t *testing.T) {
 	d := start(t, testenv.Options{})
@@ -146,35 +173,11 @@ func TestOpenFromEnv(t *testing.T) {
 	t.Setenv("MASH_SERVER", d.env.URL)
 	t.Setenv("MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION", "1")
 
-	files := func() (out []string) {
-		for _, root := range []string{home, state, cwd} {
-			err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				info, err := entry.Info()
-				if err != nil {
-					return err
-				}
-				var body []byte
-				if !entry.IsDir() {
-					body, err = os.ReadFile(p)
-				}
-				// A hash: a failure must not print what a credentials file holds.
-				out = append(out, fmt.Sprintf("%s %v %x", p, info.Mode(), sha256.Sum256(body)))
-				return err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		return out
-	}
-	before := files()
+	before := files(t, home, state, cwd)
 	if err := openOK(t, fromEnv(t)).Close(); err != nil {
 		t.Fatal(err)
 	}
-	if after := files(); !reflect.DeepEqual(before, after) {
+	if after := files(t, home, state, cwd); !reflect.DeepEqual(before, after) {
 		t.Errorf("files before:\n%v\nafter:\n%v", before, after)
 	}
 
