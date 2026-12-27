@@ -144,7 +144,8 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 func (e *Endpoint) Hold(ctx context.Context) error { return e.serve(ctx, "", e.hold) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox. The asker of a live
-// prompt that was not answered, also one that NextPrompt returned, gets an error.
+// prompt that was not answered, also one that NextPrompt returned, gets an error. Close waits as long as the program's
+// own Options.Log blocks.
 func (e *Endpoint) Close() error {
 	e.closed.Store(true)
 	e.closing.Do(e.close) // Do also makes a second caller wait until the first is through
