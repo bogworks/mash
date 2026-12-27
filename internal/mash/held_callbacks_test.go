@@ -68,9 +68,16 @@ func TestWhoAndAskAfterAReconnectWithTheCallbacksHeld(t *testing.T) {
 	}
 }
 
-// The same between two pieces of an answer: the end comes, a piece is gone, and no callback says so.
+// The same between two pieces of an answer: the end comes, a piece is gone, and no callback says so. The client, asked
+// afterwards, says so, or does not answer.
 func TestAskConnectionLostWithTheCallbacksHeld(t *testing.T) {
 	t.Parallel()
+	t.Run("the client answers", func(t *testing.T) { lostWithTheCallbacksHeld(t, false) })
+	t.Run("the client does not answer", func(t *testing.T) { lostWithTheCallbacksHeld(t, true) })
+}
+
+func lostWithTheCallbacksHeld(t *testing.T, silent bool) {
+	t.Helper()
 	d := start(t, testenv.Options{})
 	a, _ := d.add(t, alice)
 	b, _ := d.add(t, peer)
@@ -86,6 +93,11 @@ func TestAskConnectionLostWithTheCallbacksHeld(t *testing.T) {
 	a.Servers, a.Log = []string{g.url}, slog.New(held)
 	e := openOK(t, a)
 	holdCallbacks(t, e, held)
+	if silent {
+		open := make(chan struct{})
+		t.Cleanup(func() { close(open) })
+		e.beforeAskedAfter = func() { <-open }
+	}
 	type res struct {
 		answer string
 		err    error

@@ -162,6 +162,66 @@ error: cannot write into ~/.config/mash: permission denied; nothing was installe
 hint: mash doctor
 ```
 
+### A rewritten config.json is backed up
+
+Stream: stderr. Exit code: 0.
+
+```text
+backed up
+  /home/ada/.config/mash/config.json
+  to
+  /home/ada/.config/mash/config.json.bak.20261224T120000Z
+```
+
+### --replace saves the old creds
+
+Stream: stderr. Exit code: 0.
+
+```text
+backed up
+  /home/ada/.config/mash/acme.demo.bob.creds
+  to
+  /home/ada/.config/mash/acme.demo.bob.creds.bak.20261224T120000Z
+```
+
+### --replace over a private key
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: ~/.config/mash/acme.demo.bob.creds already exists
+```
+
+### Creds that cannot be read
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: cannot read ~/.config/mash/acme.demo.bob.creds: permission denied;
+       nothing was changed
+hint: mv -n /home/ada/.config/mash/acme.demo.bob.creds /home/ada/.config/mash/acme.demo.bob.creds.old && mash join acme.demo.bob.join --replace
+```
+
+### Another writer holds the creds lock
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: ~/.config/mash/acme.demo.bob.creds is locked by another writer;
+       nothing was changed
+hint: mash join acme.demo.bob.join --replace
+```
+
+### A file of the folder is a link that leads nowhere
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: cannot read ~/.config/mash/config.json: a link to a missing file;
+       nothing was changed
+hint: mash doctor
+```
+
 ### Could not finish and could not undo
 
 Stream: stderr. Exit code: 1.
@@ -211,9 +271,21 @@ machine by any route they trust. There, 'mash join acme.demo.bob.join' copies
 its three parts into the configuration folder: the server address or
 addresses, the certificate authority's certificate if the server uses its own,
 and a NATS creds file (a user JWT and its seed). After that, mash status
-works. When the endpoint made its own key, the join file holds no seed and
---key supplies it. Planned: a way for mash join to ask to join and wait for
-approval. THE JOIN FILE is JSON, written with mode 600, with these fields:
+works. A config.json that join rewrites, and creds that --replace replaces,
+are first saved beside the file as &lt;name&gt;.bak.&lt;time&gt; (mode 0600),
+and standard error says 'backed up PATH to PATH.bak.TIME'. --replace with the
+creds already installed writes and saves nothing, and a join that fails leaves
+the files as they were and no backup. --replace holds the creds lock that a
+renewal takes, and changes nothing when another writer holds it. Creds that
+cannot be read are refused and nothing is changed; the hint moves the file
+aside and runs the join again. A config.json or ca.pem that is a link to a
+missing file stops the join too. --replace never replaces a private key that
+is not in a creds or join file: where the creds file holds one, join says PATH
+already exists and changes nothing. A file with a creds file's user JWT block
+counts as a creds file, also when the JWT no longer decodes: it is backed up,
+then replaced. When the endpoint made its own key, the join file holds no seed
+and --key supplies it. Planned: a way for mash join to ask to join and wait
+for approval. THE JOIN FILE is JSON, written with mode 600, with these fields:
 "mash_join": 1 (the format's version); "address"; "servers": a list of
 addresses; "ca": the certificate authority's certificate as PEM text, or null;
 and either "creds": the whole text of a NATS creds file, or, when the endpoint

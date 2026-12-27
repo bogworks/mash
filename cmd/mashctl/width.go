@@ -10,7 +10,6 @@ import (
 
 	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
-	"github.com/bogworks/mash/internal/echo"
 )
 
 // Nothing a person reads passes 80 columns (standing order 18). A message that names a file or a folder keeps a
@@ -111,16 +110,8 @@ func headlined(err error, paths ...string) error {
 	return err
 }
 
-// noteBackup says on stderr that the file at path was saved as bak (decision 330): on one line, or, when that passes 80
-// columns, with each path on a line of its own.
-func noteBackup(w io.Writer, path, bak string) {
-	path, bak = echo.Path(path), echo.Path(bak)
-	line := "backed up " + path + " to " + bak
-	if cellwidth.String(line) > cliframe.FoldWidth {
-		line = "backed up\n  " + path + "\n  to\n  " + bak
-	}
-	fmt.Fprintln(w, line)
-}
+// noteBackup is cliframe.NoteBackup, the line mash join prints too.
+func noteBackup(w io.Writer, path, bak string) { cliframe.NoteBackup(w, path, bak) }
 
 // foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address of 40 terminal cells or
 // more) stands alone on the first line, with the body folded below it, indented two spaces.

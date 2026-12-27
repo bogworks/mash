@@ -78,15 +78,25 @@ func (e *Endpoint) ReloadRecipient(ctx context.Context, arg string) error {
 	if !validDirectoryKey(key) || e.checkKey(pointPromptRecipient, key) != nil {
 		return nil // DiscoverRecipient says why
 	}
-	e.mu.RLock()
-	was := e.dirRev[key]
-	e.mu.RUnlock()
-	r := e.fetchRecord(ctx, key)
-	if errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted) {
-		e.dropRecord(key, was, r.rev)
+	var r recordResult
+	gone := false
+	open := e.readAgain([]string{key}, func(_ []string, seen uint64) []string {
+		e.mu.RLock()
+		was := e.dirRev[key]
+		e.mu.RUnlock()
+		r = e.fetchRecord(ctx, key)
+		if gone = errors.Is(r.err, jetstream.ErrKeyNotFound) || errors.Is(r.err, jetstream.ErrKeyDeleted); gone {
+			e.dropRecord(key, was, r.rev)
+			return nil
+		}
+		return e.learnAfter(map[string]recordResult{key: r}, seen)
+	})
+	if gone {
 		return &NoEndpointError{Name: sap.Display(key)}
 	}
-	e.learn(map[string]recordResult{key: r})
+	if len(open) > 0 {
+		return changedWhileRead(key)
+	}
 	if r.err != nil {
 		return fmt.Errorf("mash: looking up %q: %w", sap.Display(key), r.err)
 	}
@@ -125,6 +135,10 @@ func (e *Endpoint) rereadRecipient(ctx context.Context, key string, prev uint64)
 	if _, ok := e.dir[key]; ok && e.dirRev[key] >= r.rev {
 		return nil // a concurrent read installed a record at least as new: it stays
 	}
+	return changedWhileRead(key)
+}
+
+func changedWhileRead(key string) error {
 	return fmt.Errorf("mash: looking up %q: the directory record changed while it was read; try again", sap.Display(key))
 }
 
