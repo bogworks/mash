@@ -165,7 +165,12 @@ func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
 		g.send("mail")
 	}
 	g.waiting(p, pullMessages-1) // nothing more is asked for
-	between.Store(0)             // each was read once, to be judged
+	untilWithin(t, 10*time.Second, "a look to the end", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.looked == pullMessages+1 && !p.r.looking
+	}, p.log.String)
+	between.Store(0) // each was read to be judged, and by the first look
 	untilWithin(t, 10*time.Second, "read again at several ticks",
 		func() bool { return first.Load() >= 3 }, p.log.String)
 	appear()
@@ -228,6 +233,79 @@ func TestReceiveCredentialFoundByTheLookRetried(t *testing.T) {
 		return len(p.r.renewals) == 0 && p.r.looked == renewal+more && !p.r.looking
 	}, p.log.String)
 	g.wantUnconfirmed(renewal + more)
+}
+
+// A renewal that an earlier program gave back with a delay, and that lies below mail delivered since, is installed
+// long before the server sends it again.
+func TestReceiveCredentialGivenBackEarlier(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	tok := g.f.e.Reissue(t, g.f.creds["a"], tdot("a"), credIat(t, g.f.creds["a"])+5)
+	g.f.mailCredential(t, "a", tok)
+	cons, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := cons.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.NakWithDelay(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for range pullMessages {
+		g.send("newer")
+	}
+	p := g.hold()
+	g.waiting(p, pullMessages) // nothing more is asked for
+	untilWithin(t, 10*time.Second, "the renewal installed",
+		func() bool { return holdsCredential(g.f.creds["a"], tok) }, p.log.String)
+}
+
+// With as many held as the server leaves unconfirmed, Fetch returns none at once, also when the mailbox dropped one of
+// them and the server has no room by its own count.
+func TestReceiveFetchAtTheLimitAfterADrop(t *testing.T) {
+	g := newRig(t, 0)
+	g.limit(3)
+	for _, body := range []string{"gone", "kept", "delayed"} {
+		g.send(body)
+	}
+	c, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent []jetstream.Msg
+	for range 3 {
+		m, err := c.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent = append(sent, m)
+	}
+	// The third keeps one of the server's three places, and is never with the program.
+	for i, d := range []time.Duration{300 * time.Millisecond, 300 * time.Millisecond, time.Minute} {
+		if err := sent[i].NakWithDelay(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := g.hold()
+	g.next(p, 1)
+	kept := g.next(p, 2)
+	for range 3 {
+		g.send("more")
+	}
+	g.keepNewest(5) // #1 is dropped
+	g.next(p, 4)    // the third the program holds
+	start := time.Now()
+	got, err := p.r.Fetch(ctxFor(t, 15*time.Second), 10)
+	if d := time.Since(start); err != nil || len(got) != 0 || d > 10*time.Second {
+		t.Fatalf("Fetch at the limit: %d mails, %v after %v; want none, at once\nlog:\n%s", len(got), err, d, p.log)
+	}
+	g.confirm(p, kept)
+	got, err = p.r.Fetch(ctxFor(t, 10*time.Second), 1)
+	if err != nil || len(got) != 1 || got[0].Mail.Seq != 5 {
+		t.Fatalf("Fetch after a confirm: %d mails, %v; want #5\nlog:\n%s", len(got), err, p.log)
+	}
 }
 
 // Handed-back mail that the mailbox dropped does not fill the consumer for Fetch.

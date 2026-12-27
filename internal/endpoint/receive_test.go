@@ -1587,19 +1587,22 @@ func TestReceiveFetchInStreamOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.NakWithDelay(5 * time.Second); err != nil {
-		t.Fatal(err)
-	}
 	for range n {
 		g.send("newer")
 	}
 	p := g.hold()
-	untilWithin(t, 15*time.Second, "the newer mail waiting", func() bool {
-		p.r.mu.Lock()
-		defer p.r.mu.Unlock()
-		return len(p.r.waiting) >= n // the late one may be back already
-	}, nil)
-	got, err := p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
+	g.waiting(p, n) // the late one is not answered yet, so the server does not send it again
+	var got []*Received
+	fetched := make(chan struct{})
+	go func() {
+		defer close(fetched)
+		got, err = p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
+	}()
+	untilWithin(t, 15*time.Second, "newer mail taken", func() bool { return p.r.Held() > 0 }, p.log.String)
+	if e := m.Nak(); e != nil { // now it comes, after newer mail was taken
+		t.Error(e)
+	}
+	<-fetched
 	if err != nil || len(got) != n+1 {
 		t.Fatalf("Fetch: %d, %v", len(got), err)
 	}

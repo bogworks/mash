@@ -126,10 +126,8 @@ type Receiver struct {
 	gap     uint64 // consumer sequence of the newest delivery that skipped one, not yet known to be ours; 0: none
 	limit   int    // the consumer's MaxAckPending, as last read; 0 or less: none
 	first   uint64 // the mailbox's oldest sequence, as last read; 0: not read
-	// high is the highest stream sequence delivered here, looked how far lookForCredential has read, looking that one
-	// is under way.
-	high, looked uint64
-	looking      bool
+	looked  uint64 // how far lookForCredential has read
+	looking bool   // one look is under way
 }
 
 // beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
@@ -628,7 +626,6 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 			r.gap = meta.Sequence.Consumer
 		}
 		r.top = max(r.top, meta.Sequence.Consumer) // counted before judging
-		r.high = max(r.high, meta.Sequence.Stream)
 		if r.err != nil {
 			r.mu.Unlock()
 			_ = m.Nak()
@@ -771,8 +768,11 @@ func (r *Receiver) current() bool {
 // takeableLocked is whether mail waits and the program has fewer than the server leaves unconfirmed at most. More can
 // arrive when the mailbox dropped one that is unconfirmed.
 func (r *Receiver) takeableLocked() bool {
-	return len(r.waiting) > 0 && (r.limit <= 0 || r.open-len(r.waiting) < r.limit)
+	return len(r.waiting) > 0 && !r.holdsLimitLocked()
 }
+
+// holdsLimitLocked is whether the program has as many as the server leaves unconfirmed at most.
+func (r *Receiver) holdsLimitLocked() bool { return r.limit > 0 && r.open-len(r.waiting) >= r.limit }
 
 // Held is how many mails are with the program: taken and not confirmed (tests).
 func (r *Receiver) Held() int {
@@ -884,12 +884,12 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 }
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first within one call: a mail that is being
-// sent again can come in a later call than a newer one. It returns none when nothing waits, or when the server sends
-// no more until a mail is confirmed. A mail that cannot be checked, because its sender cannot be looked up or it cannot
-// be read back, is left out (Fetch waits for its second try if that is near): it is tried again by itself, the log
-// names it (one line a minute for each sender), and it comes with a later call once it can be checked. An error means
-// that no mail was taken. Once the receiver has ended it is that error, also after some were taken: the server has
-// those again. The end of ctx alone leaves them.
+// sent again can come in a later call than a newer one. It returns none when nothing waits, when the server sends no
+// more until a mail is confirmed, or when the program holds as many as the server leaves unconfirmed. A mail that
+// cannot be checked, because its sender cannot be looked up or it cannot be read back, is left out (Fetch waits for its
+// second try if that is near): it is tried again by itself, the log names it (one line a minute for each sender), and
+// it comes with a later call once it can be checked. An error means that no mail was taken. Once the receiver has
+// ended it is that error, also after some were taken: the server has those again. The end of ctx alone leaves them.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
 	err := r.failedLocked()
@@ -988,7 +988,7 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		changed, err := r.changed, r.failedLocked()
 		// All is here: as many as the server had unacknowledged or pending. Full: the server sends no more.
 		all := counted && open+r.judged-judged >= unconfirmed
-		full := r.fullLocked()
+		full, held := r.fullLocked(), r.holdsLimitLocked()
 		// Or enough for max, or so much that the pull loop, which counts it, would soon ask for no more.
 		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
 		r.mu.Unlock()
@@ -996,12 +996,15 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 			return answer(err)
 		}
 		// Not before: what the server sends again may come out of order, and the oldest goes first.
-		if all || full || enough {
+		if all || full || held || enough {
 			blocked, err := drain()
 			if err != nil {
 				return answer(err)
 			}
-			if len(got) >= max || (all || full) && !blocked {
+			r.mu.Lock()
+			held = r.holdsLimitLocked() // the drain may have taken the last one it may
+			r.mu.Unlock()
+			if len(got) >= max || (all || full || held) && !blocked {
 				return answer(nil)
 			}
 		}
@@ -1211,8 +1214,9 @@ func (r *Receiver) lookForCredential() {
 	}
 	r.looking = true
 	r.wg.Add(1)
-	// What was delivered has been handled, and what was read here need not be read again.
-	go r.look(slices.Sorted(maps.Keys(r.renewals)), max(r.high, r.looked))
+	// From the ack floor: a delivery above it may have been given back, to us or an earlier program, and not come again.
+	// What was read here need not be read again.
+	go r.look(slices.Sorted(maps.Keys(r.renewals)), max(r.floor, r.looked))
 }
 
 // look reads the deliveries at again, then the mail stored after the sequence after, for a credential delivery, and
