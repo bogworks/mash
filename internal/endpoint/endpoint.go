@@ -121,6 +121,8 @@ type Endpoint struct {
 	refusedStream atomic.Pointer[string]
 	// inboxID is the identity of the inbox stream the last read of it saw (inbox); toMail checks recorded refusals against it.
 	inboxID atomic.Pointer[string]
+	// judging is serve's record of what it has judged (refuse.go), guarded by refusedMu.
+	judging judging
 	// refusedHook, when set (tests), runs in serve's handler after a refusal is recorded and before it is acknowledged.
 	refusedHook func()
 	// firstSeqFn, when set, stands for the inbox stream's first sequence (tests); nil reads it from the stream.
@@ -193,7 +195,8 @@ type Endpoint struct {
 	// It counts only while the S5 hook is set (s5hook.go).
 	notVerified atomic.Int64
 	service     *service
-	svcStops    uint64 // the calls of StopService, under mu: a start that one of them overtook installs nothing
+	takePrompts atomic.Pointer[func(PromptEvent)] // what TakePrompts was told last
+	svcStops    uint64                            // the calls of StopService, under mu: a start that one of them overtook installs nothing
 
 	// credReport and credLast: the credential delivery handler's notice callback and its last report (credential.go), under credMu.
 	credMu     sync.Mutex
