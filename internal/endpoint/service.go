@@ -190,6 +190,9 @@ func (s *service) unlessStopped(do func() error) error {
 // promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
 var promptAddedHook atomic.Pointer[func()]
 
+// serviceAddedHook, set only by tests, runs after micro has added a service and before it is installed.
+var serviceAddedHook atomic.Pointer[func()]
+
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
 	if s := e.svc(); s != nil {
@@ -306,7 +309,8 @@ type Agent struct {
 
 // StartServiceAs registers this endpoint as a SAP 0.3 agent (spec 7.4), shown as agent, and
 // starts the signed heartbeat. Prompts that pass verification go to onPrompt. With a nil onPrompt the service takes none:
-// such a prompt is refused before the ack, with 503.
+// such a prompt is refused before the ack, with 503. When ctx has ended by the time micro has added the service, it is
+// stopped again, the service installed before stays, and the error wraps ctx's error.
 func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt func(PromptEvent)) error {
 	idSig, err := e.sid.IDSig(agent.Name, e.ident.Owner, e.subj.Prompt)
 	if err != nil {
@@ -328,9 +332,21 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 		return fmt.Errorf("mash: SAP registration: %w", err)
 	}
 	s.svc = svc
+	if hp := serviceAddedHook.Load(); hp != nil {
+		(*hp)()
+	}
+	// A registration that was given up must not replace the service of a later one. The caller ends ctx before it drops
+	// the name, and StopService reads e.service under e.mu: it finds s, or ctx has ended here.
 	e.mu.Lock()
-	e.service = s
+	ended := ctx.Err()
+	if ended == nil {
+		e.service = s
+	}
 	e.mu.Unlock()
+	if ended != nil {
+		s.stop()
+		return fmt.Errorf("mash: SAP registration given up: %w", ended)
+	}
 	// Any failure from here stops the service, as StopService does: it would otherwise take prompts with no
 	// heartbeat, and the endpoint would look offline while it answered (codex H1 on #20). It stays installed, stopped,
 	// so a prompt callback still running from before the stop finds it (codex H1 on #20, round 2).
