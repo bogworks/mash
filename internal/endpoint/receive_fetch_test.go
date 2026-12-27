@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,6 +155,14 @@ type lateNak struct{ jetstream.Msg }
 
 func (m lateNak) Nak() error { return m.NakWithDelay(3 * time.Second) }
 
+// countedNak counts how often it is handed back.
+type countedNak struct {
+	lateNak
+	n *atomic.Int32
+}
+
+func (m countedNak) Nak() error { m.n.Add(1); return m.lateNak.Nak() }
+
 // refusedAndLate leaves two mails with the server: one that is refused, delivered to the test, and one on its way.
 func (g *rig) refusedAndLate() (refused jetstream.Msg) {
 	g.t.Helper()
@@ -210,6 +219,7 @@ func TestReceiveFetchRefusedWhileCounting(t *testing.T) {
 
 // A refused mail that is handed back is still the server's: however often it comes, it stands for no other mail.
 func TestReceiveFetchRefusedHandedBack(t *testing.T) {
+	setVar(t, &leaseConfirmFor, time.Hour) // a forced verdict holds as long as the test needs it
 	g := newRig(t, 0)
 	m := g.refusedAndLate()
 	p := g.hold()
@@ -218,15 +228,19 @@ func TestReceiveFetchRefusedHandedBack(t *testing.T) {
 		defer p.ep.live.mu.Unlock()
 		p.ep.live.res, p.ep.live.at = v, time.Now()
 	}
+	var naks atomic.Int32
 	g.wantLate(p, func(n int) {
 		if n != 2 {
 			return
 		}
 		confirmed(verdictUnknown) // the name cannot be confirmed: the refusal hands the mail back
 		defer confirmed(0)
-		p.r.arrive(lateNak{m})
-		p.r.arrive(lateNak{m}) // sent again
+		p.r.arrive(countedNak{lateNak{m}, &naks})
+		p.r.arrive(countedNak{lateNak{m}, &naks}) // sent again
 	})
+	if n := naks.Load(); n != 2 {
+		t.Fatalf("handed back %d times, want 2", n)
+	}
 }
 
 // A credential delivery that cannot be taken is handed back for ever: Fetch does not wait for it.

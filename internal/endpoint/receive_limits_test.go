@@ -472,9 +472,11 @@ func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
 	for _, good := range []bool{false, true} {
 		t.Run(fmt.Sprintf("good mail %v", good), func(t *testing.T) {
 			shortUnread(t)
+			setVar(t, &unreadRetryFirst, 500*time.Millisecond) // so that the tries are told apart
+			setVar(t, &unreadRetryMax, time.Second)
 			g := newRig(t, 0)
 			p := g.hold()
-			failing, _ := failReads(t, tkey("b"))
+			failing, reads := failReads(t, tkey("b"))
 			forget(p.ep, tkey("b"), identity(t, g.f.creds["b"]).User)
 			seq := g.send("unchecked")
 			want := 0
@@ -484,7 +486,7 @@ func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
 				}
 				want = 1
 			}
-			for range 2 { // and again, with the mail aside by then
+			for i := range 2 { // and again, with the mail aside by then
 				start := time.Now()
 				got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
 				if d := time.Since(start); err != nil || len(got) != want || d > 5*time.Second {
@@ -497,6 +499,9 @@ func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
 					g.confirm(p, m)
 				}
 				want = 0
+				if n := reads.Load(); i == 0 && n > 2 { // one read a try
+					t.Fatalf("Fetch waited for %d reads, want two tries at most\nlog:\n%s", n, p.log)
+				}
 			}
 			if s := p.log.String(); !strings.Contains(s, fmt.Sprintf("#%d not checked, tried again: ", seq)) {
 				t.Fatalf("the mail is not named\nlog:\n%s", s)
