@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -272,5 +273,44 @@ func TestNoHookSinceWakeInSessionAndOnDisk(t *testing.T) {
 	}
 	if d, ok := SessionOnDisk(sp); !ok || d.NoHookSinceWake || e.NoHookSinceWake(1, at) {
 		t.Errorf("after a hook: disk %v %v, session %v", d.NoHookSinceWake, ok, e.NoHookSinceWake(1, at))
+	}
+}
+
+// signalled is a recorded that says when the recorder has first asked about the lease.
+type signalled struct {
+	*recorded
+	once  sync.Once
+	asked chan struct{}
+}
+
+// HoldsLease reads the flag before it signals, so the first answer does not see a loss that follows the signal.
+func (s *signalled) HoldsLease() bool {
+	held := s.recorded.HoldsLease()
+	s.once.Do(func() { close(s.asked) })
+	return held
+}
+
+// A lease lost while the recorder waits for the spool lock: nothing is written once the lock is free.
+func TestRecordHookStateLeaseLostWhileWaitingForTheLock(t *testing.T) {
+	e, sp := boundRecorded(t, time.Now().Add(-time.Minute))
+	c := &signalled{recorded: e, asked: make(chan struct{})}
+	held, err := sp.LockContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock := sync.OnceFunc(held)
+	defer unlock()
+	done := make(chan struct{})
+	go func() { e.rec.Record(context.Background(), &e.hl, c); close(done) }()
+	select {
+	case <-c.asked: // the lease was held at the first check; the lock is ours until unlock below
+	case <-time.After(30 * time.Second):
+		t.Fatal("the recorder did not ask about the lease")
+	}
+	e.leaseGone.Store(true)
+	unlock()
+	<-done
+	if b, found := sp.HookState(); found {
+		t.Errorf("written after the lease was lost: %s", b)
 	}
 }

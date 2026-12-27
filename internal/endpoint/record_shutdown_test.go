@@ -18,7 +18,7 @@ func TestRunRemovesTheSessionRecordBeforeItReturns(t *testing.T) {
 			name = "lease lost"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, "a")
+			f := newFixture(t, "a", "snd")
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			ep, err := Open(ctx, f.cfg("a"))
@@ -34,6 +34,11 @@ func TestRunRemovesTheSessionRecordBeforeItReturns(t *testing.T) {
 			ran := make(chan error, 1)
 			go func() { ran <- ep.Run(ctx, ev.deliver) }()
 			until(t, "the session record", func() bool { _, found := sp.HookState(); return found })
+			// A delivered message shows that consume is up, so that Run is stopped while it consumes.
+			if _, err := f.client(t, "snd").Send(ctx, tdot("a"), "consuming", 0); err != nil {
+				t.Fatal(err)
+			}
+			waitText(t, ev, "consuming")
 			if lose {
 				ep.loseOwn(&LeaseLostError{Key: ep.key})
 			} else {
@@ -55,26 +60,6 @@ func TestRunRemovesTheSessionRecordBeforeItReturns(t *testing.T) {
 				t.Errorf("the lease when Run returned: %v", err)
 			}
 		})
-	}
-}
-
-// A lease lost while the recorder waits for the spool lock: nothing is written once the lock is free.
-func TestRecordHookStateLeaseLostWhileWaitingForTheLock(t *testing.T) {
-	sp := spool.Spool{Dir: t.TempDir()}
-	e := &Endpoint{}
-	e.delivery.hl.Bind(sp, time.Now().Add(-time.Minute))
-	unlock, err := sp.LockContext(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() { e.RecordHookState(); close(done) }()
-	time.Sleep(200 * time.Millisecond) // long enough to reach the wait for the lock
-	e.leaseGone.Store(true)
-	unlock()
-	<-done
-	if b, found := sp.HookState(); found {
-		t.Errorf("written after the lease was lost: %s", b)
 	}
 }
 
