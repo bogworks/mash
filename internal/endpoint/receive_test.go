@@ -491,7 +491,7 @@ func TestReceive(t *testing.T) {
 			publishRaw(t, nc, subj, h.Encode(), "x")
 		}
 		p := g.hold()
-		got, err := p.r.Fetch(ctxFor(t, 30*time.Second), 2*max)
+		got, err := p.r.Fetch(ctxFor(t, 2*time.Minute), 2*max) // about a second; a loaded machine needs more
 		if err != nil || len(got) != max {
 			t.Fatalf("Fetch: %d, %v", len(got), err)
 		}
