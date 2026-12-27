@@ -563,6 +563,7 @@ func (e *Endpoint) installLocked(got map[string]recordResult, reread map[string]
 			delete(e.lastSeen, n) // an answer the old key signed is not presence for the new key, or for none
 		}
 	}
+	e.fullLoads++
 	e.dir = dir
 	e.dirRev = rev
 	e.byUser = make(map[string]string, len(dir))
@@ -609,8 +610,21 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	r := e.fetchRecord(ctx, h.Name)
-	if r.err != nil || r.rec.User != h.User {
+	changed, missed := false, false
+	open := e.readAgain([]string{h.Name}, func(keys []string, seen uint64) []string {
+		r := e.fetchRecord(ctx, h.Name)
+		if missed = r.err != nil || r.rec.User != h.User; missed {
+			return nil
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.maybePurged(h.Name, seen) {
+			return keys
+		}
+		changed = e.installSender(h.Name, r)
+		return nil
+	})
+	if missed || len(open) > 0 {
 		e.mu.Lock()
 		if e.failedLookups == nil {
 			e.failedLookups = map[string]time.Time{}
@@ -619,30 +633,34 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		e.mu.Unlock()
 		return false
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	return changed
+}
+
+// installSender installs the record reloadSender read for name, and reports whether the cache changed. The caller
+// holds e.mu.
+func (e *Endpoint) installSender(name string, r recordResult) bool {
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
 	}
-	if r.rev != 0 && r.rev < e.dirRev[h.Name] { // rev 0: not known, never refused
+	if r.rev != 0 && r.rev < e.dirRev[name] { // rev 0: not known, never refused
 		return false // the cache holds a record read after this one: it was replaced while this read was in flight
 	}
-	if old, ok := e.dir[h.Name]; ok && old.User == r.rec.User {
-		e.setDirRev(h.Name, max(r.rev, e.dirRev[h.Name]))
+	if old, ok := e.dir[name]; ok && old.User == r.rec.User {
+		e.setDirRev(name, max(r.rev, e.dirRev[name]))
 		return false
 	}
-	if old, ok := e.dir[h.Name]; ok && e.byUser[old.User] == h.Name {
+	if old, ok := e.dir[name]; ok && e.byUser[old.User] == name {
 		delete(e.byUser, old.User)
 	}
-	if old, ok := e.dir[h.Name]; ok && old.User != r.rec.User {
-		delete(e.lastSeen, h.Name) // an answer the old key signed is not presence for the new key
+	if old, ok := e.dir[name]; ok && old.User != r.rec.User {
+		delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
 	}
-	e.dir[h.Name] = r.rec
-	e.setDirRev(h.Name, r.rev)
-	e.markLearnedOutside(h.Name)
+	e.dir[name] = r.rec
+	e.setDirRev(name, r.rev)
+	e.markLearnedOutside(name)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}
-	e.byUser[r.rec.User] = h.Name
+	e.byUser[r.rec.User] = name
 	return true
 }

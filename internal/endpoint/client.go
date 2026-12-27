@@ -494,8 +494,42 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
-// learn adds the records read to the in-memory directory, without replacing what is there.
+// learnRounds is how often a record is read while full loads are installed during the reads.
+const learnRounds = 3
+
+// readAgain reads and installs records outside the poll. round reads keys, given the count of full loads noted before
+// it, and returns the keys it did not install because of maybePurged; those are read once more, at most learnRounds
+// times in all. It returns the keys still not installed. e.mu is not held while round runs.
+func (e *Endpoint) readAgain(keys []string, round func(keys []string, seen uint64) []string) []string {
+	for n := 0; n < learnRounds && len(keys) > 0; n++ {
+		keys = round(keys, e.fullLoadCount())
+	}
+	return keys
+}
+
+func (e *Endpoint) fullLoadCount() uint64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.fullLoads
+}
+
+// maybePurged reports that a record read for name may be gone: nothing is held for name, not even a revision, and a
+// full load was installed since the count seen was noted. That load may have forgotten a purged record, so the
+// revision cannot tell a late answer. The caller holds e.mu.
+func (e *Endpoint) maybePurged(name string, seen uint64) bool {
+	_, held := e.dir[name]
+	_, known := e.dirRev[name]
+	return !held && !known && e.fullLoads != seen
+}
+
+// learn is learnAfter for records that no full load can have passed: the ones read while the endpoint is opened.
 func (e *Endpoint) learn(got map[string]recordResult) {
+	e.learnAfter(got, e.fullLoadCount())
+}
+
+// learnAfter adds the records read to the in-memory directory, without replacing what is there. seen is the count of
+// full loads noted before the records were fetched. It returns the keys it did not install because of maybePurged.
+func (e *Endpoint) learnAfter(got map[string]recordResult, seen uint64) (open []string) {
 	e.mu.Lock()
 	defer e.unlockAndWarn()
 	for name, r := range got {
@@ -504,9 +538,14 @@ func (e *Endpoint) learn(got map[string]recordResult) {
 			if r.rev != 0 && r.rev < e.dirRev[name] {
 				continue // read at an older revision than the record held: it was replaced since
 			}
+			if e.maybePurged(name, seen) {
+				open = append(open, name)
+				continue
+			}
 			e.learnRecord(name, r)
 		}
 	}
+	return open
 }
 
 // learnRecord installs a record that was read outside the poll. The caller holds e.mu and has judged its revision.
@@ -570,13 +609,23 @@ func (e *Endpoint) loadSenders(ctx context.Context, raws []*jetstream.RawStreamM
 		}
 	}
 	e.mu.RUnlock()
-	got := e.fetchRecords(ctx, keys)
-	for _, r := range got {
-		if r.err != nil && !r.gone {
-			return fmt.Errorf("mash: reading the directory: %w", r.err)
+	var failed error
+	open := e.readAgain(keys, func(keys []string, seen uint64) []string {
+		got := e.fetchRecords(ctx, keys)
+		for _, r := range got {
+			if r.err != nil && !r.gone {
+				failed = r.err
+				return nil
+			}
 		}
+		return e.learnAfter(got, seen)
+	})
+	if failed == nil && len(open) > 0 {
+		failed = errors.New("a record changed while it was read; try again")
 	}
-	e.learn(got)
+	if failed != nil {
+		return fmt.Errorf("mash: reading the directory: %w", failed)
+	}
 	return nil
 }
 

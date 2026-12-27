@@ -130,6 +130,9 @@ type Endpoint struct {
 	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed: a
 	// load that began before it installs nothing.
 	loadStarted, loadInstalled uint64
+	// fullLoads counts the full loads installed. A full load forgets the revision of a purged record, so a read of one
+	// record that was begun before it cannot be judged by revision (readAgain). Guarded by mu.
+	fullLoads uint64
 	// loadPartial is the error of the last installed full load that could not read every record, else nil.
 	loadPartial *partialLoadError
 	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
