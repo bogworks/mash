@@ -1146,8 +1146,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// supplied key since.
 	if !makeKey {
 		r.ctx = r.limit.next()
-		rev, rerr := r.readToSign(addr, pub)
-		after, f := epKeyRevokedFail(r.ctx, r.adm, addr, pub, rev, rerr, r.reissueCmd)
+		// This key alone: the earlier keys were listed and read with the first read, and are not listed again.
+		read, rerr := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, nil)
+		after, f := epKeyRevokedFail(r.ctx, r.adm, addr, pub, read[pub], rerr, r.reissueCmd)
 		if f != nil && !f.noRoom {
 			return "", 0, nil, f
 		}

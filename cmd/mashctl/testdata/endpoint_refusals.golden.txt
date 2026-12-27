@@ -82,7 +82,7 @@ stdout:
 exit 1
 stderr:
 error: the file already exists <TMP>/o.g.a.creds the .pending file was kept: <TMP>/o.g.a.creds.pending
-hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a && mashctl endpoint create o.g.a
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint create o.g.a
 stdout:
 == create_staged_key_revoked
 exit 1
