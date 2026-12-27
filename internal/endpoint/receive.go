@@ -657,7 +657,8 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 }
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first. It returns none when nothing waits, or
-// when the server sends no more until a mail is confirmed. An error means that no mail was taken.
+// when the server sends no more until a mail is confirmed. An error means that no mail was taken. Once the receiver has
+// ended it is that error, also after some were taken: they are with the server again. The end of ctx alone leaves those.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
 	err, open, judged := r.failedLocked(), r.open, r.judged
@@ -683,8 +684,15 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		}
 		return false, nil
 	}
-	ended := func(err error) ([]*Received, error) {
-		if len(got) > 0 {
+	// answer is what Fetch returns: the mail taken, else err; never mail once the receiver has ended.
+	answer := func(err error) ([]*Received, error) {
+		r.mu.Lock()
+		lost := r.failedLocked()
+		r.mu.Unlock()
+		switch {
+		case lost != nil:
+			return nil, lost
+		case len(got) > 0:
 			return got, nil
 		}
 		return nil, err
@@ -699,24 +707,24 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
 		r.mu.Unlock()
 		if err != nil {
-			return ended(err)
+			return answer(err)
 		}
 		// Not before: what the server sends again may come out of order, and the oldest goes first.
 		if all || full || enough {
 			blocked, err := drain()
 			if err != nil {
-				return ended(err)
+				return answer(err)
 			}
 			if len(got) >= max || (all || full) && !blocked {
-				return got, nil
+				return answer(nil)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			if _, err := drain(); err != nil {
-				return ended(err)
+				return answer(err)
 			}
-			return ended(ctx.Err())
+			return answer(ctx.Err())
 		case <-changed:
 		case <-r.loss.done:
 		case <-time.After(receivePoll):
