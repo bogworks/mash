@@ -120,6 +120,8 @@ func TestStatusReasonCodeEveryValue(t *testing.T) {
 		"endpoint_not_taken":      {cfg: w.cfgOf(t, "a"), lease: lease(cmds.LeaseFailed)},
 		"storage_unwritable":      {cfg: w.cfgOf(t, "a"), mailHeld: func() bool { return true }},
 		"checking_stored_mail":    {cfg: w.cfgOf(t, "a"), scanning: func() bool { return true }},
+		"creds_replaced":          {cfg: w.cfgOf(t, "a"), restart: func() string { return cmds.ReasonNewCredentials }},
+		"connection_closed":       {cfg: w.cfgOf(t, "a"), restart: func() string { return cmds.ReasonConnectionClosed }},
 	}
 	for want, h := range sessionCases {
 		if rc := sessionDetail(t, h); rc != want {
@@ -128,8 +130,8 @@ func TestStatusReasonCodeEveryValue(t *testing.T) {
 		got[want] = true
 	}
 
-	all := []string{"no_endpoint", "endpoints_ambiguous", "config_unreadable", "creds_missing", "creds_refused", "endpoint_deleted", "records_unsigned",
-		"server_unreachable", "server_untrusted", "server_no_tls", "endpoint_held_elsewhere", "endpoint_lost", "endpoint_not_taken",
+	all := []string{"no_endpoint", "endpoints_ambiguous", "config_unreadable", "creds_missing", "creds_refused", "creds_replaced", "endpoint_deleted", "records_unsigned",
+		"server_unreachable", "server_untrusted", "server_no_tls", "connection_closed", "endpoint_held_elsewhere", "endpoint_lost", "endpoint_not_taken",
 		"storage_unwritable", "checking_stored_mail", "unknown"} // the specification's list, in its order
 	var missing []string
 	for _, c := range all {

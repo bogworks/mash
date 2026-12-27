@@ -233,14 +233,6 @@ func TestStatusMatchesSpec(t *testing.T) {
 		case "In a session that cannot store arriving mail on this machine":
 			held := &fakeHealth{rep: cmds.HealthReport{Endpoint: "acme.demo.bob", MailHeld: true, Checks: []cmds.HealthCheck{ok("config", ""), ok("sign-in", "")}}}
 			code, out, errs = runStatus(held, cliframe.Global{})
-		case "In a session whose credentials file now holds another key":
-			f := inSession()
-			f.rep.Restart = cmds.ReasonNewCredentials
-			code, out, errs = runStatus(f, cliframe.Global{})
-		case "In a session whose connection was closed for good":
-			f := inSession()
-			f.rep.Restart = cmds.ReasonConnectionClosed
-			code, out, errs = runStatus(f, cliframe.Global{})
 		case "While stored mail is checked before delivery":
 			f := inSession()
 			f.rep.StoredScan = true
