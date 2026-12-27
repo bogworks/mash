@@ -88,13 +88,17 @@ type Receiver struct {
 	list    map[uint64]*receiveEntry
 	waiting []*receiveEntry // not taken yet, oldest first
 	open    int             // entries not done
+	// aside is the stream sequences judged and not acknowledged, so handed back or left alone: the server still counts
+	// them and nothing on the list stands for them.
+	aside   map[uint64]bool
 	seen    *seenSet
 	changed chan struct{} // closed and made anew at each change that a waiting call looks for
 	pull    *inboxPull    // written by run, and by Stop once run has returned
 	ending  bool          // pull was told to end
-	judged  int           // messages judged
-	// settled rises whenever a mail leaves the server's count of unconfirmed mail, or may leave it; settling is the
-	// number of confirmTry under way. Fetch does not trust a count the server took meanwhile.
+	// judged rises when a mail that judge looked at comes to be open or aside from being neither.
+	judged int
+	// settled rises when a mail has left the server's count of unconfirmed mail, or may have. settling is the number of
+	// confirmTry under way. Fetch trusts no count taken meanwhile.
 	settled, settling int
 	// top is the highest consumer sequence delivered to this receiver, of the consumer made at created.
 	top     uint64
@@ -127,8 +131,9 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 	r := &Receiver{e: e, stream: stream, cons: cons, loss: lease, renew: renew,
 		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
-		list: map[uint64]*receiveEntry{}, changed: make(chan struct{}), seen: newSeenSet(e.dupWindow()),
-		top: ci.Delivered.Consumer, created: ci.Created}
+		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, changed: make(chan struct{}),
+		seen: newSeenSet(e.dupWindow()),
+		top:  ci.Delivered.Consumer, created: ci.Created}
 	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if beforeRegister != nil {
@@ -464,10 +469,46 @@ func (r *Receiver) Stop() {
 	})
 }
 
+// judgedMsg is a delivery while it is judged: it notes whether judge takes it off the server's count.
+type judgedMsg struct {
+	jetstream.Msg
+	r            *Receiver
+	seq          uint64 // 0: not known
+	aside, acked bool   // it was aside before the acknowledgement; the acknowledgement was sent
+}
+
+// ack takes the mail out of aside before the server can have the acknowledgement, so that no count of the server's
+// that lacks it is compared with one here that has it.
+func (m *judgedMsg) ack(send func() error) error {
+	m.r.mu.Lock()
+	if m.r.aside[m.seq] {
+		delete(m.r.aside, m.seq)
+		m.aside = true
+		m.r.settled++
+	}
+	m.r.mu.Unlock()
+	err := send()
+	m.acked = err == nil
+	return err
+}
+
+func (m *judgedMsg) Ack() error  { return m.ack(m.Msg.Ack) }
+func (m *judgedMsg) Term() error { return m.ack(m.Msg.Term) }
+
+func (m *judgedMsg) DoubleAck(ctx context.Context) error {
+	return m.ack(func() error { return m.Msg.DoubleAck(ctx) })
+}
+
+func (m *judgedMsg) TermWithReason(why string) error {
+	return m.ack(func() error { return m.Msg.TermWithReason(why) })
+}
+
 // arrive is the handler of the pull loop: true when the mail is now on the list, waiting.
 func (r *Receiver) arrive(m jetstream.Msg) bool {
 	e := r.e
+	jm := &judgedMsg{Msg: m, r: r}
 	if meta, err := m.Metadata(); err == nil {
+		jm.seq = meta.Sequence.Stream
 		r.told.Store(false)
 		r.mu.Lock()
 		r.top = max(r.top, meta.Sequence.Consumer) // counted before judging
@@ -491,16 +532,26 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.try)
 	defer cancel()
-	p, checked, ok := e.judge(ctx, m)
+	p, checked, ok := e.judge(ctx, jm)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.wakeLocked()
-	if checked {
-		r.judged++
-	}
 	if !ok {
 		r.settled++ // judge may have acknowledged it
+		// Not acknowledged, the server still has it. One that could not be checked is waited for, unless aside already.
+		if !jm.acked && (checked || jm.aside) {
+			if !jm.aside && !r.aside[jm.seq] {
+				r.judged++
+			}
+			r.aside[jm.seq] = true
+		}
 		return false
+	}
+	p.msg = m // not jm, which is for the judging only
+	if r.aside[p.mail.Seq] {
+		delete(r.aside, p.mail.Seq) // counted already
+	} else {
+		r.judged++
 	}
 	if r.err != nil {
 		_ = m.Nak()
@@ -674,15 +725,16 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	if err != nil || max <= 0 {
 		return nil, err
 	}
-	// The server's count of unconfirmed mail and what was open and judged here just before it was asked: of use only when
-	// no mail left that count meanwhile. A confirm that timed out and the server processes later can still go unseen.
+	// The server's count of unconfirmed mail and what was open or aside, and judged, here just before it was asked: of
+	// use only when settled did not rise meanwhile. A confirm that timed out and the server processes later can still
+	// go unseen.
 	var (
 		counted                          bool
 		unconfirmed, open, judged, limit int
 	)
 	ask := func() error {
 		r.mu.Lock()
-		o, j, settled, settling := r.open, r.judged, r.settled, r.settling
+		o, j, settled, settling := r.open+len(r.aside), r.judged, r.settled, r.settling
 		r.mu.Unlock()
 		if fetchCounted != nil {
 			fetchCounted()
@@ -736,9 +788,9 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	for {
 		r.mu.Lock()
 		changed, err := r.changed, r.failedLocked()
-		// All is judged: as many as the server had unacknowledged or pending. Full: the server sends no more.
+		// All is here: as many as the server had unacknowledged or pending. Full: the server sends no more.
 		all := counted && open+r.judged-judged >= unconfirmed
-		full := limit > 0 && r.open >= limit
+		full := limit > 0 && r.open+len(r.aside) >= limit
 		// Or enough for max, or so much that the pull loop, which counts it, would soon ask for no more.
 		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
 		r.mu.Unlock()
@@ -836,9 +888,10 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 	answer <- err
 }
 
-// dropDone takes the done mail off the list once no delivery of it can still be on its way. The server sends nothing
-// again after it has answered the ack, so what it sent before is at most at the consumer sequence it names now.
-// Deliveries arrive in that order, and arrive raises top under the lock under which it looks at the list.
+// dropDone takes what is not above the ack floor out of aside, and the done mail off the list once no delivery of it can
+// still be on its way. The server sends nothing again after it has answered the ack, so what it sent before is at most
+// at the consumer sequence it names now. Deliveries arrive in that order, and arrive raises top under the lock under
+// which it looks at the list.
 func (r *Receiver) dropDone() {
 	if !r.e.nc.IsConnected() {
 		return
@@ -850,8 +903,9 @@ func (r *Receiver) dropDone() {
 			done[seq] = en
 		}
 	}
+	aside := len(r.aside)
 	r.mu.Unlock()
-	if len(done) == 0 {
+	if len(done) == 0 && aside == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.try)
@@ -866,6 +920,12 @@ func (r *Receiver) dropDone() {
 		return
 	}
 	r.floor = ci.AckFloor.Stream
+	for seq := range r.aside {
+		if seq <= r.floor { // the server has it no more, deleted perhaps
+			delete(r.aside, seq)
+			r.settled++
+		}
+	}
 	if r.top < ci.Delivered.Consumer {
 		return // something is on its way: the next tick decides
 	}
