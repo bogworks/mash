@@ -65,7 +65,7 @@ func TestUnreadSenderRecordIsNoVerdict(t *testing.T) {
 	hdr, _ := bid.Sign(subj, []byte("new sender"), tkey("b"), time.Now(), "")
 	publishRaw(t, f.e.ConnAs(t, f.creds["b"], tkey("b")), subj, hdr.Encode(), "new sender")
 	state := func() string {
-		_, consumer := inboxState(ep)
+		_, consumer := inboxPulls(ep)
 		return fmt.Sprintf("%d reads, serve began reading after %s, events %q, %s%s",
 			reads.Load(), ev.began, ev.all(), consumer, ev.ended())
 	}

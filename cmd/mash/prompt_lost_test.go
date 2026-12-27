@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 )
@@ -253,19 +254,25 @@ func promptTarget(t *testing.T) (*world, *nats.Conn, micro.Service, string) {
 // A connection lost while the answer comes in can take pieces with it although the end arrives: the command says so
 // and fails. What arrived stays on stdout.
 func TestPromptReplyWithALostConnectionFails(t *testing.T) {
-	promptLost(t, false, "", "The connection is lost while the answer comes in", "one three\n")
+	promptLost(t, false, "", "The connection is lost while the answer comes in", "one three\n", nil)
+}
+
+// An answer with gaps is still told as one when the signal is already there.
+func TestPromptAnswerWithGapsKeepsItsTextUnderASignal(t *testing.T) {
+	promptLost(t, false, "", "The connection is lost while the answer comes in", "one three\n", newLateSignal())
 }
 
 // The end of the answer can go with the connection too: the silence that follows is told as a lost connection, not as
 // a timeout. The command's deadline shortens the 60 s wait and leaves room for two of the client's 2 to 7 s waits
 // between tries to connect.
 func TestPromptReplyWithItsEndLostFails(t *testing.T) {
-	promptLost(t, true, "30s", "The connection is lost and no more of the answer comes", "one \n")
+	promptLost(t, true, "30s", "The connection is lost and no more of the answer comes", "one \n", nil)
 }
 
 // promptLost runs a prompt whose connection is lost after the first piece of the answer. endLost: the rest of the
-// answer and its end are sent while the asker is away, else its last piece and end after it is back.
-func promptLost(t *testing.T, endLost bool, deadline, specCase, out string) {
+// answer and its end are sent while the asker is away, else its last piece and end after it is back. With sig, the
+// signal is there from the moment the asker is back.
+func promptLost(t *testing.T, endLost bool, deadline, specCase, out string, sig *lateSignal) {
 	t.Helper()
 	w, target, svc, subj := promptTarget(t)
 	if deadline != "" {
@@ -284,9 +291,16 @@ func promptLost(t *testing.T, endLost bool, deadline, specCase, out string) {
 
 	var stdout, stderr outBuf
 	exit := make(chan int, 1)
-	go func() {
-		exit <- run([]string{"prompt", tTo("beta"), "hello"}, envFrom(w.env["alpha"]), strings.NewReader(""), &stdout, &stderr)
-	}()
+	args, env := []string{"prompt", tTo("beta"), "hello"}, envFrom(w.env["alpha"])
+	start := func() int { return run(args, env, strings.NewReader(""), &stdout, &stderr) }
+	if sig != nil {
+		cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start = func() int { return cli(sig, cfg, args, strings.NewReader(""), &stdout, &stderr) }
+	}
+	go func() { exit <- start() }()
 	var reply string
 	select {
 	case reply = <-asked:
@@ -333,6 +347,9 @@ func promptLost(t *testing.T, endLost bool, deadline, specCase, out string) {
 	case <-back:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the asker's subscription did not come back")
+	}
+	if sig != nil {
+		sig.came.Store(true)
 	}
 	if !endLost {
 		end()

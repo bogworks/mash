@@ -40,6 +40,8 @@ type Mail struct {
 	// Refused is the class of a refusal (REQ-017) on an entry the views list as refused: such an entry has no sender, no
 	// body and no marks, only its number, time and this class. Empty on every other message.
 	Refused string
+	// Claimed is the address a mail refused as not verified says it is from, "" when it says none. Nothing proves it.
+	Claimed string
 	// Credential is set on a credential delivery (ADR 0218): mash's own entry for it. Body is then mash's one-line
 	// status (Credential.Line), never the delivered JWT. Nil on every other message.
 	Credential *Credential

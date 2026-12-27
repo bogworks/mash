@@ -50,16 +50,16 @@ func serveCfg(t *testing.T, cfg config.Config) (*Endpoint, *events, func()) {
 		default:
 		}
 		var waiting int
-		waiting, state = inboxState(ep)
+		waiting, state = inboxPulls(ep)
 		return waiting > 0
 	}, func() string { return state })
 	ev.began = time.Since(start)
 	return ep, ev, stop
 }
 
-// inboxState is how many pulls wait at the inbox consumer of ep's endpoint, and the consumer's state for a failure
+// inboxPulls is how many pulls wait at the inbox consumer of ep's endpoint, and the consumer's state for a failure
 // message.
-func inboxState(ep *Endpoint) (int, string) {
+func inboxPulls(ep *Endpoint) (int, string) {
 	c, err := ep.js.Consumer(context.Background(), ep.ident.InboxStream(), store.Consumer)
 	if err != nil {
 		return 0, "consumer: " + err.Error()
@@ -124,7 +124,7 @@ func TestUnverifiedMailIsRefusedByDefault(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, RefusedFile)); err != nil || string(b) != "4\n" {
 		t.Fatalf("count file %q %v", b, err)
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 5 { // the count, its sequences, the judged-since floor, the dropped-duplicate list and the malformed list (written by the stored scan): no temporary file left behind
+	if ents, _ := os.ReadDir(dir); len(ents) != 6 { // the count, its sequences, the judged-since floor, the dropped-duplicate list, the malformed list (written by the stored scan) and the claimed senders (ADR 0319): no temporary file left behind
 		t.Fatalf("spool dir holds %v", ents)
 	}
 	// The sender is told nothing: b has no reply in its own inbox.
