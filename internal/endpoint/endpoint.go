@@ -769,7 +769,8 @@ func (e *Endpoint) dropLease() {
 		e.giveUpLease() // stopLease may have left a goroutine in a log line: what it saw is not about the next lease
 	}
 	e.setLeaseKV(nil)
-	e.leaseCancel, e.leaseLost = nil, nil
+	e.setLeaseCancel(nil)
+	e.leaseLost = nil
 	e.setSession(SessionIdent{})
 	e.pre.forgetLease()
 	e.leaseGone.Store(false) // a loss seen while it was held does not count against the next
@@ -779,6 +780,13 @@ func (e *Endpoint) setLeaseKV(kv jetstream.KeyValue) {
 	e.confirmMu.Lock()
 	defer e.confirmMu.Unlock()
 	e.leaseKV = kv
+}
+
+// setLeaseCancel writes leaseCancel: a Receiver reads it (startedFor).
+func (e *Endpoint) setLeaseCancel(cancel context.CancelFunc) {
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	e.leaseCancel = cancel
 }
 
 // holdProbe is what Open read of the lease bucket in the first wave, before the lease is taken: the bucket, and the
@@ -819,7 +827,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 	}
 	defer func() {
 		if err != nil && (ctx.Err() != nil || unknown) && e.leaseKV != nil {
-			e.dropOwnLease()
+			e.dropOwnLease(nil)
 		}
 	}()
 	kv := e.hold.kv
@@ -968,7 +976,8 @@ func (e *Endpoint) writeRefused(err error) bool {
 // the lease write before the reply was lost, and Close is not called on a failed Open. The key is read again and, if it
 // holds this process's lease, deleted at that revision, so the name is free at once instead of after the TTL. Errors are
 // ignored: the lease then expires.
-func (e *Endpoint) dropOwnLease() {
+// still, unless nil, is asked after the read: while it is true, the revision read is of no later lease.
+func (e *Endpoint) dropOwnLease(still func() bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), leaseCleanupTimeout)
 	defer cancel()
 	kv, _, _ := e.heldLease() // a Receiver calls this too
@@ -980,7 +989,7 @@ func (e *Endpoint) dropOwnLease() {
 		return
 	}
 	var lv leaseValue
-	if json.Unmarshal(cur.Value(), &lv) != nil || lv.Instance != e.instance {
+	if json.Unmarshal(cur.Value(), &lv) != nil || lv.Instance != e.instance || still != nil && !still() {
 		return
 	}
 	_ = kv.Delete(ctx, e.key, jetstream.LastRevision(cur.Revision()))
@@ -994,7 +1003,8 @@ func (e *Endpoint) keepLease() {
 	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
 	done, lost := make(chan struct{}), make(chan error, 1)
 	kv := e.leaseKV // DropName sets the field to nil
-	e.leaseCancel, e.leaseLost = cancel, lost
+	e.setLeaseCancel(cancel)
+	e.leaseLost = lost
 	var mu sync.Mutex // so that no loss is stored once givenUp is set
 	givenUp := false
 	e.giveUpLease = func() {

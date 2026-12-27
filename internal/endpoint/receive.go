@@ -309,17 +309,41 @@ func (r *Receiver) startPull() error {
 
 // giveUp ends a name that somebody else may have used: the open mail is handed back and the name given back, so that it
 // can be taken again at once, and then the loss goes the usual way.
+// It may run on after Stop stopped waiting for it: it ends only the lease r was started for, never one taken since.
 func (r *Receiver) giveUp() {
 	e := r.e
 	r.giveBack()
-	_, done, lose := e.heldLease()
-	e.leaseCancel() // no refresh may take the name again
+	cancel, done, lose, ok := r.startedFor()
+	if !ok {
+		return
+	}
+	cancel() // no refresh may take the name again
 	select {
 	case <-done:
 	case <-time.After(leaseStopWait):
 	}
-	e.dropOwnLease()
-	lose(&LeaseLostError{Key: e.key})
+	still := func() bool {
+		_, _, _, ok := r.startedFor()
+		return ok
+	}
+	if !still() {
+		return
+	}
+	e.dropOwnLease(still)
+	lose(&LeaseLostError{Key: e.key}) // counts for nothing if that lease was given up meanwhile
+}
+
+// startedFor is what ends the lease r was started for. ok is false once that lease is being given up (stopLease).
+func (r *Receiver) startedFor() (cancel context.CancelFunc, done chan struct{}, lose func(error), ok bool) {
+	e := r.e
+	e.receiveMu.Lock()
+	defer e.receiveMu.Unlock()
+	if e.receivable != r.loss {
+		return nil, nil, nil, false
+	}
+	e.confirmMu.Lock()
+	defer e.confirmMu.Unlock()
+	return e.leaseCancel, e.leaseDone, e.loseOwn, true
 }
 
 // endPull tells the pull loop to end. What it has received is still handled.
