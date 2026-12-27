@@ -64,7 +64,10 @@ func (e *Endpoint) verdict() leaseVerdict {
 		return verdictLost
 	}
 	if kv, _, _ := e.heldLease(); kv == nil {
-		return verdictHeld // no lease bucket (not a serving endpoint): nothing to confirm
+		if e.hadName.Load() {
+			return verdictUnknown // the name was given back: a goroutine that is still running may not act for it
+		}
+		return verdictHeld // the name was never held (not a serving endpoint): nothing to confirm
 	}
 	if e.nameFree.Load() {
 		return verdictUnknown // the name was free: see receive.go

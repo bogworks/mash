@@ -1146,3 +1146,57 @@ func TestReceiveStartedForANameGivenBack(t *testing.T) {
 		t.Fatalf("a receiver started: %v", err)
 	}
 }
+
+type ackSpy struct {
+	jetstream.Msg
+	n *atomic.Int32
+}
+
+func (a ackSpy) Ack() error { a.n.Add(1); return a.Msg.Ack() }
+
+// A goroutine of the receiver that Stop no longer waits for does not acknowledge for a name given back.
+func TestReceiveNoAckAfterDropName(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.open(g.line.url())
+	l := &stuckLog{free: make(chan struct{})}
+	var freed sync.Once
+	free := func() { freed.Do(func() { close(l.free) }) }
+	p.ep.log.SetOutput(l)
+	p = g.take(p)
+	t.Cleanup(free)
+	subj := taddr("a").MailSubject()
+	h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+	publishRaw(t, nc, subj, h.Encode(), "twice")
+	publishRaw(t, nc, subj, h.Encode(), "twice")
+	untilWithin(t, 5*time.Second, "both waiting", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.waiting) == 2
+	}, nil)
+	var acks atomic.Int32
+	p.r.mu.Lock()
+	p.r.waiting[1].p.msg = ackSpy{p.r.waiting[1].p.msg, &acks}
+	p.r.mu.Unlock()
+	g.next(p, 1)
+	l.blocked.Store(true)
+	if _, err := p.r.Next(ctxFor(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Next: %v", err)
+	}
+	untilWithin(t, 5*time.Second, "the line about the copy held", func() bool { return l.stuck.Load() > 0 }, nil)
+	within(t, receiveStopWait+5*time.Second, "DropName", p.ep.DropName)
+	free()
+	p.r.wg.Wait()
+	if n := acks.Load(); n != 0 {
+		t.Errorf("%d acknowledgements after DropName", n)
+	}
+	if p.ep.mayAck(pending{}) {
+		t.Error("an endpoint that gave its name back may acknowledge")
+	}
+}

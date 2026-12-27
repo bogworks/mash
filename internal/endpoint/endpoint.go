@@ -110,6 +110,7 @@ type Endpoint struct {
 	warnedToken bool // the shared-launch-token warning was printed
 	leaseCancel context.CancelFunc
 	leaseDone   chan struct{}
+	hadName     atomic.Bool // set once the name has been held, also after it was given back (verdict)
 	leaseLost   chan error
 	// giveUpLease makes a loss that the current lease's goroutines report from now on count for nothing (keepLease).
 	giveUpLease func()
@@ -1003,6 +1004,7 @@ func (e *Endpoint) keepLease() {
 	// Held here, not read from the fields: a goroutine of this lease may wake when the next one is held.
 	done, lost := make(chan struct{}), make(chan error, 1)
 	kv := e.leaseKV // DropName sets the field to nil
+	e.hadName.Store(true)
 	e.setLeaseCancel(cancel)
 	e.leaseLost = lost
 	var mu sync.Mutex // so that no loss is stored once givenUp is set
