@@ -281,6 +281,28 @@ func TestEndpointHintOfAStagedKeyNamesNoCreateOfAnEndpointThatExists(t *testing.
 	}
 }
 
+// A folder that cannot be synced after the output was written fails create and reissue, and keeps the staged key.
+func TestEndpointFailedSyncKeepsTheStagedKey(t *testing.T) {
+	for _, verb := range []string{"create", "reissue"} {
+		t.Run(verb, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("nosync")
+			if verb == "reissue" {
+				h.seed(a)
+			}
+			args, out := []string{"endpoint", verb, a.String()}, h.creds(a)
+			epSyncDir = func(string) error { return os.ErrInvalid }
+			t.Cleanup(func() { epSyncDir = syncDir })
+			_, se, code := h.run(args...)
+			if code != 1 || !strings.Contains(squeezed(se), "couldnotbesynced") || gone(t, out+".pending") {
+				t.Fatalf("%d %q", code, se)
+			}
+		})
+	}
+}
+
 // The hint for the refused key of this path's marker moves the marker aside: a run with another key that met it would
 // be sent back to the refused one.
 func TestEndpointRefusedMarkedKeyHintMovesTheMarker(t *testing.T) {
