@@ -30,10 +30,12 @@ func declareRelease(t *testing.T, repo string, targets []release.Target) (build,
 // Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 	t.Setenv("GOPROXY", "off") // theirs is never looked for on a network
-	// A go that records each call's toolchain and, for a build, writes the asset's name to what -o names.
+	// A go that records each call's toolchain and subcommand, a line a call, and, for a build, writes the asset's name
+	// to what -o names.
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls")
-	if err := writeExec(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"$GOTOOLCHAIN\" >> '"+calls+"'\n"+
+	t.Setenv("FAKE_GO_CALLS", calls) // BuildCmd keeps it: it drops only GO* and CGO_* variables
+	if err := writeExec(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"$GOTOOLCHAIN $1\" >> \"$FAKE_GO_CALLS\"\n"+
 		"o=\nfor a; do [ \"$o\" = -o ] && printf %s \"${a##*/}-$GOOS-$GOARCH\" > \"$a\"; o=$a; done\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +77,16 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		asked := map[string]bool{}
-		for _, v := range strings.Fields(string(got)) {
-			asked[v] = true
+		built := false
+		for _, line := range strings.Split(strings.TrimSuffix(string(got), "\n"), "\n") {
+			toolchain, sub, _ := strings.Cut(line, " ") // an unset GOTOOLCHAIN leaves it empty
+			if toolchain != theirs {
+				t.Errorf("draft=%v: go %s ran with toolchain %q, want %s", draft, sub, toolchain, theirs)
+			}
+			built = built || sub == "build"
 		}
-		if len(asked) != 1 || !asked[theirs] {
-			t.Errorf("draft=%v: built with %v, want only %s", draft, asked, theirs)
+		if !built {
+			t.Errorf("draft=%v: no go build was run: %q", draft, got)
 		}
 		switch {
 		case !draft && err != nil:
