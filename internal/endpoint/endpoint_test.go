@@ -98,6 +98,20 @@ type events struct {
 	mu   sync.Mutex
 	list []string
 	fail atomic.Int32 // fail this many deliveries first
+	// Set by serveCfg only.
+	ran    chan struct{} // closed when Run has returned
+	runErr error         // what Run returned; read it after ran is closed
+	began  time.Duration // how long serve took to begin reading
+}
+
+// ended says how Run ended, for a failure message; "" while it runs or where that is not kept.
+func (ev *events) ended() string {
+	select {
+	case <-ev.ran: // a nil channel is never ready
+		return fmt.Sprintf("; serve ended: %v", ev.runErr)
+	default:
+		return ""
+	}
 }
 
 func (ev *events) deliver(text string, meta map[string]string) error {
@@ -126,7 +140,7 @@ func (ev *events) waitFor(t *testing.T, n int, d time.Duration) []string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("wanted %d events, got %d: %q", n, len(ev.all()), ev.all())
+	t.Fatalf("wanted %d events, got %d: %q%s", n, len(ev.all()), ev.all(), ev.ended())
 	return nil
 }
 
@@ -257,7 +271,12 @@ func TestForgedDroppedClaimedLabelled(t *testing.T) {
 	publishRaw(t, nc, subj, "", "absent body")
 
 	a, ev := f.run(t, "a")
-	got := strings.Join(ev.waitFor(t, 1, 5*time.Second), "\n")
+	var got string
+	// On a slow machine each of the two comes in a delivery of its own.
+	untilWithin(t, 30*time.Second, "both other mails", func() bool {
+		got = strings.Join(ev.all(), "\n")
+		return strings.Contains(got, "claimed body") && strings.Contains(got, "absent body")
+	}, func() string { return got })
 	if strings.Contains(got, "forged body") {
 		t.Fatalf("forged mail was shown:\n%s", got)
 	}

@@ -731,6 +731,7 @@ func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
 				!strings.Contains(r.err.Error(), "part of the answer may be missing"+mayHaveIt) {
 				t.Errorf("context ended %t: %q %v", ended, r.answer, r.err)
 			}
+			wantCutText(t, r.err, true)
 		case <-time.After(10 * time.Second):
 			t.Fatalf("context ended %t: Ask did not return", ended)
 		}

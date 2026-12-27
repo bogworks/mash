@@ -732,14 +732,23 @@ func TestStartServiceGivenUpKeepsTheLaterService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := nc.PublishRequest(mustSubj(taddr("a")).Status, inbox, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := answers.NextMsg(2 * time.Second); err != nil {
+	if _, err := nc.Request(mustSubj(taddr("a")).Status, nil, 2*time.Second); err != nil {
 		t.Errorf("no answer to the status request: %v", err)
 	}
-	if m, err := answers.NextMsg(500 * time.Millisecond); err == nil {
-		t.Errorf("a second answer to the status request: %s", m.Data)
+	// Every service that lives answers this one: the queue group gives a status request to only one of them.
+	if err := nc.PublishRequest("$SRV.INFO.agents", inbox, nil); err != nil {
+		t.Fatal(err)
+	}
+	var services []string
+	for {
+		m, err := answers.NextMsg(time.Second)
+		if err != nil {
+			break
+		}
+		services = append(services, string(m.Data))
+	}
+	if len(services) != 1 {
+		t.Errorf("%d services answer, want the second only: %s", len(services), services)
 	}
 	ep.StopService()
 	if err := ep.Conn().Flush(); err != nil {
