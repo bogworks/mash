@@ -189,8 +189,9 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 // without a deadline gets the configuration's call_timeout, or 15 seconds.
 //
 // When the mailbox is deleted and made anew while the program holds the name, the old mail is given up and the program
-// gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one, which is then
-// not handed out.
+// gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
+// number, which is then not handed out. mashctl makes no mailbox anew. Whoever does it by hand stops the programs that
+// read it first, and starts its numbers above the old ones (the stream's first_seq).
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.

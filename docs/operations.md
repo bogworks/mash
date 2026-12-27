@@ -455,6 +455,15 @@ By default each inbox keeps mail for 30 days or 16 MiB, whichever comes first, d
 
 A full inbox drops its oldest mail, read or not, and the server keeps no counter for it. mash derives the loss from the stream: a message whose sequence is below the stream's first no longer exists (deleting and purging are denied, so a limit dropped it), and a message the endpoint's consumer never received was lost unread. `mashctl doctor` fails the `endpoints` check for each endpoint whose inbox lost mail unread (`1 inbox has lost mail unread: acme.demo.bob`). An inbox at least 90% full that has lost nothing unread is a warning (`1 inbox is 90% full or more: acme.demo.bob`): operational state, not a misconfiguration, so it does not change the exit code unless `--strict` is given. Read mail sooner, or find the sender that floods it with `mashctl endpoint inbox`; deleting and creating an endpoint again starts the count over. `evicted` also counts mail that aged out (`inbox_max_age`), and `evicted_unread` is a lower bound, which is why every message says "at least". The count comes from the consumer's sequences, which count deliveries, not what was shown to the user: mail that was fetched but never shown, or that was redelivered, can make it undercount, so a clean run does not prove that nothing was lost. The check fails whenever the lower bound is above 0.
 
+### An inbox made anew by hand
+
+`mashctl` never makes an existing endpoint's inbox anew. When you delete the stream with another NATS tool and make it again:
+
+1. Stop the sessions and programs that read the inbox first.
+2. Start the new stream's numbers above the old ones: set `first_seq` to a number above the old stream's last sequence. When the old stream is gone already, take a number far above any that you have seen.
+
+An acknowledgement names a message by its number only. If the numbers start at 1 again while a program still runs, its confirmation of an old message can confirm a new one with the same number, and nobody gets that one. The program notices the new inbox by itself, but not before the first such message.
+
 ## Limits
 
 The caps on inboxes and buckets are configurable. The defaults are what mash has always used:
