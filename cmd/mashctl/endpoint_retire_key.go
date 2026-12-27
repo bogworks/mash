@@ -71,7 +71,7 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 		return nil, nil, failErr(err)
 	}
 	defer nc.Close()
-	params := apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers}
+	params := apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, Servers: servers}
 	// A key that one server still accepts is not cancelled.
 	if src.Canceled, err = apply.RevocationsInEveryCopy(ctx, params); err != nil {
 		return nil, nil, failed("the account cannot be read", err)
@@ -233,7 +233,7 @@ func accountRevocations(ctx context.Context, cfg config.Config, env func(string)
 		return nil, err
 	}
 	defer nc.Close()
-	return apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers})
+	return apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, Servers: servers})
 }
 
 // adminShare is a third of the time ctx has left.
