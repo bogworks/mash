@@ -1197,7 +1197,7 @@ func TestReceiveNoAckAfterDropName(t *testing.T) {
 	}, nil)
 	var acks atomic.Int32
 	p.r.mu.Lock()
-	p.r.waiting[1].p.msg = ackSpy{p.r.waiting[1].p.msg, &acks}
+	p.r.waiting[1].p.msg = ackSpy{p.r.waiting[1].msg, &acks}
 	p.r.mu.Unlock()
 	g.next(p, 1)
 	l.blocked.Store(true)

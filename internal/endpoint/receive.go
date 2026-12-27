@@ -682,7 +682,7 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 			continue
 		}
 		r.seen.mark(p)
-		m = &Received{Mail: p.mail, Subject: p.msg.Subject(), Sender: p.msg.Headers().Get(sap.HeaderName), r: r, en: en}
+		m = &Received{Mail: p.mail, Subject: en.msg.Subject(), Sender: en.msg.Headers().Get(sap.HeaderName), r: r, en: en}
 		if user, nonce, ok := strings.Cut(p.key, "\x00"); ok {
 			m.PublicKey, m.Nonce = user, nonce
 		}
