@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,8 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/spool"
 )
 
 // Who refused mail says it is from, and which refusals the session has been told of (ADR 0319). Both are files of
@@ -77,19 +81,16 @@ func readRefusedSenders(path string) (id string, out []claimedEntry) {
 	return id, out
 }
 
-// recordClaimedSender adds the refusal of seq, on the stream with identity id, to the senders file.
-func (e *Endpoint) recordClaimedSender(id string, seq uint64, claimed string) error {
-	dir, err := SpoolDir(e.cfg)
-	if err != nil {
-		return err
-	}
-	refusedMu.Lock()
-	defer refusedMu.Unlock()
+// writeClaimedSender adds the refusal of seq, on the stream with identity id, to the senders file of the state
+// directory dir. The caller holds refusedMu.
+func (e *Endpoint) writeClaimedSender(dir, id string, seq uint64, claimed string) error {
 	p := filepath.Join(dir, refusedSendersFile)
 	have, entries := readRefusedSenders(p)
 	if have != id {
 		entries = nil
 	}
+	// a record tried again (the list could not be written) does not hold two
+	entries = slices.DeleteFunc(entries, func(en claimedEntry) bool { return en.seq == seq })
 	entries = append(entries, claimedEntry{seq, ClaimedSender(claimed)})
 	lines := make([]string, len(entries))
 	size := len(refusedSeqsHeader) + len(id) + 1
@@ -128,24 +129,31 @@ type NewRefusals struct {
 
 // UntoldRefusals reads what there is to tell, from the files alone (no server). ok is false when there is nothing new,
 // or a notice was given less than RefusalNoticeEvery before now. A told file that is missing, damaged or of another
-// inbox stream has told nothing.
+// inbox stream has told nothing. With neither that file nor the senders file, the list is an older mash's alone, whose
+// ages the files do not say: nothing is told until serve has marked the old ones (markOldRefusalsTold).
 func UntoldRefusals(cfg config.Config, now time.Time) (r NewRefusals, ok bool) {
 	dir, err := SpoolDir(cfg)
 	if err != nil {
 		return r, false
 	}
+	unverified := readSeqList(filepath.Join(dir, refusedSeqsFile))
+	id := unverified.ID
+	if id == "" {
+		return r, false
+	}
+	if !exists(filepath.Join(dir, refusedToldFile)) && !exists(filepath.Join(dir, refusedSendersFile)) {
+		return r, false
+	}
 	toldID, told, at := readRefusedTold(filepath.Join(dir, refusedToldFile))
+	if toldID != id { // another stream's record has told nothing of this one, and holds nothing back
+		told, at = 0, time.Time{}
+	}
 	// A time ahead of the clock is a clock that was set back: it does not silence the notice.
 	if since := now.Sub(at); !at.IsZero() && since >= 0 && since < RefusalNoticeEvery {
 		return r, false
 	}
-	id, seqs := readRefusedSeqs(filepath.Join(dir, refusedSeqsFile))
-	if id == "" {
-		return r, false
-	}
-	if toldID != id {
-		told = 0
-	}
+	// A sequence on both lists is malformed, and the notice is of mail not verified.
+	_, seqs := mergeRefusedLists(id, readSeqList(filepath.Join(dir, malformedSeqsFile)), unverified)
 	fresh := map[uint64]bool{}
 	for _, s := range seqs {
 		if s > told {
@@ -179,6 +187,95 @@ func UntoldRefusals(cfg config.Config, now time.Time) (r NewRefusals, ok bool) {
 		return strings.Compare(a.Name, b.Name)
 	})
 	return r, true
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// markOldRefusalsTold is serve's part at its start: when there is no record of what was told of this inbox (a first
+// start, an upgrade, a damaged file, a new inbox), the refusals stored before RecentRefused are taken as told, without
+// a word. status does not count them either. With nothing listed yet, all mail stored before RecentRefused is taken so:
+// a lost list is rebuilt by redeliveries, which come later. The record is written also then, so that the hook is not
+// held back by a senders file that could not be written. When the server cannot be read nothing is written.
+func (e *Endpoint) markOldRefusalsTold(ctx context.Context) {
+	dir, err := SpoolDir(e.cfg)
+	bound, info := e.refusedStream.Load(), e.bindInfo.Load()
+	if err != nil || e.cfg.StateDir == "" || e.noRecords || bound == nil || info == nil || streamIdentity(info) != *bound {
+		return
+	}
+	id := *bound
+	toldPath := filepath.Join(dir, refusedToldFile)
+	if told, _, _ := readRefusedTold(toldPath); told == id {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, lostTimeout)
+	defer cancel()
+	high, err := e.oldRefusedHigh(ctx, dir, info)
+	if err != nil {
+		return
+	}
+	// The hook reads and writes the record under the spool lock: what it recorded meanwhile stays.
+	unlock, err := spool.Spool{Dir: dir}.LockContext(ctx)
+	if err != nil {
+		e.log.Printf("mash: recording old refused mail as told: %v", err)
+		return
+	}
+	defer unlock()
+	if told, _, _ := readRefusedTold(toldPath); told == id {
+		return
+	}
+	line := id + " " + strconv.FormatUint(high, 10) + " 0\n"
+	if err := replaceFile(toldPath, []byte(line)); err != nil {
+		e.log.Printf("mash: recording old refused mail as told: %v", err)
+	}
+}
+
+// oldRefusedHigh is the sequence up to which refusals of the inbox described by info are taken as told: the last one
+// listed, or with none listed the last one stored, before RecentRefused. 0 when there is none.
+func (e *Endpoint) oldRefusedHigh(ctx context.Context, dir string, info *jetstream.StreamInfo) (uint64, error) {
+	id, since := streamIdentity(info), LostClock().Add(-RecentRefused)
+	unverified := readSeqList(filepath.Join(dir, refusedSeqsFile))
+	held := map[uint64]string{}
+	if unverified.ID == id && len(unverified.Entries) > 0 {
+		_, seqs := mergeRefusedLists(id, readSeqList(filepath.Join(dir, malformedSeqsFile)), unverified)
+		for _, seq := range seqs {
+			if seq >= info.State.FirstSeq {
+				held[seq] = ClassNotVerified
+			}
+		}
+	} else {
+		// The stream's own times answer the usual cases without reading a message.
+		switch st := info.State; {
+		case st.Msgs == 0 || st.LastTime.Before(since):
+			return st.LastSeq, nil
+		case !st.FirstTime.Before(since):
+			return 0, nil
+		default:
+			for seq := st.FirstSeq; seq <= st.LastSeq; seq++ {
+				held[seq] = ClassNotVerified
+			}
+		}
+	}
+	if len(held) == 0 {
+		return 0, nil
+	}
+	s, err := e.js.Stream(ctx, e.ident.InboxStream())
+	if err != nil {
+		return 0, err
+	}
+	recent, _, err := recentSeqs(ctx, e.storedTime(s), held, since)
+	if err != nil {
+		return 0, err
+	}
+	var high uint64
+	for seq := range held {
+		if len(recent) == 0 || seq < recent[0] {
+			high = max(high, seq)
+		}
+	}
+	return high, nil
 }
 
 // MarkRefusalsTold records that r was said at now, so that a later run, or a restart, does not say it again.

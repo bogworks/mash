@@ -272,15 +272,12 @@ func (e *Endpoint) refuse(seq uint64, claimed string, trust sap.Trust) (recorded
 		return true, true
 	}
 	line := fmt.Sprintf("refused message %d from %s: not verified (%s)", seq, refusedSender(claimed), trust)
-	_, added, err := e.recordRefusalNew(seq)
+	_, added, nameErr, err := e.recordRefusalNamed(seq, &claimed)
 	if err != nil {
 		line += fmt.Sprintf("; the refusal could not be recorded: %v", err)
 	}
-	if id := e.refusedStream.Load(); added && id != nil {
-		// Only for the names shown of refused mail: a failure holds nothing up.
-		if serr := e.recordClaimedSender(*id, seq, claimed); serr != nil {
-			line += fmt.Sprintf("; who it says it is from could not be recorded: %v", serr)
-		}
+	if nameErr != nil {
+		line += fmt.Sprintf("; who it says it is from could not be recorded: %v", nameErr)
 	}
 	e.log.Print(line)
 	return err == nil, added
@@ -699,23 +696,31 @@ func (e *Endpoint) reconcileRefusedCount(stream string) error {
 // recordRefusalNew is recordRefusal; added reports whether seq was new (counted now), false when it was already
 // recorded and the count is returned as it stands.
 func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
+	n, added, _, err = e.recordRefusalNamed(seq, nil)
+	return n, added, err
+}
+
+// recordRefusalNamed is recordRefusalNew; with claimed set it also records who a new refusal says it is from, before
+// the refusal is listed, so that a hook never sees the one without the other. nameErr is that record's failure, which
+// holds nothing up: it costs a name.
+func (e *Endpoint) recordRefusalNamed(seq uint64, claimed *string) (n int, added bool, nameErr, err error) {
 	if e.cfg.StateDir == "" {
-		return 0, false, errors.New("no state directory")
+		return 0, false, nil, errors.New("no state directory")
 	}
 	dir, err := SpoolDir(e.cfg)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	id, err := e.bindRefusals(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return 0, false, err
+		return 0, false, nil, err
 	}
 	p := filepath.Join(dir, refusedSeqsFile)
 	if _, err := os.Stat(p); err != nil {
@@ -723,7 +728,7 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 		// the mail refused and acked before it. Judged-since goes first, with a floor no lower than anything stored so
 		// far (no network call), so that mail is not vouched for.
 		if err := e.writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
-			return 0, false, err
+			return 0, false, nameErr, err
 		}
 	}
 	fid, seqs, pruned := readRefusedFile(p)
@@ -740,22 +745,25 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 	if fid == id {
 		if base := have - len(seqs); base > pruned {
 			if err := writeRefusedSeqs(p, id, base, seqs); err != nil {
-				return 0, false, err
+				return 0, false, nameErr, err
 			}
 			pruned = base
 		}
 	}
 	if slices.Contains(seqs, seq) {
-		return have, false, rerr
+		return have, false, nil, rerr
+	}
+	if claimed != nil {
+		nameErr = e.writeClaimedSender(dir, id, seq, *claimed)
 	}
 	if err := e.appendListEntry(ctx, p, seqList{ID: id, Pruned: pruned, Entries: entriesOf(seqs)}, seqEntry{Seq: seq}); err != nil {
-		return 0, false, err
+		return 0, false, nameErr, err
 	}
 	n = have + 1
 	if err := replaceFile(filepath.Join(dir, RefusedFile), []byte(strconv.Itoa(n)+"\n")); err != nil {
-		return 0, false, err
+		return 0, false, nameErr, err
 	}
-	return n, true, nil
+	return n, true, nameErr, nil
 }
 
 // replaceFile writes data to a temporary file beside path and renames it over path, so a reader never sees half of it.

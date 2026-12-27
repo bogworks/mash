@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
@@ -861,5 +862,29 @@ func TestInboxToolAfterZeroIsFromStart(t *testing.T) {
 		if len(b.asked) != 1 || b.asked[0] != c.want {
 			t.Errorf("%s: asked %+v, want %+v", c.args, b.asked, c.want)
 		}
+	}
+}
+
+// A long address a refused message claims is cut in the table, so that it does not widen the columns until the other
+// rows' previews are no longer cut; --json and --wide keep it whole.
+func TestInboxLongClaimedAddressIsCutInTheTable(t *testing.T) {
+	long := "a-very-long-owner-name.a-very-long-group.a-very-long-name"
+	b := specBox()
+	b.view.Messages[0].Body = strings.Repeat("word ", 40)
+	b.view.Messages[1] = cmds.MailItem{Number: 2, From: "?", Sent: ago(time.Hour), Trust: "refused", Refused: "not verified", ClaimedFrom: long}
+	_, out, _ := runInbox(b, cliframe.Global{})
+	for _, l := range strings.Split(out, "\n") {
+		if utf8.RuneCountInString(l) >= 80 {
+			t.Errorf("%d columns: %q", utf8.RuneCountInString(l), l)
+		}
+	}
+	if !strings.Contains(out, "says: a-very-") || strings.Contains(out, long) {
+		t.Errorf("table:\n%s", out)
+	}
+	if _, js, _ := runInbox(b, cliframe.Global{JSON: true}); !strings.Contains(js, `"claimed_from":"`+long+`"`) || !strings.Contains(js, "…") {
+		t.Errorf("--json: %s", js)
+	}
+	if _, wide, _ := runInbox(b, cliframe.Global{}, "--wide"); !strings.Contains(wide, "says: "+long) {
+		t.Errorf("--wide:\n%s", wide)
 	}
 }

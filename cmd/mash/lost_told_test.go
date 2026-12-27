@@ -139,6 +139,10 @@ func TestStatusSaysLostMailFor7Days(t *testing.T) {
 	}
 	serveAt(t, w, start.Add(time.Minute), recorded)
 	serveAt(t, w, start.Add(2*time.Minute), recorded)
+	// a restart keeps the date the loss was first seen, so that the 7 days end
+	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), " "+strconv.FormatInt(start.Unix(), 10)+"\n") {
+		t.Fatalf("record after two restarts: %q %v, want the date of the first", b, err)
+	}
 	out, _ := w.cli(t, "a", "status")
 	line := fmt.Sprintf("\n  lost: at least %d messages were removed unread: the inbox was full or they\n        were too old", first)
 	if !strings.Contains(strings.Join(strings.Fields(out), " "), strings.Join(strings.Fields(line), " ")) || lostIn(t, w) != first {
@@ -233,4 +237,37 @@ func TestStatusLostNumberThatFell(t *testing.T) {
 	if got := lostIn(t, w); all <= told || got != all-told {
 		t.Fatalf("after new loss status says %d, want %d (lifetime %d, told %d)", got, all-told, all, told)
 	}
+}
+
+// The number can fall to above what was told. A later rise below the earlier peak is still a rise: the loss is dated
+// anew, not told with the old one.
+func TestStatusLostNumberThatFellAboveTheTold(t *testing.T) {
+	w := newWorld(t, "a")
+	smallInbox(t, w)
+	start := time.Now()
+	w.floodOrdinary(t, "a", 200)
+	serveAt(t, w, start, recorded)
+	p := filepath.Join(spoolOf(w.env["a"]).Dir, "lost-told")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// nothing told, and a number seen six days ago that was higher than it is now
+	n := lostIn(t, w)
+	old := start.Add(-6 * 24 * time.Hour).Unix()
+	line := fmt.Sprintf("%s 0 %d %d\n", strings.Fields(string(b))[0], n+1000, old)
+	if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serveAt(t, w, start, func(f []string) bool {
+		return len(f) == 4 && f[2] == strconv.Itoa(n) && f[3] == strconv.FormatInt(old, 10)
+	})
+	w.floodOrdinary(t, "a", 200) // past what serve was delivered
+	more := lostIn(t, w)
+	if more <= n || more >= n+1000 {
+		t.Fatalf("after new loss status says %d, want above %d", more, n)
+	}
+	serveAt(t, w, start, func(f []string) bool {
+		return len(f) == 4 && f[2] == strconv.Itoa(more) && f[3] == strconv.FormatInt(start.Unix(), 10)
+	})
 }

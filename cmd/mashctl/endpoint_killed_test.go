@@ -426,3 +426,17 @@ func TestEndpointReissueStoppedThenRenewedSaysSo(t *testing.T) {
 		t.Errorf("the rerun rotated again: %s, want the staged key %s", now.User, rec.User)
 	}
 }
+
+// The dry run of a reissue that finishes a stopped create does not warn of unread mail: the key does not change.
+func TestEndpointReissueDryRunAfterKilledCreateWarnsOfNoMail(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("kcd")
+	if code := killAt(h, &epAfterEnroll, "endpoint", "create", a.String()); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--dry-run")
+	if code != 0 || so != "Would reissue credentials for "+a.String()+"\n" {
+		t.Errorf("dry run %d %q %q", code, so, se)
+	}
+}

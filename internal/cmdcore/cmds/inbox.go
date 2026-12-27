@@ -173,6 +173,10 @@ type inboxRow struct {
 // the last column of the terminal.
 const previewCols = 79
 
+// claimedCols is the most of a claimed address the table shows: anyone who can send chooses it, and a long one would
+// leave no room for the other rows' previews. --wide and --json give it whole.
+const claimedCols = 18
+
 // inboxPrefixWidth is the display width of the columns before MESSAGE of the table without --wide, for the rows.
 func inboxPrefixWidth(rows []inboxRow) int {
 	w := [6]int{len("NUMBER"), len("FROM"), len("SENT"), len("STATE"), len("URGENT"), len("KIND")}
@@ -243,6 +247,9 @@ func (r InboxResult) Text(o cmdcore.Opts) string {
 	for i, x := range r.rows {
 		row := []string{x.number, x.from, x.when, x.state, x.urgent, x.kind}
 		if r.wide {
+			if x.claimed != "" {
+				row[1] = "says: " + x.claimed
+			}
 			row = append(row, x.trust, x.size)
 		}
 		rows[i] = append(row, x.line)
@@ -307,7 +314,7 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 			if m.Refused != "" { // no sender, no body, no preview: the class is the whole row (TO-1)
 				from := "?"
 				if m.ClaimedFrom != "" {
-					from = "says: " + m.ClaimedFrom
+					from = "says: " + render.Cut(m.ClaimedFrom, claimedCols)
 				}
 				r.rows = append(r.rows, inboxRow{number: strconv.Itoa(m.Number), from: from, claimed: m.ClaimedFrom, when: refusedWhen(at, m.Sent), state: "refused",
 					urgent: "-", kind: "-", trust: "refused", size: "-", line: m.Refused, refused: m.Refused})

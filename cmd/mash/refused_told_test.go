@@ -15,7 +15,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // What a session and its person are told of mail that is refused, waiting or dropped (ADR 0319; #3098, #3223).
@@ -93,6 +95,9 @@ func toldAgo(t *testing.T, w *world, as string) {
 }
 
 const askAgain = "If you expected mail from them, ask them to send it again."
+
+// askSender is the closing line when the notice names nobody.
+const askSender = "If you expected mail, ask its sender to send it again."
 
 // (a) #3223: the sender's key is replaced before the reader fetched its mail.
 func TestReissueBeforeTheReaderFetchesIsTold(t *testing.T) {
@@ -177,7 +182,7 @@ func TestThousandRefusedGiveOneNotice(t *testing.T) {
 	}
 	refusedOf(t, w, "a", 1000)
 	want := "mash: 1000 messages were refused and are not shown: the sender could not be verified.\n" +
-		"They say they are from " + tTo("b") + "; nothing proves it.\n" + askAgain
+		"They say they are from " + tTo("b") + ", among others; nothing proves it.\n" + askAgain
 	if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != want {
 		t.Fatalf("notice:\n%q\nwant\n%q", got, want)
 	}
@@ -236,7 +241,7 @@ func TestRestartGivesNoSecondNotice(t *testing.T) {
 	s := hookedServe(t, w, "a")
 	publishUnsigned(t, w, "a", "b", "one")
 	refusedOf(t, w, "a", 1)
-	want := "mash: 1 message was refused and is not shown: the sender could not be verified.\n" + askAgain
+	want := "mash: 1 message was refused and is not shown: the sender could not be verified.\n" + askSender
 	if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != want {
 		t.Fatalf("notice: %q", got)
 	}
@@ -276,7 +281,7 @@ func TestClaimedNameThatIsNoAddressAppearsNowhere(t *testing.T) {
 	refusedOf(t, w, "a", 5)
 	hook := runHook(t, w.env["a"], "UserPromptSubmit")
 	// the first has a line break: it is refused for its header, which the notice does not count
-	if want := "mash: 4 messages were refused and are not shown: the sender could not be verified.\n" + askAgain; hook != want {
+	if want := "mash: 4 messages were refused and are not shown: the sender could not be verified.\n" + askSender; hook != want {
 		t.Fatalf("notice: %q", hook)
 	}
 	all := hook
@@ -317,6 +322,25 @@ func TestStatusNotesWaitingMail(t *testing.T) {
 	}
 }
 
+// #3098: an inbox with no consumer has acknowledged nothing, so all it holds is waiting.
+func TestStatusNotesWaitingMailWithNoConsumer(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.env["a"]["MASH_WAKE_COUNT"] = "1"
+	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteConsumer(context.Background(), tAddr("a").InboxStream(), store.Consumer); err != nil {
+		t.Fatal(err)
+	}
+	w.cli(t, "b", "send", tTo("a"), "one")
+	w.cli(t, "b", "send", tTo("a"), "two")
+	out, code := w.cli(t, "a", "status")
+	if want := tTo("a") + ": ready, offline\n  waiting: 2 messages, the oldest for AGE (mash inbox)\n"; code != 0 || ageless(out) != want {
+		t.Fatalf("status %d:\n%q\nwant\n%q", code, out, want)
+	}
+}
+
 // #3098: a full inbox is said by status, and so is the mail it dropped unread.
 func TestStatusNotesFullAndDroppedMail(t *testing.T) {
 	w := newWorld(t, "a")
@@ -350,5 +374,161 @@ func TestStatusNotesFullAndDroppedMail(t *testing.T) {
 	out, _ = w.cli(t, "a", "status", "--detail", "--json")
 	if !strings.Contains(out, `{"note":"lost","at_least":`) {
 		t.Fatalf("status --detail --json: %s", out)
+	}
+}
+
+// A message refused because it is not mail of the inbox (its headers are a server's answer's) is refused for its header:
+// no view names who it claims to be from.
+func TestRefusedForItsHeaderIsNotNamed(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	hookedServe(t, w, "a")
+	_, user := w.e.Mint(t, tAddr("other"))
+	m := nats.NewMsg(tAddr("a").MailSubject())
+	m.Data = []byte("x")
+	m.Header.Set("Nats-Num-Pending", "1")
+	m.Header.Set(sap.HeaderName, sap.SenderHeader{V: 1, Account: w.e.Account, User: user, Name: tTo("b")}.Encode())
+	if _, err := w.e.Conn(t, w.e.AdminCreds).RequestMsg(m, testWait); err != nil {
+		t.Fatal(err)
+	}
+	refusedOf(t, w, "a", 1)
+	for _, args := range [][]string{{"inbox"}, {"inbox", "--json"}} {
+		if out, _ := w.cli(t, "a", args...); strings.Contains(out, "says:") || strings.Contains(out, "claimed_from") || !strings.Contains(out, "refused") {
+			t.Errorf("%v:\n%s", args, out)
+		}
+	}
+}
+
+// A sequence on both lists is one refusal, malformed, as the inbox says: the notice of mail not verified leaves it out.
+func TestNoticeLeavesOutWhatIsAlsoMalformed(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	hookedServe(t, w, "a")
+	publishUnsigned(t, w, "a", "b", "one")
+	refusedOf(t, w, "a", 1)
+	dir := spoolOf(w.env["a"]).Dir
+	unv, err := os.ReadFile(filepath.Join(dir, "refused-unverified.seqs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := strings.Cut(string(unv), "\n")
+	if err := os.WriteFile(filepath.Join(dir, "refused-malformed.seqs"), []byte(head+"\nscanned 0\n1 unreadable sender header\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != "" {
+		t.Fatalf("a malformed refusal is announced as not verified: %q", got)
+	}
+}
+
+// The ten minutes between notices are of one inbox: a mailbox made anew does not inherit them.
+func TestRemadeInboxDoesNotInheritThePause(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	hookedServe(t, w, "a")
+	publishUnsigned(t, w, "a", "b", "one")
+	refusedOf(t, w, "a", 1)
+	line := fmt.Sprintf("OTHER@2000-01-01T00:00:00Z 999999 %d\n", time.Now().Unix())
+	if err := os.WriteFile(filepath.Join(spoolOf(w.env["a"]).Dir, "refused-told"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runHook(t, w.env["a"], "UserPromptSubmit"); !strings.HasPrefix(got, "mash: 1 message was refused") {
+		t.Fatalf("after another stream's recent notice: %q", got)
+	}
+}
+
+// When none of the refused mail counted has a time that can be read, the note gives no age.
+func TestRefusedNoteWithoutATimeGivesNoAge(t *testing.T) {
+	n := endpoint.Notes{Refused: endpoint.RefusedCounts{Total: 1, ByClass: map[string]int{endpoint.ClassNotVerified: 1}}}
+	got := statusNotes(n, time.Now())
+	if len(got) != 1 || got[0].NewestSeconds != nil {
+		t.Fatalf("notes: %+v", got)
+	}
+}
+
+// asBeforeTheUpgrade leaves of the refusal of one message what 0.6.6 leaves: the list, and no record of who it claims
+// to be from or of a notice.
+func asBeforeTheUpgrade(t *testing.T, w *world) (dir string) {
+	t.Helper()
+	s := hookedServe(t, w, "a")
+	publishUnsigned(t, w, "a", "b", "one")
+	refusedOf(t, w, "a", 1)
+	stopServe(t, s)
+	dir = spoolOf(w.env["a"]).Dir
+	for _, f := range []string{"refused-senders", "refused-told"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// serveMarks starts serve with its clock ahead by ahead and waits for the record of what is told.
+func serveMarks(t *testing.T, w *world, ahead time.Duration) {
+	t.Helper()
+	old := endpoint.LostClock
+	at := time.Now().Add(ahead)
+	endpoint.LostClock = func() time.Time { return at }
+	t.Cleanup(func() { endpoint.LostClock = old }) // after serve's own cleanup
+	hookedServe(t, w, "a")
+	eventually(t, testWait, "serve wrote what is told", func() bool {
+		b, err := os.ReadFile(filepath.Join(spoolOf(w.env["a"]).Dir, "refused-told"))
+		return err == nil && len(strings.Fields(string(b))) == 3
+	})
+}
+
+// The first hook run after an upgrade does not announce refusals older than a week, before serve has started anew or
+// after, and nor does a run after the record was damaged and serve started.
+func TestOldRefusalsAreTakenAsTold(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		w := newWorld(t, "a", "b")
+		dir := asBeforeTheUpgrade(t, w)
+		if damaged {
+			if err := os.WriteFile(filepath.Join(dir, "refused-told"), []byte("\x00garbage"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != "" {
+			t.Fatalf("before the new serve: %q", got)
+		}
+		serveMarks(t, w, 8*24*time.Hour)
+		if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != "" {
+			t.Fatalf("damaged %v: a week-old refusal is announced: %q", damaged, got)
+		}
+	}
+}
+
+// A refusal of the last week that the older mash did not announce is told once serve has started.
+func TestRecentRefusalsAreToldAfterTheUpgrade(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	asBeforeTheUpgrade(t, w)
+	serveMarks(t, w, 0)
+	if got := runHook(t, w.env["a"], "UserPromptSubmit"); !strings.HasPrefix(got, "mash: 1 message was refused") {
+		t.Fatalf("a recent refusal is not told: %q", got)
+	}
+}
+
+// A list of names that misses some of the messages says "among others", and no line says "them" with nobody named.
+func TestRefusedNoticeWordsOfAnIncompleteList(t *testing.T) {
+	named := func(n ...int) (out []endpoint.ClaimedCount) {
+		for i, c := range n {
+			out = append(out, endpoint.ClaimedCount{Name: "o.dev." + string(rune('c'+i)), N: c})
+		}
+		return out
+	}
+	const head = "mash: 9 messages were refused and are not shown: the sender could not be verified.\n"
+	for _, c := range []struct {
+		r    endpoint.NewRefusals
+		want string
+	}{
+		// some claim no address
+		{endpoint.NewRefusals{Count: 9, Complete: true, Names: named(3)},
+			head + "They say they are from o.dev.c (3), among others; nothing proves it.\n" + askAgain},
+		// the senders file no longer holds them all
+		{endpoint.NewRefusals{Count: 9, Names: named(9)},
+			head + "They say they are from o.dev.c, among others; nothing proves it.\n" + askAgain},
+		{endpoint.NewRefusals{Count: 9, Names: named(1, 1, 1, 1, 1)},
+			head + "They say they are from o.dev.c, o.dev.d, o.dev.e, among others; nothing proves it.\n" + askAgain},
+		{endpoint.NewRefusals{Count: 9},
+			head + askSender},
+	} {
+		if got := refusedNotice(c.r); got != c.want {
+			t.Errorf("%+v:\n%q\nwant\n%q", c.r, got, c.want)
+		}
 	}
 }
