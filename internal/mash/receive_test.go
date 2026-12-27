@@ -804,6 +804,12 @@ func TestReceiveAfterAKill(t *testing.T) {
 			}
 			saidKey := map[string]string{} // by text, as the child had it
 			var at string
+			// The child is killed before a Confirm can have answered.
+			notConfirmed := func(s string) {
+				if strings.HasPrefix(s, "done ") {
+					t.Errorf("the child confirmed: %s", s)
+				}
+			}
 			timeout := time.After(30 * time.Second)
 			for at == "" {
 				select {
@@ -812,6 +818,7 @@ func TestReceiveAfterAKill(t *testing.T) {
 						t.Fatal("the child ended")
 					}
 					t.Log("child:", s)
+					notConfirmed(s)
 					if w := strings.Fields(s); len(w) == 3 && w[0] == "save" {
 						saidKey[w[2]] = w[1]
 					}
@@ -828,11 +835,7 @@ func TestReceiveAfterAKill(t *testing.T) {
 					t.Fatal("the child did not get there")
 				}
 			}
-			c.kill(func(s string) {
-				if strings.HasPrefix(s, "done ") {
-					t.Errorf("the child confirmed: %s", s)
-				}
-			})
+			c.kill(notConfirmed)
 			e := openOK(t, a)
 			holdOK(t, e)
 			for range 3 {
