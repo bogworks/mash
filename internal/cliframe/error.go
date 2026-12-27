@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/bogworks/mash/internal/cellwidth"
@@ -22,7 +23,7 @@ type Error struct {
 	// or name that would not fit on its own line below it, indented. The JSON message stays Msg.
 	Text string
 	// Whole, when set, is a path on a line of its own in Text (indented two spaces) that is never folded. A relative
-	// path with spaces does not look like a path to Fold.
+	// path with spaces does not look like a path to Fold. More than one such path is one per line.
 	Whole string
 }
 
@@ -33,18 +34,20 @@ func (e *Error) WithText(text string) *Error {
 	return &c
 }
 
-// WithPathText is WithText for a text that holds path on a line of its own: that line is never folded.
+// WithPathText is WithText for a text that holds path on a line of its own: that line is never folded, nor is the
+// line of a path given to an earlier call.
 func (e *Error) WithPathText(text, path string) *Error {
 	c := e.WithText(text)
-	c.Whole = path
+	c.Whole = strings.TrimPrefix(c.Whole+"\n"+path, "\n")
 	return c
 }
 
-// foldText folds text line by line, leaving the line that holds whole alone.
+// foldText folds text line by line, leaving each line that holds a path of whole alone.
 func foldText(text, whole string) string {
 	lines := strings.Split(text, "\n")
 	for i, l := range lines {
-		if whole == "" || l != foldIndent+whole {
+		path, indented := strings.CutPrefix(l, foldIndent)
+		if whole == "" || !indented || !slices.Contains(strings.Split(whole, "\n"), path) {
 			lines[i] = Fold(l)
 		}
 	}
