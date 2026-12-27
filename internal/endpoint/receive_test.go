@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -496,12 +497,66 @@ func TestReceive(t *testing.T) {
 			publishRaw(t, nc, subj, h.Encode(), "x")
 		}
 		p := g.hold()
-		got, err := p.r.Fetch(ctxFor(t, 30*time.Second), 2*max)
-		if err != nil || len(got) != max {
-			t.Fatalf("Fetch: %d, %v", len(got), err)
+		// The server's counts, without t, so that the goroutine below may ask too.
+		counts := func() string {
+			c, err := g.js.Consumer(ctxFor(t, 10*time.Second), taddr("a").InboxStream(), store.Consumer)
+			if err != nil {
+				return "no consumer info: " + err.Error()
+			}
+			ci := c.CachedInfo()
+			return fmt.Sprintf("NumAckPending %d, NumPending %d, Delivered stream %d consumer %d",
+				ci.NumAckPending, ci.NumPending, ci.Delivered.Stream, ci.Delivered.Consumer)
+		}
+		ctx, cancel := context.WithCancel(ctxFor(t, 2*time.Minute)) // about a second; a loaded machine needs more
+		defer cancel()
+		// Beside the Fetch, watch how many mails are in, and end it early when no more come.
+		var hundreds []string // when each 100 was in
+		var stall, server string
+		done, watched := make(chan struct{}), make(chan struct{})
+		start := time.Now()
+		go func() {
+			defer close(watched)
+			tick := time.NewTicker(500 * time.Millisecond)
+			defer tick.Stop()
+			seen, mark, last := 0, 100, start
+			for over := false; !over; { // one last look after the Fetch
+				select {
+				case <-done:
+					over = true
+				case <-tick.C:
+				}
+				p.r.mu.Lock()
+				n := p.r.open
+				p.r.mu.Unlock()
+				for ; mark <= max && n >= mark; mark += 100 {
+					hundreds = append(hundreds, fmt.Sprintf("%d at %s", mark, time.Since(start).Round(time.Millisecond)))
+				}
+				if n > seen {
+					seen, last = n, time.Now()
+				} else if !over && n < max && time.Since(last) > 15*time.Second {
+					stall, server = ", no new mail for 15 s", counts() // read before the cancel
+					cancel()
+					return
+				}
+			}
+		}()
+		got, err := p.r.Fetch(ctx, 2*max)
+		took := time.Since(start)
+		close(done)
+		<-watched
+		if server == "" {
+			server = counts()
+		}
+		line := fmt.Sprintf("Fetch: %d, %v%s, after %s; %s; server: %s",
+			len(got), err, stall, took.Round(time.Millisecond), strings.Join(hundreds, ", "), server)
+		if stall != "" || err != nil || len(got) != max {
+			t.Fatal(line)
+		}
+		if took > 20*time.Second {
+			t.Log(line)
 		}
 		g.nothing(p, 500*time.Millisecond)
-		start := time.Now()
+		start = time.Now()
 		none, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
 		if err != nil || len(none) != 0 || time.Since(start) > 2*time.Second {
 			t.Fatalf("Fetch at the limit: %d, %v after %s", len(none), err, time.Since(start))
