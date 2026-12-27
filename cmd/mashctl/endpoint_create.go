@@ -129,6 +129,57 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	return e
 }
 
+// epMovedMarker is e, the refusal code with hint, or for a refused supplied key whose rotation marker is at
+// <out>.pending with the hint that moves the marker aside first: a run with another key would be told that the reissue
+// of this one finishes it (epOthersPending). create and reissue both use it.
+func epMovedMarker(t epTarget, code, hint string, e *cliframe.Error) *cliframe.Error {
+	if code != enroll.CodeKeyRevoked && code != "no_room" || t.makeKey || hint == setupFix {
+		return e
+	}
+	if marked, _ := epMarkerMatches(t.outPath, t.pub, t.addr); !marked {
+		return e
+	}
+	if hint == "" || strings.HasPrefix(hint, "mash key ") {
+		hint = "mash key create --out NAME.seed"
+	}
+	return e.WithHint(epAsideHint(t.outPath+".pending", hint))
+}
+
+// othersPending is epOthersPending for this command: a create names what createNext says once a file is moved aside.
+func (t epTarget) othersPending(pub string, keyOf func(sap.Address) (string, error)) error {
+	if !epOthersFile(t.outPath, t.addr, pub) {
+		return nil
+	}
+	again := t.again
+	if t.verb == "create" {
+		again = t.createNext(keyOf, t.again)
+	}
+	return epOthersPending(t.outPath, t.addr, pub, again, t.reissueOut, t.join, keyOf)
+}
+
+// createNext is the command a create names once a file in its way is moved aside: the same command, the reissue of an
+// endpoint that is there with another key (with the public key file it was given), or none for a deleted address, which
+// cannot be used again. An endpoint that has t.pub already is finished by the same command: a reissue refuses that key.
+// unread is the answer when the directory cannot be read.
+func (t epTarget) createNext(keyOf func(sap.Address) (string, error), unread string) string {
+	key, err := keyOf(t.addr)
+	switch {
+	case err != nil:
+		return unread
+	case key != "" && key == t.pub:
+		return t.again
+	case key != "":
+		if t.pubFile != "" {
+			return t.reissueOut + " " + flagWord("--public-key", t.pubFile, "PATH")
+		}
+		return t.reissueOut
+	}
+	if deleted, err := t.deleted(t.addr); err == nil && deleted {
+		return ""
+	}
+	return t.again
+}
+
 // lostKeyWay is what a create under a policy needs to word the repair of a lost scoped key: whether the directory has
 // the endpoint's record (delete answers "no endpoint" without it), and the commands, with the flags of this run.
 // recorded is false when the directory could not be read, too: then only the restore is named.
@@ -147,6 +198,8 @@ type epTarget struct {
 	pubFile    string // the --public-key value
 	// keyOf is the directory's user key of an address, "" for one with no endpoint.
 	keyOf   func(sap.Address) (string, error)
+	deleted func(sap.Address) (bool, error) // whether the address was deleted; it connects as keyOf does
+	verb    string                          // create or reissue
 	addr    sap.Address
 	cfg     config.Config
 	base    joinBase
@@ -194,7 +247,7 @@ func (e *policyPendingError) Error() string {
 
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
 func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup) (epTarget, error) {
-	t := epTarget{addr: in.addr}
+	t := epTarget{addr: in.addr, verb: verb}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
 		return t, failErr(err)
@@ -270,6 +323,14 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 		defer closeAdmin()
 		return epEndpointKey(ctx, adm, a)
 	}
+	t.deleted = func(a sap.Address) (bool, error) {
+		adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
+		if err != nil {
+			return false, err
+		}
+		defer closeAdmin()
+		return adm.IsBurned(ctx, a)
+	}
 	if pk != "" {
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
@@ -329,6 +390,7 @@ type policyCreated struct {
 type epBare struct {
 	lines []string // the first line is the headline, the rest the detail, as printed
 	hint  string
+	whole string // a path on a line of its own in lines, indented two spaces, which is never folded
 }
 
 func (e *epBare) Error() string { return strings.TrimPrefix(e.lines[0], "not applied: ") }
@@ -342,18 +404,26 @@ func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
 	if jsonOut {
 		// One sentence per line, the detail lines trimmed, and no "error: " of its own (Report adds none in JSON); a hint
 		// folded over lines is one line again.
-		parts := make([]string, len(b.lines))
-		for i, l := range b.lines {
-			parts[i] = strings.TrimSpace(l)
+		msg := strings.TrimPrefix(strings.TrimSpace(b.lines[0]), "error: ")
+		for _, l := range b.lines[1:] {
+			sep := "; "
+			if strings.HasSuffix(msg, ":") { // a label and what it names
+				sep = " "
+			}
+			msg += sep + strings.TrimSpace(l)
 		}
-		parts[0] = strings.TrimPrefix(parts[0], "error: ")
-		e := cliframe.Failf("%s", strings.Join(parts, "; "))
+		e := cliframe.Failf("%s", msg)
 		if b.hint != "" {
 			e = e.WithHint(strings.ReplaceAll(b.hint, "\n  ", " "))
 		}
 		return cliframe.Report(stdout, stderr, e, true)
 	}
-	fmt.Fprintln(stderr, cliframe.Fold(strings.Join(b.lines, "\n")))
+	for _, l := range b.lines {
+		if b.whole == "" || l != "  "+b.whole {
+			l = cliframe.Fold(l)
+		}
+		fmt.Fprintln(stderr, l)
+	}
 	if b.hint != "" {
 		fmt.Fprintln(stderr, "hint: "+b.hint)
 	}
@@ -648,13 +718,28 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, cliframe.Failf("%s", strings.TrimPrefix(strings.TrimPrefix(err.Error(), "mash: "), "provision: "))
 	}
 	var pendingKey string // the key an earlier run staged in <out>.pending
+	// unverified is the command after a run whose output, read back, does not hold its key. With the .pending file of a
+	// key made here gone, that key's seed is gone too and the endpoint is recorded with it: only a reissue goes on.
+	unverified := func() string {
+		if _, lerr := os.Lstat(t.outPath + ".pending"); lerr != nil && t.makeKey {
+			return t.reissueOut
+		}
+		return t.again
+	}
 	// A refusal that leaves <out>.pending behind says how to finish or clear it.
 	refuse := func(r *epRefusal) (epTarget, epResult, error) {
 		e := epErrOf(addr, r.Code, r.Detail)
 		if hint := epKeptHint(t, r.Code, pendingKey); hint != "" {
 			e = e.WithHint(hint)
 		}
-		return t, epResult{}, e
+		return t, epResult{}, epMovedMarker(t, r.Code, "", e)
+	}
+	// refused is the refusal of f, a key that cannot be signed.
+	refused := func(f *epFail) (epTarget, epResult, error) {
+		if f.noHint && !f.noRoom { // no command helps, with another key either
+			return t, epResult{}, f.err(addr)
+		}
+		return t, epResult{}, epMovedMarker(t, f.code, f.hint, f.err(addr))
 	}
 	fail := func(code, detail string) (epTarget, epResult, error) {
 		return t, epResult{}, epErrOf(addr, code, detail)
@@ -684,17 +769,21 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if _, lerr := os.Lstat(pending); lerr == nil {
 			// The marker of a rotation is no staged key: it has the hint it has beside --public-key.
 			if _, _, marker := epReadMarker(pending); marker {
-				return t, epResult{}, epOthersPending(outPath, addr, "", t.again, t.reissueOut, t.keyOf)
+				if epAtMarker != nil {
+					epAtMarker()
+				}
+				// A marker that went meanwhile refuses nothing: the run goes on.
+				if err := t.othersPending("", t.keyOf); err != nil {
+					return t, epResult{}, err
+				}
 			}
+		}
+		if _, lerr := os.Lstat(pending); lerr == nil {
 			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
 			clear(seed)
 			if kerr != nil {
 				e := epErrOf(addr, "write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
-				next := t.again
-				if key, err := t.keyOf(addr); err == nil && key != "" {
-					next = t.reissueOut // a create of an endpoint that is there could only fail
-				}
-				return t, epResult{}, e.WithHint(epAsideHint(pending, next))
+				return t, epResult{}, e.WithHint(epAsideHint(pending, t.createNext(t.keyOf, t.reissueOut)))
 			}
 			pendingKey = k
 		}
@@ -747,7 +836,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// Live and dry run, before anything is written: a --public-key run beside another run's .pending is refused.
 	if !t.makeKey {
 		keyOf := func(a sap.Address) (string, error) { return epEndpointKey(ctx, adm, a) }
-		if err := epOthersPending(outPath, addr, pub, t.again, t.reissueOut, keyOf); err != nil {
+		if err := t.othersPending(pub, keyOf); err != nil {
 			return t, epResult{}, err
 		}
 	}
@@ -801,17 +890,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
 			}
-			return t, epResult{}, f.err(addr)
+			return refused(f)
 		}
 		cutoff = after
 	}
-	// newKey is the command that makes a new key once the staged one is moved aside: a create of an endpoint that is
-	// there could only fail, so it is a reissue, and with no endpoint the same command.
+	// newKey is the command that makes a new key once the staged one is moved aside.
 	newKey := func() string {
-		if key, err := epEndpointKey(ctx, adm, addr); err == nil && key == "" {
-			return t.again
-		}
-		return t.reissueOut
+		return t.createNext(func(a sap.Address) (string, error) { return epEndpointKey(ctx, adm, a) }, t.reissueOut)
 	}
 	// stagedCutoff judges what was read of the staged key's revocations: the cutoff for its credentials, or the refusal.
 	stagedCutoff := func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) (time.Time, error) {
@@ -889,7 +974,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			if good {
 				if err := epRemovePending(outPath, addr, t.join, pendingKey, false); err != nil {
-					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", t.again, err)
+					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", unverified(), err)
 				}
 				return t, epResult{userPub: pendingKey}, nil
 			}
@@ -959,7 +1044,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if !finished {
 				if err := adm.CheckIssuedRoom(ctx, pub); err != nil {
 					if f := noRoom(err); f != nil {
-						return t, epResult{}, f.err(addr)
+						return refused(f)
 					}
 					return fail("server", admin.RewordUnavailable(err.Error()))
 				}
@@ -1035,7 +1120,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	if gen > 0 {
 		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
 			if f := noRoom(perr); f != nil {
-				return t, epResult{}, f.err(addr)
+				return refused(f)
 			}
 			undoMade()
 			if r, ok := epRefusalOf(perr); ok {
@@ -1060,7 +1145,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if err != nil {
 			// Under a policy the account was written: that is said below, and the rerun gets this refusal from Precheck.
 			if f := noRoom(err); f != nil && written == nil {
-				return t, epResult{}, f.err(addr)
+				return refused(f)
 			}
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
@@ -1097,9 +1182,12 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if werr != nil {
 			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
 		}
+		if epAfterWrite != nil {
+			epAfterWrite()
+		}
 		// The staged key, or with --public-key the marker of the stopped rotation this create finishes.
 		if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
-			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, t.again, err)
+			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, unverified(), err)
 		}
 		if bak != "" {
 			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
@@ -1156,7 +1244,7 @@ func epKeptHint(t epTarget, code, stale string) string {
 	// there, and no move of a marker whose reissue can still finish.
 	others := func() string {
 		var e *cliframe.Error
-		if errors.As(epOthersPending(t.outPath, t.addr, t.pub, t.again, t.reissueOut, t.keyOf), &e) {
+		if errors.As(t.othersPending(t.pub, t.keyOf), &e) {
 			return e.Hint
 		}
 		return ""
@@ -1175,7 +1263,18 @@ func epKeptHint(t epTarget, code, stale string) string {
 				}
 			}
 		}
-		return epAsideHint(t.outPath, t.again)
+		again := t.again
+		if t.verb == "create" {
+			own := t
+			if stale != "" {
+				own.pub = stale // an endpoint with the staged key is this run's own
+			}
+			again = own.createNext(t.keyOf, t.again)
+		}
+		if again == "" { // a deleted address: nothing runs after a move, and the .pending file is what is cleared
+			return epAsideHint(pending, "")
+		}
+		return epAsideHint(t.outPath, again)
 	case "creds_mismatch", "creds_unreadable": // a reissue: the creds file is in the way of the run that finishes
 		return epAsideHint(t.outPath, t.again)
 	case enroll.CodeAddressTaken:
@@ -1550,6 +1649,9 @@ func epCredsClaimsOf(raw []byte, path string, addr sap.Address) (*jwt.UserClaims
 	}
 	return uc, nil
 }
+
+// epAfterWrite is a test seam called once a create has written its output, before it is read back.
+var epAfterWrite func()
 
 // enrollCreate and enrollReissue are the library calls the commands make. Tests replace them to inject a failure
 // that is not a refusal; nothing else does.

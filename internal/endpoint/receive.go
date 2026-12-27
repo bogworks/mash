@@ -927,11 +927,12 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first within one call: a mail that is being
 // sent again can come in a later call than a newer one. It returns none when nothing waits, when the server sends no
-// more until a mail is confirmed, or when the program holds as many as the server leaves unconfirmed. A mail that
-// cannot be checked, because its sender cannot be looked up or it cannot be read back, is left out (Fetch waits for its
-// second try if that is near): it is tried again by itself, the log names it (one line a minute for each sender), and
-// it comes with a later call once it can be checked. An error means that no mail was taken. Once the receiver has
-// ended it is that error, also after some were taken: the server has those again. The end of ctx alone leaves them.
+// more until a mail is confirmed, or when the program holds as many as the server leaves unconfirmed. A mail stored
+// just before the call can be missed, and a later call brings it. A mail that cannot be checked, because its sender
+// cannot be looked up or it cannot be read back, is left out (Fetch waits for its second try if that is near): it is
+// tried again by itself, the log names it (one line a minute for each sender), and it comes with a later call once it
+// can be checked. An error means that no mail was taken. Once the receiver has ended it is that error, also after some
+// were taken: the server has those again. The end of ctx alone leaves them.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
 	err := r.failedLocked()

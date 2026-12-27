@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -66,9 +69,10 @@ func TestEndpointReissueLeavesALiveMarkerToItsReissue(t *testing.T) {
 }
 
 // A create or reissue whose output, read back, does not hold the run's key is no success: it keeps <out>.pending and
-// names the output, and the same command leads to an end.
+// names the output, and the hint leads to an end: the same command, or reissue when a create that made its own key finds
+// its .pending file gone, since it recorded the endpoint and only that file held the seed.
 func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
-	for _, c := range []string{"create", "create-rerun", "reissue"} {
+	for _, c := range []string{"create", "create-rerun", "create-public-key", "create-lost", "create-lost-join", "create-rerun-lost", "reissue"} {
 		t.Run(c, func(t *testing.T) {
 			h, _, _ := keptEnv(t)
 			a := ad("unverified")
@@ -78,28 +82,59 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			switch c {
 			case "create":
 				epSyncDir = func(string) error { spoil(); return nil }
+			case "create-public-key": // no .pending file: the output is read back all the same
+				out = filepath.Join(t.TempDir(), "p.join")
+				_, file, _ := epKey(t, t.TempDir(), "p")
+				args = append(args, "--out", out, "--public-key", file)
+				epAfterWrite = spoil
 			case "create-rerun":
 				args, out = stoppedRun(t, h, "create", a, false)
 				epBeforeKeepCheck = spoil
+			case "create-lost": // something else removed the .pending file
+				epAfterWrite = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
+			case "create-lost-join":
+				out = filepath.Join(t.TempDir(), "l.join")
+				args = append(args, "--out", out)
+				epAfterWrite = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
+			case "create-rerun-lost":
+				args, out = stoppedRun(t, h, "create", a, false)
+				epBeforeKeepCheck = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
 			case "reissue":
 				verb, done, args[1] = "reissue", "reissued", "reissue"
 				h.seed(a)
 				epBeforeVerify = spoil
 			}
-			t.Cleanup(func() { epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil })
+			t.Cleanup(func() { epSyncDir, epBeforeKeepCheck, epBeforeVerify, epAfterWrite = syncDir, nil, nil, nil })
 			so, se, code := h.run(args...)
 			want := "endpoint " + a.String() + " was " + done + ", but " + out + ", read back, does not hold its key, so " +
 				out + ".pending was kept"
+			wantHint := "mashctl endpoint " + verb + " " + a.String()
+			if strings.Contains(c, "lost") {
+				wantHint = "mashctl endpoint reissue " + a.String()
+				if c == "create-lost-join" {
+					wantHint += " --out " + out
+				}
+			}
+			lost := c == "create-public-key" || strings.Contains(c, "lost") // no .pending file
+			if lost {
+				want, _, _ = strings.Cut(want, ", so ")
+				if c == "create-public-key" {
+					wantHint = "mashctl " + strings.Join(args, " ")
+				}
+				if strings.Contains(se, ".pending") {
+					t.Fatalf("a file that is not there is named: %q", se)
+				}
+			}
 			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
 				t.Fatalf("%d %q %q", code, so, se)
 			}
-			if hint := hintLine(t, se); hint != "mashctl endpoint "+verb+" "+a.String() {
+			if hint := hintLine(t, se); hint != wantHint {
 				t.Fatalf("hint %q", hint)
 			}
-			if _, err := os.Lstat(out + ".pending"); err != nil {
+			if _, err := os.Lstat(out + ".pending"); err != nil && !lost {
 				t.Fatal("the pending file is gone")
 			}
-			epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil
+			epSyncDir, epBeforeKeepCheck, epBeforeVerify, epAfterWrite = syncDir, nil, nil, nil
 			// The junk at the output path is in the way: each hint is followed until a run succeeds.
 			for range 3 {
 				_, se, code = followHint(t, h, hintLine(t, se))
@@ -321,13 +356,101 @@ func TestEndpointRefusedMarkedKeyHintMovesTheMarker(t *testing.T) {
 	mustMove(t, out, filepath.Join(t.TempDir(), "gone.join"))
 	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
 	_, se, code := h.run(args...)
-	hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl key create --out NAME.seed"
+	hint := "mv -n " + out + ".pending " + out + ".pending.old && mash key create --out NAME.seed"
 	if code != 1 || hintLine(t, se) != hint {
 		t.Fatalf("%d %q, want hint %q", code, se, hint)
 	}
-	mustMove(t, out+".pending", out+".pending.old")
-	_, args[len(args)-1], _ = epKey(t, t.TempDir(), "new")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if _, se, code := followHint(t, h, hintLine(t, se)); code != 0 {
+		t.Fatalf("the hint: %d %q", code, se)
+	}
+	args[len(args)-1] = filepath.Join(dir, "NAME.seed.pub")
 	if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || gone(t, out) {
 		t.Fatalf("after the hint: %d %q", code, se)
+	}
+}
+
+// An endpoint deleted while a reissue waits for the lock is a missing endpoint, not a server failure, in every key mode.
+func TestEndpointReissueOfAnEndpointDeletedWhileItWaits(t *testing.T) {
+	for _, mode := range []string{"made-key", "public-key", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			deleted := false
+			a := ad("late-delete")
+			h.seed(a)
+			dir := t.TempDir()
+			out := filepath.Join(dir, "d.join")
+			pub, file, _ := epKey(t, dir, "given")
+			// a delete cancels the endpoint's key
+			fakeKeyRevoked(t, func(p string) (bool, error) { return deleted && mode == "resume" && p == pub, nil })
+			args := []string{"endpoint", "reissue", a.String(), "--out", out}
+			if mode != "made-key" {
+				args = append(args, "--public-key", file)
+			}
+			if mode == "resume" {
+				if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+					t.Fatalf("not stopped: %d", code)
+				}
+			}
+			epBeforeReissueLock = func() {
+				epBeforeReissueLock = nil
+				if _, se, code := h.run("endpoint", "delete", a.String(), "--yes"); code != 0 {
+					t.Fatalf("delete: %d %q", code, se)
+				}
+				deleted = true
+			}
+			t.Cleanup(func() { epBeforeReissueLock = nil })
+			_, se, code := h.run(args...)
+			if code != 1 || !deleted || !strings.Contains(squeezed(se), squeezed("no endpoint "+a.String())) ||
+				hintLine(t, se) != "mashctl endpoint list" {
+				t.Fatalf("%d %q", code, se)
+			}
+			if _, se, code = followHint(t, h, hintLine(t, se)); code != 0 {
+				t.Fatalf("after the hint: %d %q", code, se)
+			}
+		})
+	}
+}
+
+// The note on a kept file is one sentence in JSON, and its path stands whole on a line of its own in text, also a
+// relative path with spaces that passes 80 columns, and beside another such path.
+func TestEndpointKeptNoteKeepsPathsWhole(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := strings.Repeat("a folder of files ", 5)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out := dir + "/x.join"
+	pending := out + ".pending"
+	mustWrite(t, pending, nil)
+	note := "the .pending file was kept:"
+	for name, c := range map[string]struct {
+		err   error
+		whole []string
+	}{
+		"bare":    {&epBare{lines: []string{"not applied: x: y; nothing was changed"}}, []string{pending}},
+		"plain":   {cliframe.Failf("the clock is behind"), []string{pending}},
+		"wrapped": {cliframe.Failf("the clock is behind").WithWrap(), []string{pending}},
+		"headed":  {headlined(cliframe.Failf("%s already exists", out), out), []string{out, pending}},
+	} {
+		err := epNoteKept(c.err, pending)
+		var so, se bytes.Buffer
+		epReport(&so, &se, err, false)
+		for _, p := range c.whole {
+			if !strings.Contains(se.String(), "\n  "+p+"\n") {
+				t.Errorf("%s: %q is not whole in %q", name, p, se.String())
+			}
+		}
+		so.Reset()
+		epReport(&so, &se, err, true)
+		var got struct{ Error string }
+		if jerr := json.Unmarshal(so.Bytes(), &got); jerr != nil {
+			t.Fatalf("%s: %v", name, jerr)
+		}
+		if strings.Contains(got.Error, ":;") || name == "bare" && !strings.HasSuffix(got.Error, note+" "+pending) {
+			t.Errorf("%s: %q", name, got.Error)
+		}
 	}
 }

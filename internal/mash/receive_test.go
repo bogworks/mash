@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -779,9 +781,10 @@ func TestReceiveChild(t *testing.T) {
 }
 
 type child struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	lines chan string // closed when the process has ended
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	lines  chan string // closed when the process has ended
+	stderr syncBuf     // a copy of what it wrote there
 }
 
 // startChild runs the test binary again as TestReceiveChild.
@@ -791,9 +794,10 @@ func startChild(t *testing.T, mode, server, creds string) *child {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &child{cmd: exec.Command(self, "-test.run=^TestReceiveChild$", "-test.timeout=2m"),
+	c := &child{cmd: exec.Command(self, "-test.run=^TestReceiveChild$", "-test.timeout=10m"), // past the limits here
 		lines: make(chan string, 10000)}
-	c.cmd.Env = append(os.Environ(), childVar+"="+mode, "MASH_TEST_SERVER="+server, "MASH_TEST_CREDS="+creds)
+	c.cmd.Env = append(os.Environ(), childVar+"="+mode, "MASH_TEST_SERVER="+server, "MASH_TEST_CREDS="+creds,
+		"GOTRACEBACK=all")
 	out, err := c.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -801,7 +805,7 @@ func startChild(t *testing.T, mode, server, creds string) *child {
 	if c.stdin, err = c.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
-	c.cmd.Stderr = os.Stderr
+	c.cmd.Stderr = io.MultiWriter(os.Stderr, &c.stderr)
 	if err := c.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -813,6 +817,21 @@ func startChild(t *testing.T, mode, server, creds string) *child {
 	}()
 	t.Cleanup(func() { c.kill(nil) })
 	return c
+}
+
+// stacks has the child print its goroutines and end, and gives what it wrote to standard error.
+func (c *child) stacks() string {
+	_ = c.cmd.Process.Signal(syscall.SIGQUIT)
+	for wait, ended := time.After(5*time.Second), false; !ended; {
+		select {
+		case _, ok := <-c.lines:
+			ended = !ok
+		case <-wait:
+			ended = true
+		}
+	}
+	c.kill(nil)
+	return c.stderr.String()
 }
 
 // kill sends SIGKILL, hands what the child had said to read, and reaps it: the name is then free for this machine.
@@ -953,16 +972,41 @@ func TestReceiveAllTogether(t *testing.T) {
 	inThis = map[string]bool{}
 	next := func() int { return len(saved) + 100 + r.IntN(300) }
 	event := next()
-	timeout := time.After(90 * time.Second)
+	// A slow machine is no failure, no new mail for 30 s is: a cut or a kill pauses them for some seconds only.
+	timeout := time.After(5 * time.Minute)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	came, last := 0, time.Now()
+	stuck := func(why string) {
+		t.Helper()
+		quiet := time.Since(last).Round(time.Millisecond)
+		b := make([]byte, 4<<20) // the server runs in this process: its goroutines are among them
+		ours := b[:runtime.Stack(b, true)]
+		l.mu.Lock()
+		state := "up"
+		if l.down {
+			state = "cut"
+		}
+		l.mu.Unlock()
+		t.Fatalf("%s: %d of %d mails came, %d kills, %d cuts, the last new one %s ago, the line is %s\n\n"+
+			"The test:\n%s\n\nThe child:\n%s", why, len(saved), n, kills, cuts, quiet, state, ours, c.stacks())
+	}
 	for len(saved) < n && !t.Failed() {
+		if len(saved) > came {
+			came, last = len(saved), time.Now()
+		}
 		select {
 		case s, ok := <-c.lines:
 			if !ok {
 				t.Fatal("the child ended")
 			}
 			read(s)
+		case <-tick.C:
+			if time.Since(last) > 30*time.Second {
+				stuck("no new mail for 30 s")
+			}
 		case <-timeout:
-			t.Fatalf("%d of %d mails came, %d kills, %d cuts", len(saved), n, kills, cuts)
+			stuck("not done in 5 min")
 		}
 		if len(saved) < event || len(saved) >= n {
 			continue
