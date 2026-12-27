@@ -646,17 +646,18 @@ func epStagedPub(pending string) string {
 // epCheckCreds checks that the creds file at path, when there is one, is the current creds of addr: its JWT is a user
 // JWT named for addr, its subject is the seed's public key and (unless staged) the directory's user key, and the
 // account that signed it is the one the record names. staged means a staged key already is the directory's key (an
-// earlier run was stopped after the directory moved), so the file still holds the previous key. No file is fine.
-func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged bool) *epFail {
+// earlier run was stopped after the directory moved), so the file still holds the previous key. No file is fine. The
+// hint of a refusal moves the file aside and runs the command (again) that was refused.
+func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged bool, again string) *epFail {
 	unreadable := func(why string) *epFail {
-		return &epFail{refused: true, code: "creds_unreadable", detail: fmt.Sprintf("the creds file %s exists but %s; nothing was changed", path, why), hint: epAsideHint(path, "")}
+		return &epFail{refused: true, code: "creds_unreadable", detail: fmt.Sprintf("the creds file %s exists but %s; nothing was changed", path, why), hint: epAsideHint(path, again)}
 	}
 	raw, err := ctlkeys.ReadOwnedFile(path, "creds file")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return &epFail{refused: true, code: "creds_unreadable", detail: fmt.Sprintf("%v; nothing was changed", err), hint: epAsideHint(path, "")}
+		return &epFail{refused: true, code: "creds_unreadable", detail: fmt.Sprintf("%v; nothing was changed", err), hint: epAsideHint(path, again)}
 	}
 	defer clear(raw)
 	tok, err := jwt.ParseDecoratedJWT(raw)
@@ -694,7 +695,7 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 	if why == "" {
 		return nil
 	}
-	return &epFail{refused: true, code: "creds_mismatch", detail: fmt.Sprintf("the creds file %s is not this endpoint's current creds: %s; nothing was changed", path, why), hint: epAsideHint(path, "")}
+	return &epFail{refused: true, code: "creds_mismatch", detail: fmt.Sprintf("the creds file %s is not this endpoint's current creds: %s; nothing was changed", path, why), hint: epAsideHint(path, again)}
 }
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
@@ -871,7 +872,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 					return k, appearedFail(outPath)
 				}
 			}
-		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
+		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged, r.again); f != nil {
 			return k, f
 		}
 		k.rotating = !staged

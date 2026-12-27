@@ -109,3 +109,27 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 		})
 	}
 }
+
+// A plain reissue stopped between the directory update and the creds write leaves the previous key in the creds file.
+// When its staged key is then moved aside, the hints lead to an end.
+func TestEndpointStoppedReissueWithItsStagedKeyMovedAsideEnds(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("half")
+	h.seed(a)
+	args := []string{"endpoint", "reissue", a.String()}
+	if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	staged := userOf(t, h, a)
+	fakeKeyRevoked(t, func(pub string) (bool, error) { return pub == staged, nil })
+	_, se, code := h.run(args...)
+	for range 3 {
+		if code == 0 {
+			break
+		}
+		_, se, code = followHint(t, h, hintLine(t, se))
+	}
+	if code != 0 || !gone(t, h.creds(a)+".pending") || userOf(t, h, a) == staged {
+		t.Fatalf("after the hints: %d %q", code, se)
+	}
+}

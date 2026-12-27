@@ -82,7 +82,7 @@ stdout:
 exit 1
 stderr:
 error: the file already exists <TMP>/o.g.a.creds the .pending file was kept: <TMP>/o.g.a.creds.pending
-hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint create o.g.a
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a && mashctl endpoint create o.g.a
 stdout:
 == create_staged_key_revoked
 exit 1
@@ -283,13 +283,13 @@ stdout:
 exit 1
 stderr:
 error: the creds file <TMP>/o.g.a.creds is not this endpoint's current creds: its JWT is named "o.g.b", not o.g.a; nothing was changed
-hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a
 stdout:
 == reissue_creds_unreadable
 exit 1
 stderr:
 error: the creds file <TMP>/o.g.a.creds exists but holds a JWT that is not a user JWT; nothing was changed
-hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a
 stdout:
 == reissue_servers_short
 exit 1
