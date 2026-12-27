@@ -69,9 +69,10 @@ func TestEndpointReissueLeavesALiveMarkerToItsReissue(t *testing.T) {
 }
 
 // A create or reissue whose output, read back, does not hold the run's key is no success: it keeps <out>.pending and
-// names the output, and the same command leads to an end.
+// names the output, and the hint leads to an end: the same command, or reissue when a create that made its own key finds
+// its .pending file gone, since it recorded the endpoint and only that file held the seed.
 func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
-	for _, c := range []string{"create", "create-rerun", "create-public-key", "reissue"} {
+	for _, c := range []string{"create", "create-rerun", "create-public-key", "create-lost", "create-lost-join", "create-rerun-lost", "reissue"} {
 		t.Run(c, func(t *testing.T) {
 			h, _, _ := keptEnv(t)
 			a := ad("unverified")
@@ -89,6 +90,15 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			case "create-rerun":
 				args, out = stoppedRun(t, h, "create", a, false)
 				epBeforeKeepCheck = spoil
+			case "create-lost": // something else removed the .pending file
+				epAfterWrite = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
+			case "create-lost-join":
+				out = filepath.Join(t.TempDir(), "l.join")
+				args = append(args, "--out", out)
+				epAfterWrite = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
+			case "create-rerun-lost":
+				args, out = stoppedRun(t, h, "create", a, false)
+				epBeforeKeepCheck = func() { spoil(); mustMove(t, out+".pending", out+".gone") }
 			case "reissue":
 				verb, done, args[1] = "reissue", "reissued", "reissue"
 				h.seed(a)
@@ -99,9 +109,18 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			want := "endpoint " + a.String() + " was " + done + ", but " + out + ", read back, does not hold its key, so " +
 				out + ".pending was kept"
 			wantHint := "mashctl endpoint " + verb + " " + a.String()
-			if c == "create-public-key" {
+			if strings.Contains(c, "lost") {
+				wantHint = "mashctl endpoint reissue " + a.String()
+				if c == "create-lost-join" {
+					wantHint += " --out " + out
+				}
+			}
+			lost := c == "create-public-key" || strings.Contains(c, "lost") // no .pending file
+			if lost {
 				want, _, _ = strings.Cut(want, ", so ")
-				wantHint = "mashctl " + strings.Join(args, " ")
+				if c == "create-public-key" {
+					wantHint = "mashctl " + strings.Join(args, " ")
+				}
 				if strings.Contains(se, ".pending") {
 					t.Fatalf("a file that is not there is named: %q", se)
 				}
@@ -112,7 +131,7 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			if hint := hintLine(t, se); hint != wantHint {
 				t.Fatalf("hint %q", hint)
 			}
-			if _, err := os.Lstat(out + ".pending"); err != nil && c != "create-public-key" {
+			if _, err := os.Lstat(out + ".pending"); err != nil && !lost {
 				t.Fatal("the pending file is gone")
 			}
 			epSyncDir, epBeforeKeepCheck, epBeforeVerify, epAfterWrite = syncDir, nil, nil, nil

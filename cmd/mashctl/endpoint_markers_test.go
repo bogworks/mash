@@ -107,6 +107,39 @@ func TestEndpointRevokedStagedKeyOfADeletedAddress(t *testing.T) {
 	if code != 1 || hintLine(t, se) != "mv -n "+out+".pending "+out+".pending.old" {
 		t.Fatalf("%d %q", code, se)
 	}
+	// The message says why no run follows, and asks for none.
+	if all := squeezed(se); !strings.Contains(all, squeezed("the address was deleted and cannot be used again")) || strings.Contains(all, "runagain") {
+		t.Fatalf("%q", se)
+	}
+}
+
+// With a file in the way too, the staged key of a deleted address is what is moved aside: no run can follow.
+func TestEndpointStagedKeyAndAFileOfADeletedAddress(t *testing.T) {
+	for _, mode := range []string{"join", "creds"} {
+		t.Run(mode, func(t *testing.T) {
+			h, _, seed := keptEnv(t)
+			a := ad("gone-both")
+			h.seed(a)
+			if _, se, code := h.run("endpoint", "delete", a.String(), "--yes"); code != 0 {
+				t.Fatalf("delete: %d %q", code, se)
+			}
+			out, args := h.creds(a), []string{"endpoint", "create", a.String()}
+			if mode == "join" {
+				out = filepath.Join(t.TempDir(), "g.join")
+				args = append(args, "--out", out)
+			}
+			mustWrite(t, out, []byte("keep me\n"))
+			mustWrite(t, out+".pending", seed)
+			_, se, code := h.run(args...)
+			hint := "mv -n " + out + ".pending " + out + ".pending.old"
+			if code != 1 || hintLine(t, se) != hint {
+				t.Fatalf("%d %q, want hint %q", code, se, hint)
+			}
+			if _, se, code := followHint(t, h, hint); code != 0 || !gone(t, out+".pending") || string(mustRead(t, out)) != "keep me\n" {
+				t.Fatalf("after the hint: %d %q", code, se)
+			}
+		})
+	}
 }
 
 // A live marker beside the creds file: the reissue named has the --out that --public-key needs.

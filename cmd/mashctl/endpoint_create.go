@@ -720,6 +720,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, cliframe.Failf("%s", strings.TrimPrefix(strings.TrimPrefix(err.Error(), "mash: "), "provision: "))
 	}
 	var pendingKey string // the key an earlier run staged in <out>.pending
+	// unverified is the command after a run whose output, read back, does not hold its key. With the .pending file of a
+	// key made here gone, that key's seed is gone too and the endpoint is recorded with it: only a reissue goes on.
+	unverified := func() string {
+		if _, lerr := os.Lstat(t.outPath + ".pending"); lerr != nil && t.makeKey {
+			return t.reissueOut
+		}
+		return t.again
+	}
 	// A refusal that leaves <out>.pending behind says how to finish or clear it.
 	refuse := func(r *epRefusal) (epTarget, epResult, error) {
 		e := epErrOf(addr, r.Code, r.Detail)
@@ -968,7 +976,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			if good {
 				if err := epRemovePending(outPath, addr, t.join, pendingKey, false); err != nil {
-					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", t.again, err)
+					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", unverified(), err)
 				}
 				return t, epResult{userPub: pendingKey}, nil
 			}
@@ -1181,7 +1189,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		// The staged key, or with --public-key the marker of the stopped rotation this create finishes.
 		if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
-			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, t.again, err)
+			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, unverified(), err)
 		}
 		if bak != "" {
 			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
@@ -1264,6 +1272,9 @@ func epKeptHint(t epTarget, code, stale string) string {
 				own.pub = stale // an endpoint with the staged key is this run's own
 			}
 			again = own.createNext(t.keyOf, t.again)
+		}
+		if again == "" { // a deleted address: nothing runs after a move, and the .pending file is what is cleared
+			return epAsideHint(pending, "")
 		}
 		return epAsideHint(t.outPath, again)
 	case "creds_mismatch", "creds_unreadable": // a reissue: the creds file is in the way of the run that finishes

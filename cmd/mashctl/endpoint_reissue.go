@@ -150,8 +150,12 @@ func epOldLockFail(lockPath string) error {
 }
 
 // epStagedRevoked is the refusal for the staged key at pending that was revoked. The file is kept, and the hint moves it
-// aside and runs the same command (again).
+// aside and runs the same command (again). again is "" for a deleted address, which no run can use again.
 func epStagedRevoked(pending, again string) error {
+	if again == "" {
+		return pathFail("the staged key %s was revoked and the address was deleted and cannot be used again; the file was kept: move it aside",
+			"the address was deleted and cannot be used again; the revoked staged key was kept, move it aside:", pending).WithHint(epAsideHint(pending, ""))
+	}
 	return pathFail("the staged key %s was revoked; it was kept: move it aside and run again",
 		"the staged key was revoked; it was kept: move it aside and run again:", pending).WithHint(epAsideHint(pending, again))
 }
