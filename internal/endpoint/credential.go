@@ -177,32 +177,52 @@ func (e *Endpoint) handleCredential(m jetstream.Msg) {
 		return
 	}
 	taken, report, terr := TakeCredential(e.cfg.Creds, e.ident, m.Headers(), m.Data())
+	switch e.settleCredential(taken, report, terr, credentialRetryDelay, func() {
+		// A confirmed ack, before the reconnect can drop it: a refused delivery must not come back either.
+		ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+		defer cancel()
+		if err := m.DoubleAck(ctx); err != nil {
+			e.log.Printf("ack of a credential delivery: %v", err)
+		}
+	}) {
+	case credentialLost:
+		_ = m.Nak()
+	case credentialRetry:
+		_ = m.NakWithDelay(credentialRetryDelay)
+	}
+}
+
+// credentialEnd is what became of a delivery that TakeCredential has handled.
+type credentialEnd int
+
+const (
+	credentialSettled credentialEnd = iota // taken, or refused for good: reported
+	credentialRetry                        // no verdict on it: it is tried again
+	credentialLost                         // the lease was lost meanwhile: it is the holder's
+)
+
+// settleCredential follows TakeCredential, in serve and in a Receiver's own look. ack runs for a settled delivery,
+// after the report line and before the notice and the reconnect. retryIn is for the log line.
+func (e *Endpoint) settleCredential(taken bool, report string, terr error, retryIn time.Duration, ack func()) credentialEnd {
 	afterTakeCredential()
 	// The lease may be lost during the swap: the new holder would redo it. Neither ack, notify nor reconnect; release the
 	// message so the holder is redelivered it, and a delivery whose JWT is already in the file is then taken as installed.
 	if !e.mayAck(pending{}) {
 		e.log.Printf("the lease was lost while a credential delivery was handled; it is released to the holder, not acknowledged")
-		_ = m.Nak()
-		return
+		return credentialLost
 	}
 	// A transient failure (lock, read or write) is no verdict on the delivery: release it for retry, with no notice and no
 	// reconnect, so the delivery is not lost before a credential is installed.
 	if terr != nil && !permanentRefusal(terr) {
-		e.log.Printf("a credential delivery could not be handled and will be retried in %s: %v", credentialRetryDelay, terr)
-		_ = m.NakWithDelay(credentialRetryDelay)
-		return
+		e.log.Printf("a credential delivery could not be handled and will be retried in %s: %v", retryIn, terr)
+		return credentialRetry
 	}
 	e.log.Printf("%s", report)
 	e.credMu.Lock()
 	e.credLast = report
 	notify := e.credReport
 	e.credMu.Unlock()
-	// A confirmed ack, before the reconnect can drop it: a refused delivery must not come back either.
-	ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
-	if err := m.DoubleAck(ctx); err != nil {
-		e.log.Printf("ack of a credential delivery: %v", err)
-	}
-	cancel()
+	ack()
 	if notify != nil {
 		notify(report)
 	}
@@ -212,6 +232,7 @@ func (e *Endpoint) handleCredential(m jetstream.Msg) {
 			e.log.Printf("reconnect with the new credential: %v", err)
 		}
 	}
+	return credentialSettled
 }
 
 // holdsCredential reports whether the creds file at path holds the JWT delivered.
@@ -395,17 +416,42 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	if c, ok := e.readCredentialCursor(id); ok && c <= last && c+1 > start { // a cursor past the stream's end is damaged: scan from first
 		start = c + 1
 	}
-	scanned := start - 1 // the last sequence scanned in full, as far as the cursor may be advanced
-	stopped := false     // a refused delivery or an error was met: the cursor stays before it
-	defer func() { e.writeCredentialCursor(id, scanned, start-1) }()
+	scanned, err := e.scanCredentials(ctx, s, start, last, incomplete, func(raw *jetstream.RawStreamMsg) (bool, error) {
+		taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
+		switch {
+		case taken:
+			reports = append(reports, report)
+		case terr == nil, errors.Is(terr, credswap.ErrNotNewer):
+		case errors.Is(terr, credswap.ErrChanged):
+			// The creds file changed under the swap: nothing is reported, but the next run tries this delivery again.
+			return true, nil
+		default:
+			reports = append(reports, report)
+			// a transient failure (a locked or unreadable creds file, a failed write): the delivery may be valid, so
+			// the cursor stays before it and the next run tries it again; a permanent refusal is reported once
+			return !permanentRefusal(terr), nil
+		}
+		return false, nil
+	})
+	e.writeCredentialCursor(id, scanned, start-1)
+	return reports, err
+}
+
+// scanCredentials reads the mail subject of s from start to last and hands each credential delivery that is not yet
+// taken to take. keep from take says that a cursor stays before this one; an error ends the scan. scanned is the last
+// sequence scanned in full, as far as a cursor may be advanced. incomplete is why the scan's own time has run out.
+func (e *Endpoint) scanCredentials(ctx context.Context, s jetstream.Stream, start, last uint64, incomplete func() error,
+	take func(*jetstream.RawStreamMsg) (keep bool, err error)) (scanned uint64, err error) {
+	scanned = start - 1
+	stopped := false // a delivery to try again or an error was met: the cursor stays before it
 	mailSubject := e.ident.MailSubject()
 	batches := 0
 	for seq := start; seq <= last; {
 		if err := incomplete(); err != nil {
-			return reports, err
+			return scanned, err
 		}
 		if batches++; credentialScanMaxBatches > 0 && batches > credentialScanMaxBatches {
-			return reports, fmt.Errorf("%w: %w", ErrCredentialScanIncomplete, context.DeadlineExceeded)
+			return scanned, fmt.Errorf("%w: %w", ErrCredentialScanIncomplete, context.DeadlineExceeded)
 		}
 		// A batch of requests goes out together (a round trip per batch, not per message). Each asks next_by_subj on the
 		// mail subject: the stream answers with the next message on it at or after the sequence, so a sequence with no
@@ -432,9 +478,9 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 					scanned, stopped = seq+uint64(i)-1, true
 				}
 				if err := incomplete(); err != nil {
-					return reports, err
+					return scanned, err
 				}
-				return reports, fmt.Errorf("mash: inbox: read #%d: %w", seq+uint64(i), errs[i])
+				return scanned, fmt.Errorf("mash: inbox: read #%d: %w", seq+uint64(i), errs[i])
 			}
 			if raw.Sequence != seq+uint64(i) {
 				if raw.Sequence >= seq+uint64(n) && (jump == 0 || raw.Sequence < jump) {
@@ -448,23 +494,12 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {
 				continue
 			}
-			taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
-			switch {
-			case taken:
-				reports = append(reports, report)
-			case terr == nil, errors.Is(terr, credswap.ErrNotNewer):
-			case errors.Is(terr, credswap.ErrChanged): // the creds file changed under the swap: nothing is reported, but the next run tries this delivery again
-				if !stopped {
-					scanned, stopped = seq+uint64(i)-1, true
-				}
-			default:
-				reports = append(reports, report)
-				if !permanentRefusal(terr) && !stopped {
-					// a transient failure (a locked or unreadable creds file, a failed write): the delivery may be valid, so
-					// the cursor stays before it and the next run tries it again
-					scanned, stopped = seq+uint64(i)-1, true
-				}
-				// a permanent refusal is reported once: the cursor passes it
+			keep, err := take(raw)
+			if keep && !stopped {
+				scanned, stopped = seq+uint64(i)-1, true
+			}
+			if err != nil {
+				return scanned, err
 			}
 		}
 		if next <= last && jump > next {
@@ -475,7 +510,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		}
 		seq = next
 	}
-	return reports, nil
+	return scanned, nil
 }
 
 // credentialCursorFile is the name, in the spool directory, of the cursor of TakeCredentials: one line, the inbox

@@ -37,6 +37,39 @@ func (g *rig) keepNewest(n int64) {
 	}
 }
 
+// A renewal behind mail that the program does not take is installed all the same, and not acknowledged.
+func TestReceiveCredentialBehindUnreadMail(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	for range pullMessages {
+		g.send("mail")
+	}
+	p := g.hold()
+	g.waiting(p, pullMessages) // nothing more is asked for
+	tok := g.f.e.Reissue(t, g.f.creds["a"], tdot("a"), credIat(t, g.f.creds["a"])+5)
+	g.f.mailCredential(t, "a", tok)
+	untilWithin(t, 10*time.Second, "the renewal installed",
+		func() bool { return holdsCredential(g.f.creds["a"], tok) }, p.log.String)
+	untilWithin(t, 10*time.Second, "read to the end", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.looked == pullMessages+1 && !p.r.looking
+	}, p.log.String)
+	if n := strings.Count(p.log.String(), "mash took a new credential"); n != 1 {
+		t.Fatalf("reported %d times:\n%s", n, p.log)
+	}
+	g.wantUnconfirmed(pullMessages + 1)
+	for range pullMessages { // the delivery comes now
+		if _, err := p.r.Next(ctxFor(t, 10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.wantUnconfirmed(pullMessages)
+	if s := p.log.String(); !strings.Contains(s, "found this credential already") {
+		t.Fatalf("the delivery:\n%s", s)
+	}
+}
+
 // No more is handed out than the server leaves unconfirmed, also after the mailbox dropped an unconfirmed mail.
 func TestReceiveNoMoreThanTheLimit(t *testing.T) {
 	g := newRig(t, 0)

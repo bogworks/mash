@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -42,7 +43,10 @@ const (
 	receiveStopWait = 5 * time.Second
 )
 
-var errReceiverStopped = errors.New("mash: receiving has stopped")
+var (
+	errReceiverStopped = errors.New("mash: receiving has stopped")
+	errNameNotHeld     = errors.New("mash: the name is not confirmed held")
+)
 
 // Received is one mail handed to a program, with what is needed to keep the signed mail as evidence.
 type Received struct {
@@ -113,6 +117,10 @@ type Receiver struct {
 	floor   uint64 // that consumer's ack floor (stream sequence) when last asked; 0: not known
 	gap     uint64 // consumer sequence of the newest delivery that skipped one, not yet known to be ours; 0: none
 	limit   int    // the consumer's MaxAckPending, as last read; 0 or less: none
+	// high is the highest stream sequence delivered here, looked how far lookForCredential has read, looking that one
+	// is under way.
+	high, looked uint64
+	looking      bool
 }
 
 // beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
@@ -245,6 +253,7 @@ func (r *Receiver) run() {
 			r.stillWorking()
 		case <-tidy.C:
 			r.dropDone()
+			r.lookForCredential()
 		}
 	}
 }
@@ -587,6 +596,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 			r.gap = meta.Sequence.Consumer
 		}
 		r.top = max(r.top, meta.Sequence.Consumer) // counted before judging
+		r.high = max(r.high, meta.Sequence.Stream)
 		if r.err != nil {
 			r.mu.Unlock()
 			_ = m.Nak()
@@ -1097,6 +1107,75 @@ func (r *Receiver) dropDone() {
 		if r.top >= en.after {
 			delete(r.list, seq)
 		}
+	}
+}
+
+// lookForCredential looks for a credential delivery when the pull loop asks for nothing: behind mail that the program
+// does not take, a renewal would wait until the old credential has run out. One look at a time, beside run.
+func (r *Receiver) lookForCredential() {
+	if r.pull == nil || !r.pull.full() || !r.e.nc.IsConnected() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.looking || r.failedLocked() != nil {
+		return
+	}
+	r.looking = true
+	r.wg.Add(1)
+	// What was delivered has been handled, and what was read here need not be read again.
+	go r.look(max(r.high, r.looked))
+}
+
+// look reads the mail stored after the sequence after for a credential delivery, and installs it. It acknowledges
+// nothing: the delivery that comes later finds the credential already held.
+func (r *Receiver) look(after uint64) {
+	defer r.wg.Done()
+	looked := after
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.looked, r.looking = looked, false
+	}()
+	e := r.e
+	ctx, cancel := credentialScanContext(r.ctx)
+	defer cancel()
+	s, err := e.js.Stream(ctx, r.stream)
+	if err != nil || streamIdentity(s.CachedInfo()) != r.identity {
+		return
+	}
+	state := s.CachedInfo().State
+	start := max(state.FirstSeq, after+1)
+	if start > state.LastSeq {
+		return
+	}
+	incomplete := func() error {
+		if ctx.Err() != nil && r.ctx.Err() == nil {
+			return ErrCredentialScanIncomplete
+		}
+		return nil
+	}
+	scanned, err := e.scanCredentials(ctx, s, start, state.LastSeq, incomplete,
+		func(raw *jetstream.RawStreamMsg) (bool, error) {
+			if !e.mayAck(pending{}) {
+				return true, errNameNotHeld
+			}
+			taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
+			if errors.Is(terr, credswap.ErrNotNewer) {
+				return false, nil // a later one was installed meanwhile
+			}
+			switch e.settleCredential(taken, report, terr, r.tidy, func() {}) {
+			case credentialLost:
+				return true, errNameNotHeld
+			case credentialRetry:
+				return true, nil
+			}
+			return false, nil
+		})
+	looked = max(after, scanned)
+	// The next tick goes on where this one stopped.
+	if err != nil && r.ctx.Err() == nil && !errors.Is(err, errNameNotHeld) && !errors.Is(err, ErrCredentialScanIncomplete) {
+		e.log.Printf("looking for a credential delivery: %v", err)
 	}
 }
 
