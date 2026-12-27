@@ -345,7 +345,8 @@ func (e *Endpoint) dupWindow() time.Duration {
 
 type pending struct {
 	mail render.Mail
-	msg  jetstream.Msg
+	msg  delivery.Handle
+	wire int    // the stored subject and headers, as delivery.WireSize counts them; kept with msg
 	key  string // (user, nonce) of signed mail, for de-duplication
 	ts   string // the signed timestamp of signed mail, to tell a copy from a re-send
 }
@@ -489,7 +490,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 			e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
 			via = v
 		}
-		p := pending{msg: m, key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
+		p := pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
 			At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
 			Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
 			Kind:   kind.Of(m.Headers().Get(KindHeader))}}
@@ -638,12 +639,12 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 	at := map[msgref.Ref]int{} // where in show each message is
 	for _, p := range batch {
 		if hp, ok := h.msgs[refOf(p.mail)]; ok {
-			hp.msg = p.msg
+			hp.msg, hp.wire = p.msg, p.wire
 			h.msgs[refOf(p.mail)] = hp
 			continue
 		}
 		if i, ok := at[refOf(p.mail)]; ok {
-			show[i].msg = p.msg
+			show[i].msg, show[i].wire = p.msg, p.wire
 			continue
 		}
 		if seen.dup(p) || inBatch.dup(p) {

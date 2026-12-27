@@ -185,7 +185,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 			e.ackDrained(p)
 		case h.msgs[seq].msg != nil: // already held: the consumer redelivered it; keep the newest handle (codex H1 on #21)
 			hp := h.msgs[seq]
-			hp.msg = p.msg
+			hp.msg, hp.wire = p.msg, p.wire
 			h.msgs[seq] = hp
 			continue
 		case h.bytes+len(p.mail.Body) > SpoolMaxBytes:
@@ -859,15 +859,4 @@ func wakeBackoff(base time.Duration, wakes int) time.Duration {
 
 // storedSize is about what the inbox stream counts for a message: its subject, headers and body. The byte backlog wake
 // uses it, not the body alone: a sender's large headers count against the stream's limit too (codex H1 on #75).
-func storedSize(p pending) int {
-	n := len(p.mail.Body)
-	if p.msg != nil {
-		n += len(p.msg.Subject())
-		for k, vs := range p.msg.Headers() {
-			for _, v := range vs {
-				n += len(k) + len(v) + 4 // "k: v\r\n"
-			}
-		}
-	}
-	return n
-}
+func storedSize(p pending) int { return len(p.mail.Body) + p.wire }
