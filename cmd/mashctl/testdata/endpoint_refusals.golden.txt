@@ -75,19 +75,20 @@ stdout:
 == create_file_exists_late
 exit 1
 stderr:
-error: a file appeared while the command ran <TMP>/o.g.a.creds endpoint o.g.a is recorded but the file was not written
+error: a file appeared while the command ran <TMP>/o.g.a.creds endpoint o.g.a is recorded but the file was not written the .pending file was kept: <TMP>/o.g.a.creds.pending
 hint: mashctl endpoint create o.g.a
 stdout:
 == create_creds_exists
 exit 1
 stderr:
-error: the file already exists <TMP>/o.g.a.creds
+error: the file already exists <TMP>/o.g.a.creds the .pending file was kept: <TMP>/o.g.a.creds.pending
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint create o.g.a
 stdout:
 == create_staged_key_revoked
 exit 1
 stderr:
-error: the staged key <TMP>/o.g.a.creds.pending was revoked
-hint: rm <TMP>/o.g.a.creds.pending
+error: the staged key was revoked; it was kept: move it aside and run again: <TMP>/o.g.a.creds.pending
+hint: mv -n <TMP>/o.g.a.creds.pending <TMP>/o.g.a.creds.pending.old && mashctl endpoint create o.g.a
 stdout:
 == create_no_account_key
 exit 1
@@ -230,7 +231,7 @@ stdout:
 == reissue_enroll_server
 exit 1
 stderr:
-error: the server stopped answering; the endpoint may be partly reissued
+error: the server stopped answering; the endpoint may be partly reissued the .pending file was kept: <TMP>/o.g.a.creds.pending
 hint: mashctl endpoint reissue o.g.a
 stdout:
 == reissue_endpoint_missing
@@ -247,7 +248,7 @@ stdout:
 == reissue_busy
 exit 1
 stderr:
-error: another reissue of o.g.a holds the lock (pid <PID> on <HOST>); the lock is released when that run ends or is killed; run this again later
+error: another run is writing this file; run this again later: <TMP>/o.g.a.creds
 stdout:
 == reissue_superseded
 exit 1

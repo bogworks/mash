@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -326,7 +326,7 @@ func TestEndpointReissueBusy(t *testing.T) {
 	epLockWait = 150 * time.Millisecond
 	t.Cleanup(func() { epLockWait = prev })
 	so, se, code := h.run("endpoint", "reissue", a.String())
-	if code != 1 || !strings.Contains(se, "another reissue of "+a.String()+" holds the lock") || !strings.Contains(se, fmt.Sprintf("pid %d", os.Getpid())) {
+	if code != 1 || squeezed(se) != squeezed("error: another run is writing this file; run this again later: "+h.creds(a)) {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if after, _ := os.ReadFile(h.creds(a)); string(after) != string(before) {
@@ -374,6 +374,20 @@ func TestEndpointReissueConcurrentPublicKey(t *testing.T) {
 	_, pub1, _ := epKey(t, out, "k1")
 	_, pub2, _ := epKey(t, out, "k2")
 	jwtOut := filepath.Join(out, "new.join")
+	// Both runs are past their first look at the output path, where no file is, before either takes a lock.
+	var looked sync.WaitGroup
+	looked.Add(2)
+	both := make(chan struct{})
+	go func() { looked.Wait(); close(both) }()
+	epBeforeReissueLock = func() {
+		looked.Done()
+		select {
+		case <-both:
+		case <-time.After(10 * time.Second):
+			t.Error("the other run never reached the lock")
+		}
+	}
+	t.Cleanup(func() { epBeforeReissueLock = nil })
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
 	errs := make([]string, 2)
@@ -385,27 +399,26 @@ func TestEndpointReissueConcurrentPublicKey(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// The name's lock serialises the runs: each that succeeds rotates the key once; the last writer's key is the
-	// directory's and the join file's. A run that looked before another wrote the join file refuses it; one that looked
-	// after saves it as a backup.
+	// The locks serialise the runs: the second finds under them a join file that was not there when it looked, and
+	// refuses before it rotates the key. The winner's key is the directory's and the join file's.
 	ok := 0
 	for i, c := range codes {
 		switch c {
 		case 0:
 			ok++
 		case 1:
-			if !strings.Contains(errs[i], "already exists") && !strings.Contains(errs[i], "was revoked") {
-				t.Errorf("run %d: exit 1 without a refusal: %s", i, errs[i])
+			if !strings.Contains(errs[i], "already exists") {
+				t.Errorf("run %d: exit 1 without a refusal for the taken path: %s", i, errs[i])
 			}
 		default:
 			t.Errorf("run %d: exit %d: %s", i, c, errs[i])
 		}
 	}
-	if ok < 1 || rotations != ok {
-		t.Fatalf("%d runs succeeded, the server key rotated %d times; want the same number (%v)", ok, rotations, errs)
+	if ok != 1 || rotations != 1 {
+		t.Fatalf("%d runs succeeded, the server key rotated %d times; want 1 and 1 (%v)", ok, rotations, errs)
 	}
-	if baks := bakFiles(t, jwtOut); len(baks) != ok-1 {
-		t.Errorf("%d backups of the join file, want %d: %v", len(baks), ok-1, baks)
+	if baks := bakFiles(t, jwtOut); len(baks) != 0 {
+		t.Errorf("backups of the join file, want none: %v", baks)
 	}
 	j, _ := readJoin(t, jwtOut)
 	uc, err := jwt.DecodeUserClaims(j.UserJWT)
@@ -414,5 +427,36 @@ func TestEndpointReissueConcurrentPublicKey(t *testing.T) {
 	}
 	if rec, found := h.record(a); !found || rec.User != uc.Subject {
 		t.Errorf("directory key %q, output JWT key %q", rec.User, uc.Subject)
+	}
+}
+
+// A reissue --public-key run after another has finished replaces its join file and keeps the old one as a backup.
+func TestEndpointReissuePublicKeyReplacesInTurn(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	a := ad("turn")
+	h.seed(a)
+	dir := t.TempDir()
+	_, pub1, _ := epKey(t, dir, "k1")
+	_, pub2, _ := epKey(t, dir, "k2")
+	out := filepath.Join(dir, "new.join")
+	if _, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", pub1); code != 0 {
+		t.Fatalf("first: %d %q", code, se)
+	}
+	old := mustRead(t, out)
+	if _, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", pub2); code != 0 {
+		t.Fatalf("second: %d %q", code, se)
+	}
+	if baks := bakFiles(t, out); len(baks) != 1 || !bytes.Equal(mustRead(t, baks[0]), old) {
+		t.Errorf("want one backup holding the first join file: %v", baks)
+	}
+	j, _ := readJoin(t, out)
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, found := h.record(a); !found || rec.User != uc.Subject || len(*calls) != 2 {
+		t.Errorf("directory key %q, output JWT key %q, %d revocations", rec.User, uc.Subject, len(*calls))
 	}
 }

@@ -122,6 +122,45 @@ Stream: stderr. Exit code: 1.
 error: acme.demo.bob was deleted and its address cannot be used again
 ```
 
+### The address exists and an earlier run's .pending file is beside the output
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: acme.demo.bob already exists
+  the .pending file was kept:
+  acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
+```
+
+### --public-key, and the .pending file is not this rotation's marker
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run's staged file: it was kept and nothing was changed
+  acme.demo.bob.join.pending
+hint: mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
+```
+
+### The .pending file cannot be removed
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: endpoint acme.demo.bob was created and acme.demo.bob.join was written,
+       but acme.demo.bob.join.pending could not be removed: directory not empty
+hint: mv -n acme.demo.bob.join.pending acme.demo.bob.join.pending.old
+```
+
+### --out, and another run is writing the same path
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run is writing acme.demo.bob.join; run this again later
+```
+
 ### A file was at the output path: it is backed up
 
 Stream: stderr. Exit code: 0.

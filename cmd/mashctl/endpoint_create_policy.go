@@ -73,10 +73,10 @@ func policyStop(verb string, cfg config.Config, env func(string) string, ks *ctl
 // policyCreateWrite writes the endpoint's scoped key and template to the account on every server (engine.CreateEndpoint)
 // and, once that is proved and the record in force replaced, calls finish with what the credential is signed with and
 // what to print. The engine holds the policy lock until finish returns, so the credential and the directory record
-// exist before a policy apply can run. keep is true when the write may be on some servers, so that a key staged by this
-// call is kept for the rerun. A returned error is what the command prints. finished is true when finish was called: its
+// exist before a policy apply can run. A returned error is what the command prints. finished is true when finish was called: its
 // error, if any, is then finish's own (the caller already holds it), and the *policyCreated is returned so that the
-// caller calls release on it. When finish was not called, the *policyCreated is nil.
+// caller calls release on it. When finish was not called, the *policyCreated is nil, and keep says that the write may be
+// on some servers.
 func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string, way lostKeyWay,
 	finish func(context.Context, *policyCreated) error) (pc *policyCreated, keep, finished bool, err error) {
 	name := addr.String()
@@ -120,8 +120,8 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 	if err == nil { // the engine did not call finish: nothing was issued
 		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	keep = createWriteKeep(err)
 	shown := createWriteError(addr, err, again, way)
+	keep = createWriteMayHaveWritten(err)
 	if !keep { // nothing was pushed
 		shown = markIssuerStop(err, shown)
 	}
@@ -164,9 +164,8 @@ func rejectedStopped(lines []string, pe *policyapply.PartialWriteError, keyFile,
 	return &epBare{lines: append(lines, rejectedRepair(keyFile)...), hint: again}
 }
 
-// createWriteKeep is true for an error that may leave the key on some servers: the rerun must find the staged user
-// key again.
-func createWriteKeep(err error) bool {
+// createWriteMayHaveWritten is true for an error that may leave the key on some servers.
+func createWriteMayHaveWritten(err error) bool {
 	var pe *policyapply.PartialWriteError
 	var me *engine.CreateMayBeWrittenError
 	return errors.As(err, &pe) || errors.As(err, &me)
