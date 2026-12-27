@@ -98,6 +98,20 @@ type events struct {
 	mu   sync.Mutex
 	list []string
 	fail atomic.Int32 // fail this many deliveries first
+	// Set by serveCfg only.
+	ran    chan struct{} // closed when Run has returned
+	runErr error         // what Run returned; read it after ran is closed
+	began  time.Duration // how long serve took to begin reading
+}
+
+// ended says how Run ended, for a failure message; "" while it runs or where that is not kept.
+func (ev *events) ended() string {
+	select {
+	case <-ev.ran: // a nil channel is never ready
+		return fmt.Sprintf("; serve ended: %v", ev.runErr)
+	default:
+		return ""
+	}
 }
 
 func (ev *events) deliver(text string, meta map[string]string) error {
@@ -126,7 +140,7 @@ func (ev *events) waitFor(t *testing.T, n int, d time.Duration) []string {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("wanted %d events, got %d: %q", n, len(ev.all()), ev.all())
+	t.Fatalf("wanted %d events, got %d: %q%s", n, len(ev.all()), ev.all(), ev.ended())
 	return nil
 }
 
