@@ -846,7 +846,8 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		switch {
 		case lost != nil:
 			return nil, lost
-		case len(got) > 0:
+		case len(got) > 0: // mail that was sent again may have been taken after newer mail
+			slices.SortFunc(got, func(a, b *Received) int { return cmp.Compare(a.Mail.Seq, b.Mail.Seq) })
 			return got, nil
 		}
 		return nil, err

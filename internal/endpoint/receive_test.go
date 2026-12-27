@@ -1406,3 +1406,40 @@ func TestReceiveConfirmStuckTry(t *testing.T) {
 		<-stopped
 	})
 }
+
+// Mail that is sent again late is taken after newer mail; Fetch gives it all in stream order.
+func TestReceiveFetchInStreamOrder(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	g := newRig(t, 0)
+	const n = pullMessages/2 + 10
+	g.send("late")
+	cons, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), g.info().Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := cons.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.NakWithDelay(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for range n {
+		g.send("newer")
+	}
+	p := g.hold()
+	untilWithin(t, 4*time.Second, "the newer mail waiting", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.waiting) == n
+	}, nil)
+	got, err := p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
+	if err != nil || len(got) != n+1 {
+		t.Fatalf("Fetch: %d, %v", len(got), err)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Mail.Seq <= got[i-1].Mail.Seq {
+			t.Fatalf("#%d after #%d", got[i].Mail.Seq, got[i-1].Mail.Seq)
+		}
+	}
+}
