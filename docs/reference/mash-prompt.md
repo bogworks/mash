@@ -88,6 +88,30 @@ Stream: stderr. Exit code: 1.
 error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it
 ```
 
+### call_timeout runs out while it looks for the recipient
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: the time (call_timeout) ran out while looking for the recipient
+```
+
+### Interrupted after the prompt was sent
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: interrupted; the other side may still work on the prompt
+```
+
+### Interrupted before the prompt was sent
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: interrupted; the prompt was not sent
+```
+
 ### mash prompt --help
 
 Stream: stdout. Exit code: 0.

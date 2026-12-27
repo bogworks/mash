@@ -51,6 +51,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 			named      bool // the directory names the key
 		}{
 			{"create", "creds", true, true},
+			{"create", "join", true, true},
 			{"create", "join", true, false},
 			{"create", "public-key", false, false},
 			{"create", "public-key", false, true},
@@ -135,6 +136,9 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				}
 				if got := h.issueRevision(pub); got != rev {
 					t.Errorf("an issue record was written: %d, was %d", got, rev)
+				}
+				if _, found := h.record(a); c.verb == "create" && !c.named && found {
+					t.Error("a directory record was written")
 				}
 				if got := epSnapshot(t, h, h.dir, dir); got != before {
 					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
@@ -368,6 +372,7 @@ func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
 				}
 			}
 			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			rev := h.issueRevision(pub)
 			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
 				t.Fatalf("dry run: %d %q %q", code, so, se)
 			}
@@ -382,8 +387,9 @@ func TestEndpointReissuePublicKeyStoppedAfterTheJoinFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Equal(got, was) == renews {
-				t.Errorf("replaced: %v, want %v", !bytes.Equal(got, was), renews)
+			// a new signature in the same second has the same bytes: the issue record tells that nothing was signed
+			if signed := h.issueRevision(pub) != rev; bytes.Equal(got, was) == renews || signed != renews {
+				t.Errorf("replaced: %v, signed: %v, want %v", !bytes.Equal(got, was), signed, renews)
 			}
 			uc := userJWTOf(t, out)
 			if uc.Subject != pub || uc.Name != a.String() || (renews && uc.IssuedAt <= cutoff.Unix()) {
@@ -419,8 +425,9 @@ func TestEndpointReissuePublicKeyReplacesOnlyTheFileItSaw(t *testing.T) {
 	}
 }
 
-// A file at --out is only ever replaced when the marker names the key and the address, the file holds a credential of
-// both, and the key is still the endpoint's. Any other file is refused, and nothing changes.
+// Beside the marker, a file at --out is only ever replaced when the marker names the key and the address, the file holds
+// a credential of both, and the key is still the endpoint's. Any other file is refused, and nothing changes. With no
+// .pending file the file there is not refused: it is backed up and replaced (ADR 0296).
 func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -538,8 +545,23 @@ func TestEndpointFinishedRerunCancelsALostKey(t *testing.T) {
 			if !w.accepts(creds) {
 				t.Fatal("the lost revocation did not bring the credential back")
 			}
+			kv, err := w.signed(store.IssuedBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision := func() uint64 {
+				e, err := kv.Get(w.ctx, cur)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e.Revision()
+			}
+			rev := revision()
 			if r := w.run(args...); r.code != 0 || !strings.Contains(r.out, reissueAgainLine) {
 				t.Errorf("%d %q %q", r.code, r.out, r.errs)
+			}
+			if got := revision(); got != rev {
+				t.Errorf("the key was signed again: revision %d, was %d", got, rev)
 			}
 			got, err := os.ReadFile(out)
 			if err != nil || !bytes.Equal(got, was) || w.accepts(creds) || w.key(againAlice) != cur || !gone(t, out+".pending") {
@@ -583,9 +605,10 @@ func keptRun(t *testing.T, h *fleetEnv, a sap.Address, staged bool) (args []stri
 
 // nameLockFree reports whether the name's lock of a can be taken now.
 func nameLockFree(h *fleetEnv, a sap.Address) bool {
+	adm := h.adminOf() // connected first: the time is for the lock alone
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	return h.adminOf().WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
+	return adm.WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
 }
 
 // A renewal that ends after the rerun first read the revocations, and before it decides to keep the join file, has
@@ -678,16 +701,26 @@ func TestEndpointReissueKeptJoinFileUnknown(t *testing.T) {
 // A name lock that another admin takes while the revocations are read under it: the answer does not count, and the
 // rerun refuses. The join file and the .pending file stay.
 func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
-	for _, staged := range []bool{false, true} {
-		t.Run(map[bool]string{false: "public-key", true: "staged"}[staged], func(t *testing.T) {
+	// revoked: the judgment made under the lost lock is a refusal, and does not count either.
+	for _, c := range []struct {
+		mode    string
+		revoked bool
+	}{{"public-key", false}, {"public-key", true}, {"staged", false}, {"staged", true}, {"create", false}, {"create", true}} {
+		t.Run(fmt.Sprintf("%s revoked-%v", c.mode, c.revoked), func(t *testing.T) {
 			h := newFleetEnv(t)
 			fakeRevoke(t, nil)
 			a := ad("lost")
-			args, out, _ := keptRun(t, h, a, staged)
+			var args []string
+			var out string
+			if c.mode == "create" {
+				args, out = stoppedRun(t, h, "create", a, true)
+			} else {
+				args, out, _ = keptRun(t, h, a, c.mode == "staged")
+			}
 			epBeforeKeepCheck = func() {
 				fakeKeyRevoked(t, func(string) (bool, error) {
 					h.holdNameLock(a)
-					return false, nil
+					return c.revoked, nil
 				})
 			}
 			t.Cleanup(func() { epBeforeKeepCheck = nil })
@@ -700,6 +733,43 @@ func TestEndpointReissueKeptJoinFileLockLost(t *testing.T) {
 				t.Error("a file changed")
 			}
 		})
+	}
+}
+
+// The second look of a create has a time limit of its own: the time the run used before it does not count.
+func TestEndpointCreateSecondLookHasItsOwnTime(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("slow")
+	args, out := stoppedRun(t, h, "create", a, true)
+	h.env["MASH_ADMIN_TIMEOUT"] = "3s"
+	epBeforeKeepCheck = func() { time.Sleep(3500 * time.Millisecond) }
+	t.Cleanup(func() { epBeforeKeepCheck = nil })
+	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+}
+
+// The second look of a create refuses a revoked key with a hint that moves the .pending file aside. With another file
+// there by then, that hint would be for a file the run did not read: the same command reads it.
+func TestEndpointCreateSecondLookAtAChangedPendingFile(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("changed")
+	args, out := stoppedRun(t, h, "create", a, true)
+	other := []byte(seedOf(nkeys.CreateUser))
+	epBeforeKeepCheck = func() {
+		mustWrite(t, out+".pending", other)
+		fakeKeyRevoked(t, func(string) (bool, error) { return true, nil })
+	}
+	t.Cleanup(func() { epBeforeKeepCheck = nil })
+	so, se, code := h.run(args...)
+	if code != 1 || so != "" || !strings.Contains(flat(se), "another run changed") || strings.Contains(se, "mv ") ||
+		!hinted(se, "mashctl "+strings.Join(args, " ")) {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if !bytes.Equal(mustRead(t, out+".pending"), other) {
+		t.Error("the other file was changed")
 	}
 }
 
@@ -740,8 +810,13 @@ func TestEndpointReissuePublicKeyKeepsTheMarkerUntilConfirmed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				pub := userJWTOf(t, out).Subject
+				rev := h.issueRevision(pub)
 				if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
 					t.Fatalf("%d %q %q", code, so, se)
+				}
+				if got := h.issueRevision(pub); got != rev {
+					t.Errorf("the key was signed again: revision %d, was %d", got, rev)
 				}
 				if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, was) {
 					t.Errorf("the join file changed (%v)", err)
@@ -837,11 +912,13 @@ func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
 		t.Fatal("the marker is gone")
 	}
 	was := mustRead(t, out)
+	pub := userJWTOf(t, out).Subject
+	rev := h.issueRevision(pub)
 	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
-	if !bytes.Equal(mustRead(t, out), was) {
-		t.Error("the join file changed")
+	if !bytes.Equal(mustRead(t, out), was) || h.issueRevision(pub) != rev {
+		t.Error("the join file changed, or the key was signed again")
 	}
 	if got := bakFiles(t, out); len(got) != 1 {
 		t.Errorf("backups: %v", got)
@@ -1081,7 +1158,7 @@ func TestEndpointReissueNoRoomAfterACancelledKey(t *testing.T) {
 // A renewed key whose record has no room is refused only by a run that must sign: a rerun that finds its join file
 // written and good is finished. With the file gone, or its credential cancelled, the refusal is the one as before.
 func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
-	for _, mode := range []string{"public-key", "staged"} {
+	for _, mode := range []string{"public-key", "staged", "create"} {
 		for _, file := range []string{"good", "gone", "cancelled", "cancelled meanwhile"} {
 			t.Run(mode+" "+file, func(t *testing.T) {
 				h := newFleetEnv(t)
@@ -1089,18 +1166,23 @@ func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
 				a := ad("fnr")
 				var args []string
 				var out string
-				if mode == "staged" {
-					args, out = stoppedRun(t, h, "reissue", a, true)
+				staged := mode != "public-key"
+				if staged {
+					verb := "reissue"
+					if mode == "create" {
+						verb = "create"
+					}
+					args, out = stoppedRun(t, h, verb, a, true)
 				} else {
 					args, out, _ = stoppedPublicKeyReissue(t, h, a)
 				}
 				pub := userOf(t, h, a)
 				what := fmt.Sprintf("the public key %.8s...", pub)
-				if mode == "staged" {
+				if staged {
 					what = "the staged key " + out + ".pending"
 				}
 				var at int64 // the issue time of the credential in the file
-				if mode == "staged" {
+				if staged {
 					var err error
 					if _, at, err = epOutUser(out, a, true); err != nil {
 						t.Fatal(err)
@@ -1159,5 +1241,29 @@ func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A deleted address cannot be used again: the refusal of a staged key whose state is not known says so and names no
+// new key, also after a delete that stopped and left the directory record (#3191 point 28).
+func TestEndpointDeletedAddressStagedKeyOfUnknownState(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("gone")
+	pub, _, seed := epKey(t, t.TempDir(), "k")
+	if _, err := h.adminOf().Provision(context.Background(), a, pub, h.accountPub(), "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	h.markRetired(a, store.RetiredPending)
+	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
+	pending := h.creds(a) + ".pending"
+	mustWrite(t, pending, seed)
+	so, se, code := h.run("endpoint", "create", a.String())
+	if code != 1 || so != "" || !strings.Contains(flat(se), "the key has no issue record") ||
+		!strings.Contains(flat(se), "the address was deleted and cannot be used again") ||
+		strings.Contains(flat(se), "new key") || !hinted(se, epAsideHint(pending, "")) {
+		t.Errorf("%d %q %q", code, so, se)
+	}
+	if gone(t, pending) {
+		t.Error("the pending file is gone")
 	}
 }

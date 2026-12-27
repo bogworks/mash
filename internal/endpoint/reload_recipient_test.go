@@ -112,8 +112,8 @@ func TestReloadRecipientWhenTheCacheMovesDuringTheReread(t *testing.T) {
 	}
 }
 
-// A context that ends while Prompt waits to register the send: nothing is published. Without EndDiscoveryWithContext,
-// as `mash prompt` has it, the prompt is published as before.
+// A context that ends while Prompt waits to register the send: nothing is published. Without EndDiscoveryWithContext
+// the prompt is published.
 // NEEDS A NATS SERVER (testenv.Start, in process).
 func TestPromptPublishesNothingWhenTheContextEndedBeforeThePublish(t *testing.T) {
 	f := newFixture(t, "a", "b")

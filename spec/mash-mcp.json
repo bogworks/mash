@@ -112,6 +112,13 @@
      "exit": 1
     },
     {
+     "case": "In a session whose credentials file now holds another key",
+     "note": "#3240, ADR 0321. Nothing is sent that its recipient would refuse; a restarted session sends with the new key. The `reply` tool is not signed and is unchanged.",
+     "text": "error: this endpoint has new credentials; restart this session to send",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
      "case": "A send that signing refuses",
      "text": "error: not sent: could not sign: your name is too long",
      "stream": "stderr",
@@ -441,6 +448,18 @@
      "exit": 1
     },
     {
+     "case": "In a session whose credentials file now holds another key",
+     "text": "acme.demo.bob: not ready: this endpoint has new credentials; restart this session to send",
+     "stream": "stdout",
+     "exit": 1
+    },
+    {
+     "case": "In a session whose connection was closed for good",
+     "text": "acme.demo.bob: not ready: the connection to the server is closed; restart this session",
+     "stream": "stdout",
+     "exit": 1
+    },
+    {
      "case": "After the endpoint was deleted, on the machine that deleted it",
      "text": "acme.demo.bob: not ready: this endpoint was deleted; its address cannot be used again\nhint: mash doctor",
      "stream": "stdout",
@@ -643,6 +662,13 @@
     }
    ],
    "errors": [
+    {
+     "case": "No text",
+     "note": "text is absent or null. Nothing is sent and the prompt stays open. An empty string is an answer.",
+     "text": "error: text is required",
+     "stream": "stderr",
+     "exit": 1
+    },
     {
      "case": "A part could not be confirmed as sent",
      "note": "done was false. The prompt is still open; at its end the asker is told that the answer may be missing. The text is for a broken connection; the last words name the cause.",

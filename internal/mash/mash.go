@@ -84,6 +84,7 @@ type Endpoint struct {
 	lost     error              // why the name was lost
 
 	prompts promptQueue // the live prompts that NextPrompt has yet to return
+	door    bool        // opened through internal/mashdoor: held and received from through the core only; set before use
 
 	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
 }

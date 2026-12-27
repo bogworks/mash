@@ -619,9 +619,17 @@ func (s *mcpSvc) Send(ctx context.Context, to, text string, o cmds.SendOptions) 
 	if err != nil {
 		return cmds.SendReceipt{}, err
 	}
+	// Asked again afterwards: a send made while the connection was down goes out once it is back, after the change.
+	replaced := cliframe.Failf("%s", cmds.ReasonNewCredentials)
+	if ep.KeyReplaced() {
+		return cmds.SendReceipt{}, replaced
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.callTimeout)
 	defer cancel()
 	v, err := sendOn(ctx, ep, to, text, o)
+	if ep.KeyReplaced() {
+		return cmds.SendReceipt{}, replaced
+	}
 	return v, s.frame(ep, err)
 }
 

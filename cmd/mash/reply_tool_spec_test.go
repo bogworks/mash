@@ -145,3 +145,62 @@ func TestUnsentEndMatchesSpec(t *testing.T) {
 	}
 	replyErrorCase(t, "The end of the answer was not sent", s.call(t, 60, "reply", part+`true}`))
 }
+
+// A reply without text is refused and the prompt stays open (#3243); an empty text given on purpose ends it as before.
+func TestReplyWithoutTextMatchesSpec(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	id, done := livePrompt(t, w, s)
+	replyErrorCase(t, "No text", s.call(t, 70, "reply", `{"request_id":"`+id+`"}`))
+	replyErrorCase(t, "No text", s.call(t, 71, "reply", `{"request_id":"`+id+`","text":null,"done":true}`))
+	if r := s.call(t, 72, "reply", `{"request_id":"`+id+`","text":"noon"}`); r["isError"] == true {
+		t.Fatalf("the answer after a refused call: %v", r)
+	}
+	if r := promptEnd(t, done); r.code != 0 || r.out != "noon\n" {
+		t.Errorf("the prompt ended %d with %q %q", r.code, r.out, r.errs)
+	}
+}
+
+// text is read by its exact name (#3243): a key that differs only in case neither stands in for it nor overrides it.
+func TestReplyTextKeyIsExact(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	id, done := livePrompt(t, w, s)
+	replyErrorCase(t, "No text", s.call(t, 74, "reply", `{"request_id":"`+id+`","text":null,"Text":""}`))
+	replyErrorCase(t, "No text", s.call(t, 75, "reply", `{"request_id":"`+id+`","TEXT":"no"}`))
+	if r := s.call(t, 76, "reply", `{"request_id":"`+id+`","text":"noon","Text":"no"}`); r["isError"] == true {
+		t.Fatalf("the answer after a refused call: %v", r)
+	}
+	if r := promptEnd(t, done); r.code != 0 || r.out != "noon\n" {
+		t.Errorf("the prompt ended %d with %q %q", r.code, r.out, r.errs)
+	}
+}
+
+// A text that is not a string is refused by its argument's name, as the other tools word it, and the prompt stays open.
+func TestReplyTextOfTheWrongTypeIsNamed(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	id, done := livePrompt(t, w, s)
+	r := s.call(t, 77, "reply", `{"request_id":"`+id+`","text":5}`)
+	if got, want := resultText(r), "error: text has the wrong type: want string"; r["isError"] != true || got != want {
+		t.Errorf("isError %v, text %q, want %q", r["isError"], got, want)
+	}
+	if r := s.call(t, 78, "reply", `{"request_id":"`+id+`","text":"noon"}`); r["isError"] == true {
+		t.Fatalf("the answer after a refused call: %v", r)
+	}
+	if r := promptEnd(t, done); r.code != 0 || r.out != "noon\n" {
+		t.Errorf("the prompt ended %d with %q %q", r.code, r.out, r.errs)
+	}
+}
+
+func TestReplyEmptyTextStillAnswers(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	id, done := livePrompt(t, w, s)
+	if r := s.call(t, 73, "reply", `{"request_id":"`+id+`","text":""}`); r["isError"] == true {
+		t.Fatalf("an empty answer: %v", r)
+	}
+	if r := promptEnd(t, done); r.code != 0 || r.out != "\n" {
+		t.Errorf("the prompt ended %d with %q %q", r.code, r.out, r.errs)
+	}
+}

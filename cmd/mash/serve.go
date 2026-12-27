@@ -47,7 +47,8 @@ var (
 	// sessionIdent is this process's session, read once: a later Open must not see a changed parent. Tests replace it.
 	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return endpoint.ParentSession(delivery.ClaudeSessionID(os.Getenv)) })
 	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) { // replaceable in tests
-		opts := commandOptions(cfg, endpoint.ClientOptions{BeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT"))})
+		opts := commandOptions(cfg, endpoint.ClientOptions{KeepTrying: true,
+			BeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT"))})
 		return endpoint.OpenSessionWith(ctx, cfg, sessionIdent(), opts)
 	}
 	// serve pings its MCP client every mcpPingEvery, waiting up to mcpPingWait for the answer; an answered ping is
@@ -769,14 +770,27 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 			Call: call(func(_ context.Context, ep *endpoint.Endpoint, raw json.RawMessage) (string, error) {
 				var a struct {
 					RequestID string `json:"request_id"`
-					Text      string `json:"text"`
 					Done      *bool  `json:"done"`
 				}
 				if err := json.Unmarshal(raw, &a); err != nil {
 					return "", err
 				}
+				// text by its exact name: a struct field would also take "Text", which could stand in for a null text.
+				var keys map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &keys); err != nil {
+					return "", err
+				}
+				var text *string
+				if v, ok := keys["text"]; ok {
+					if err := json.Unmarshal(v, &text); err != nil {
+						return "", cmdcore.ToolError(cliframe.Usagef("text has the wrong type: want string"))
+					}
+				}
+				if text == nil { // absent or null; "" is an answer. Refused before the prompt is touched.
+					return "", cmdcore.ToolError(cliframe.Usagef("text is required"))
+				}
 				done := a.Done == nil || *a.Done
-				if err := ep.Reply(a.RequestID, a.Text, done); err != nil {
+				if err := ep.Reply(a.RequestID, *text, done); err != nil {
 					return "", err
 				}
 				if done {

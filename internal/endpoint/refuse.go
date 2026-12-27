@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -97,6 +98,39 @@ type judging struct {
 	seen      uint64 // the consumer's own sequence of the last delivery serve saw
 	gap       bool   // somebody else may have received mail: <to> does not rise
 	fresh     uint64 // the stream sequence of the delivery now judged, when it is its first
+	// keys are those of the mail judge handed on -> the latest store time.
+	keys map[string]time.Time
+}
+
+// judgedKeysPrune is the size from which old keys are forgotten: larger, and after longer, than in seenSet. seenSet can
+// still know an old key that is forgotten here, as it forgets only while it grows (ADR 0320).
+const judgedKeysPrune = 1024
+
+// noteKey records the key of mail judge hands on and reports whether it was known: the mail may then be a copy.
+func (e *Endpoint) noteKey(p pending) (known bool) {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	g := &e.judging
+	if g.id == "" || p.key == "" {
+		return false
+	}
+	at, known := g.keys[p.key]
+	if len(g.keys) >= judgedKeysPrune {
+		keep := 2 * newSeenSet(e.dupWindow()).retention()
+		maps.DeleteFunc(g.keys, func(_ string, at time.Time) bool { return p.mail.At.Sub(at) >= keep })
+	}
+	if p.mail.At.After(at) {
+		at = p.mail.At
+	}
+	g.keys[p.key] = at
+	return known
+}
+
+// decided counts mail that judge left open as judged: it is no copy, or its drop is written down.
+func (e *Endpoint) decided(p pending) {
+	if p.again {
+		e.noteJudged(p.mail.Seq, true)
+	}
 }
 
 // startJudged begins serve's record, before its first message. What was delivered before and lies above <to> was not
@@ -106,7 +140,7 @@ func (e *Endpoint) startJudged(id string, delivered, seen uint64) {
 		return
 	}
 	refusedMu.Lock()
-	e.judging = judging{id: id, delivered: delivered, seen: seen, undecided: map[uint64]bool{}}
+	e.judging = judging{id: id, delivered: delivered, seen: seen, undecided: map[uint64]bool{}, keys: map[string]time.Time{}}
 	refusedMu.Unlock()
 	e.noteJudged(0, true)
 }
@@ -895,7 +929,7 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 			}
 		}
 	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openSeqList(p)
 	if err != nil {
 		return err
 	}
@@ -905,6 +939,9 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 	}
 	return werr
 }
+
+// openSeqList opens a sequence list to append to it; a var so a test can make the write fail.
+var openSeqList = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600) }
 
 // deliveredEarlier reports whether serve recorded this unverified message as delivered, under accept_unverified, before:
 // a redelivery (its ack was lost, or serve restarted with the setting off) keeps that verdict and is not refused now,

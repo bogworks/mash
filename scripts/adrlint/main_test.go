@@ -467,6 +467,7 @@ func TestPR(t *testing.T) {
 		{name: "none on internal/proc", body: "Decision: none", files: "internal/proc/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/msgref", body: "Decision: none", files: "internal/msgref/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/mash", body: "Decision: none", files: "internal/mash/a.go\n", want: "decision-confirmed"},
+		{name: "none on internal/mashdoor", body: "Decision: none", files: "internal/mashdoor/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/mcp", body: "Decision: none", files: "internal/mcp/a.go\n", want: "decision-confirmed"},
 		{name: "none on internal/mcp with the label", body: "Decision: none", files: "internal/mcp/a.go\n", labels: "decision-confirmed"},
 		{name: "none on internal/host", body: "Decision: none", files: "internal/host/a.go\n", want: "decision-confirmed"},

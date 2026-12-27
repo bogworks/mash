@@ -122,6 +122,22 @@ acme.demo.bob: not ready: mail is held: its folder cannot be written
 hint: mash doctor
 ```
 
+### In a session whose credentials file now holds another key
+
+The call returns this text with `isError` set.
+
+```text
+acme.demo.bob: not ready: this endpoint has new credentials; restart this session to send
+```
+
+### In a session whose connection was closed for good
+
+The call returns this text with `isError` set.
+
+```text
+acme.demo.bob: not ready: the connection to the server is closed; restart this session
+```
+
 ### After the endpoint was deleted, on the machine that deleted it
 
 The call returns this text with `isError` set.
