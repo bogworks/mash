@@ -104,14 +104,20 @@ func senderMarks(hdr nats.Header, trust sap.Trust, h sap.SenderHeader) (replyTo 
 // Agent-Sender value of the message. storedAt is when the stream stored it. ok is false for forged or malformed
 // mail, which is never shown.
 func (e *Endpoint) classify(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool) {
+	from, trust, h, ok, _ = e.classifyRead(subject, values, data, storedAt)
+	return from, trust, h, ok
+}
+
+// classifyRead is classify. unread is why the sender's record could not be read: unknown-signer is then no verdict.
+func (e *Endpoint) classifyRead(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool, unread error) {
 	h, trust = sapsdk.VerifyStored(values, subject, data)
 	switch trust {
 	case sap.TrustForged, sap.TrustMalformed:
-		return "", trust, h, false
+		return "", trust, h, false, nil
 	case sap.TrustAbsent:
-		return "?", trust, h, true
+		return "?", trust, h, true, nil
 	case sap.TrustClaimed:
-		return shownName(h), trust, h, true
+		return shownName(h), trust, h, true, nil
 	}
 	e.mu.RLock()
 	name := e.byUser[h.User]
@@ -120,20 +126,20 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 		// The directory cache may predate the sender (it is re-read every DirectoryPoll): read that one record now,
 		// once, before the message is called unknown-signer and, by default, dropped for good.
 		// Looked up again also when it changed nothing: a load may have installed the sender meanwhile.
-		e.reloadSender(h)
+		_, unread = e.reloadSender(h)
 		e.mu.RLock()
 		name = e.byUser[h.User]
 		e.mu.RUnlock()
 	}
 	if name == "" || (h.Name != "" && h.Name != name) {
-		return shownName(h), sap.TrustUnknownSigner, h, true
+		return shownName(h), sap.TrustUnknownSigner, h, true, unread
 	}
 	if signed, err := time.Parse(time.RFC3339Nano, h.TS); err == nil {
 		if age := storedAt.Sub(signed); age > MaxSignedAge || age < -sap.LiveSkew {
-			return name, sap.TrustStale, h, true
+			return name, sap.TrustStale, h, true, nil
 		}
 	}
-	return name, sap.TrustVerified, h, true
+	return name, sap.TrustVerified, h, true, nil
 }
 
 // seenSet is the recipient's memory of signed mail already shown, keyed by (user, nonce) with the stream sequence and
@@ -517,7 +523,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 	}
 	// The sender's signature binds the subject the message was stored under, so classify checks it against the
 	// stored subject.
-	from, trust, h, ok := e.classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
+	from, trust, h, ok, unread := e.classifyRead(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
 	if !ok && trust == sap.TrustMalformed {
 		// A malformed header: never handed to a session, never spooled, one terminal disposition (REQ-006 item 5).
 		// The class comes from the SDK's pure classifier, the function the scan calls too.
@@ -532,6 +538,14 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 			_ = m.Ack()
 		}
 		return p, true, false
+	}
+	if unread != nil && e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
+		// The sender's record could not be read, so neither delivered nor refused: tried again, for as long as it takes.
+		if e.tellUnread(h) {
+			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), unread)
+		}
+		_ = m.NakWithDelay(unreadRetryDelay(meta.NumDelivered))
+		return p, false, false
 	}
 	if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
 		// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
