@@ -50,6 +50,7 @@ const (
 	policy           = "the policy, which no release turns on"
 	testsOnly        = "only tests call it"
 	archive          = "a tar archive"
+	judged           = "no read: the endpoint's Receiver hands out mail that it has checked through this package"
 )
 
 // reads is every read of something stored outside this package, as "function call", with how many there are and why they may
@@ -78,6 +79,8 @@ var reads = map[string]struct {
 	"internal/endpoint.Endpoint.watchLease kv.Get":                               {1, lease},
 	"internal/endpoint.Endpoint.directoryEntry DIRECT.GET":                       {1, throughStoredmsg},
 	"internal/endpoint.inboxPull.ask CONSUMER.MSG.NEXT":                          {1, mail},
+	"internal/mash.Endpoint.fetch c.r.Fetch":                                     {1, judged},
+	"internal/mash.Endpoint.receive c.r.Next":                                    {1, judged},
 	"internal/listset.fixedPub CONSUMER.MSG.NEXT":                                {1, permission},
 	"internal/listset.fixedPub DIRECT.GET":                                       {4, permission},
 	"internal/policyapply.KVLedger.checkLease l.kv.Get":                          {1, policy},
