@@ -915,10 +915,12 @@ func TestReceiveListDoesNotGrow(t *testing.T) {
 type lateDelivery struct {
 	jetstream.Msg
 	stream, consumer uint64
+	at               time.Time
 }
 
 func (d lateDelivery) Metadata() (*jetstream.MsgMetadata, error) {
-	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: d.stream, Consumer: d.consumer}}, nil
+	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: d.stream, Consumer: d.consumer},
+		Timestamp: d.at}, nil
 }
 
 func (d lateDelivery) Ack() error { return nil }
@@ -930,7 +932,8 @@ func TestReceiveKeepsWhatIsOnItsWay(t *testing.T) {
 	g.unverified = true
 	p := g.hold()
 	publishRaw(t, g.f.e.ConnAs(t, g.f.creds["b"], tkey("b")), taddr("a").MailSubject(), "", "unsigned")
-	g.confirm(p, g.next(p, 1))
+	first := g.next(p, 1)
+	g.confirm(p, first)
 	sent := g.info().Delivered.Consumer
 	p.r.mu.Lock()
 	p.r.top = sent - 1 // the last delivery has not arrived
@@ -939,7 +942,7 @@ func TestReceiveKeepsWhatIsOnItsWay(t *testing.T) {
 	if n := g.listed(p); n != 1 {
 		t.Fatalf("%d on the list while a delivery is on its way", n)
 	}
-	if p.r.arrive(lateDelivery{stream: 1, consumer: sent}) {
+	if p.r.arrive(lateDelivery{stream: 1, consumer: sent, at: first.Mail.At}) {
 		t.Fatal("the late delivery waits to be handed out")
 	}
 	g.nothing(p, 300*time.Millisecond)
@@ -1171,6 +1174,11 @@ func (a ackSpy) Ack() error { a.n.Add(1); return a.Msg.Ack() }
 
 // A goroutine of the receiver that Stop no longer waits for does not acknowledge for a name given back.
 func TestReceiveNoAckAfterDropName(t *testing.T) {
+	t.Run("given back", func(t *testing.T) { noAckAfterDropName(t, false) })
+	t.Run("taken again", func(t *testing.T) { noAckAfterDropName(t, true) })
+}
+
+func noAckAfterDropName(t *testing.T, again bool) {
 	setVar(t, &receiveWorking, time.Hour)
 	setVar(t, &receiveRetry, time.Hour)
 	setVar(t, &LeaseWatchEvery, time.Hour)
@@ -1206,13 +1214,20 @@ func TestReceiveNoAckAfterDropName(t *testing.T) {
 	}
 	untilWithin(t, 5*time.Second, "the line about the copy held", func() bool { return l.stuck.Load() > 0 }, nil)
 	within(t, receiveStopWait+5*time.Second, "DropName", p.ep.DropName)
+	if again {
+		within(t, 10*time.Second, "TakeName", func() {
+			if err := p.ep.TakeName(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	free()
 	p.r.wg.Wait()
 	if n := acks.Load(); n != 0 {
 		t.Errorf("%d acknowledgements after DropName", n)
 	}
-	if p.ep.mayAck(pending{}) {
-		t.Error("an endpoint that gave its name back may acknowledge")
+	if got := p.ep.mayAck(pending{}); got != again {
+		t.Errorf("mayAck = %v, want %v", got, again)
 	}
 }
 
@@ -1287,8 +1302,9 @@ func (g *rig) cameWithAGap(p program, seq uint64) {
 	sent := g.info().Delivered.Consumer
 	p.r.mu.Lock()
 	p.r.top = sent - 2
+	at := p.r.list[seq].at
 	p.r.mu.Unlock()
-	p.r.arrive(lateDelivery{stream: seq, consumer: sent})
+	p.r.arrive(lateDelivery{stream: seq, consumer: sent, at: at})
 }
 
 // Another received and let go, and a later delivery reaches the running pull loop before the name is found free.
@@ -1401,4 +1417,41 @@ func TestReceiveConfirmStuckTry(t *testing.T) {
 		open()
 		<-stopped
 	})
+}
+
+// Mail that is sent again late is taken after newer mail; Fetch gives it all in stream order.
+func TestReceiveFetchInStreamOrder(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	g := newRig(t, 0)
+	const n = pullMessages/2 + 10
+	g.send("late")
+	cons, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), g.info().Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := cons.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.NakWithDelay(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for range n {
+		g.send("newer")
+	}
+	p := g.hold()
+	untilWithin(t, 4*time.Second, "the newer mail waiting", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.waiting) == n
+	}, nil)
+	got, err := p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
+	if err != nil || len(got) != n+1 {
+		t.Fatalf("Fetch: %d, %v", len(got), err)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Mail.Seq <= got[i-1].Mail.Seq {
+			t.Fatalf("#%d after #%d", got[i].Mail.Seq, got[i-1].Mail.Seq)
+		}
+	}
 }

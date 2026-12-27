@@ -45,11 +45,19 @@ func TestFetchPartialThenNameLost(t *testing.T) {
 		defer close(done)
 		got, err = e.Fetch(ctx, 4*n)
 	}()
-	time.Sleep(2 * time.Second) // for it to take what is there
+	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) { // until all of it was delivered
+		_, ci := d.inbox(t, alice)
+		if ci.NumAckPending == n+1 {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("delivered and unacknowledged: %d, want %d", ci.NumAckPending, n+1)
+		}
+	}
 	select {
+	case <-time.After(500 * time.Millisecond): // for it to take what is there
 	case <-done:
 		t.Fatalf("Fetch did not wait: %d, %v", len(got), err)
-	default:
 	}
 	d.takeOver(t)
 	<-done
