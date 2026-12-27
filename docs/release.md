@@ -434,7 +434,9 @@ pins file is unpinned and uses `mash` from PATH.
 
 `scripts/buildrelease -src <clone> -out <file> -version <N.N.N> -commit <X>` (also used by CI) builds `./cmd/mash` with
 `GOTOOLCHAIN=go1.27.5 GOENV=off GOWORK=off GOFLAGS= CGO_ENABLED=0`, every other `GO*`/`CGO_*` variable removed, `-trimpath
--buildvcs=false -mod=readonly` and `-ldflags "-X …/internal/endpoint.Version=<N.N.N> -X main.commit=<X>"`. It refuses a
+-buildvcs=false -mod=readonly` and `-ldflags "-X …/internal/version.Version=<N.N.N> -X main.commit=<X>"` (the variable is
+the one `VersionVar` names in the built source's `internal/release/build.go`; a source without it stamps
+`…/internal/endpoint.Version`). It refuses a
 source tree whose HEAD is not X, that holds any untracked or ignored file, or that contains the output, and runs
 `go mod download` + `go mod verify` first, so the module cache is what `go.sum` names.
 

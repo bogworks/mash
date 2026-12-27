@@ -43,10 +43,10 @@ import (
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/ctlkeys"
-	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/version"
 )
 
 // confIsDescription: a case whose whole text stands in round brackets describes the output in words; it is not the
@@ -1132,27 +1132,27 @@ func init() {
 	})
 
 	reg("version Version", func(t *testing.T) confOutRun {
-		prevV, prevC, prevB := endpoint.CurrentVersion(), commit, readBuildInfo
-		endpoint.SetVersion("0.5.6")
+		prevV, prevC, prevB := version.CurrentVersion(), commit, readBuildInfo
+		version.SetVersion("0.5.6")
 		commit = "3f9a41c0d2e8b7a65f4c3b2a1908d7e6f5a4b3c2"
 		readBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
-		t.Cleanup(func() { endpoint.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
+		t.Cleanup(func() { version.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
 		return confOutRun{ran: confRun(t, "version")}
 	})
 	reg("version --json", func(t *testing.T) confOutRun {
-		prevV, prevC, prevB := endpoint.CurrentVersion(), commit, readBuildInfo
-		endpoint.SetVersion("0.6.1")
+		prevV, prevC, prevB := version.CurrentVersion(), commit, readBuildInfo
+		version.SetVersion("0.6.1")
 		commit = "3f9a41c2e0b7d5a1c4e08b2d77f3a95e1b6c4098"
 		readBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
-		t.Cleanup(func() { endpoint.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
+		t.Cleanup(func() { version.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
 		return confOutRun{ran: confTerminal(t, func() confRan { return confRun(t, "version", "--json") })}
 	})
 	reg("version A build with no version stamped", func(t *testing.T) confOutRun {
-		prevV, prevC, prevB := endpoint.CurrentVersion(), commit, readBuildInfo
-		endpoint.SetVersion("0.0.0-dev")
+		prevV, prevC, prevB := version.CurrentVersion(), commit, readBuildInfo
+		version.SetVersion("0.0.0-dev")
 		commit = ""
 		readBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
-		t.Cleanup(func() { endpoint.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
+		t.Cleanup(func() { version.SetVersion(prevV); commit, readBuildInfo = prevC, prevB })
 		return confOutRun{ran: confRun(t, "version")}
 	})
 }
