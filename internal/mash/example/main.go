@@ -33,8 +33,8 @@ func main() {
 	}
 }
 
-// run returns nil when ctx ends while it works. After an error the program can simply be started again: what it had not
-// confirmed comes again.
+// run returns nil when ctx ends while it works, or an error when a mail it saved could not be confirmed then because the
+// server was away. After an error the program can simply be started again: what it had not confirmed comes again.
 func run(ctx context.Context, folder string) error {
 	opts, err := mash.OptionsFromEnv()
 	if err != nil {
@@ -99,20 +99,31 @@ func saveMail(ctx context.Context, me *mash.Endpoint, folder string) error {
 	}
 }
 
-// save returns nil once the mail is on the disk. A mail that comes again has the same time and number, so it is
-// written over its first copy.
+// save returns nil once the whole mail is on the disk under its name. A mail that comes again has the same time and
+// number, so it takes the place of its first copy.
 func save(folder string, m *mash.Mail) error {
 	text, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%s-%d.json", m.Time.UTC().Format("20060102T150405.000000000"), m.Number)
-	f, err := os.Create(filepath.Join(folder, name))
+	f, err := os.CreateTemp(folder, ".saving-*") // only this account can read it
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name()) // after an error; once renamed there is nothing to remove
 	_, err = f.Write(text)
-	return errors.Join(err, f.Sync(), f.Close())
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%s-%d.json", m.Time.UTC().Format("20060102T150405.000000000"), m.Number)
+	if err := os.Rename(f.Name(), filepath.Join(folder, name)); err != nil {
+		return err
+	}
+	dir, err := os.Open(folder) // the new name is on the disk once the folder is synced too
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 func answerPrompts(ctx context.Context, me *mash.Endpoint, folder string) error {
@@ -125,12 +136,20 @@ func answerPrompts(ctx context.Context, me *mash.Endpoint, folder string) error 
 		if err != nil {
 			return err
 		}
-		saved, err := os.ReadDir(folder)
+		files, err := os.ReadDir(folder)
 		if err != nil {
 			return err
 		}
-		if err := p.Answer(context.WithoutCancel(ctx), fmt.Sprintf("%d saved", len(saved))); err != nil {
-			log.Printf("the prompt of %s is not answered: %v", p.From, err) // it concerns this asker only
+		saved := 0
+		for _, f := range files {
+			if filepath.Ext(f.Name()) == ".json" {
+				saved++
+			}
+		}
+		text := fmt.Sprintf("%d saved", saved)
+		err = retry(ctx, func() error { return p.Answer(context.WithoutCancel(ctx), text) })
+		if err != nil {
+			log.Printf("answering the prompt of %s: %v", p.From, err) // it concerns this asker only
 		}
 	}
 }

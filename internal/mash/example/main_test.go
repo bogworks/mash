@@ -119,9 +119,11 @@ func newGate(t *testing.T, server string) *gate {
 				defer to.Close()
 				defer from.Close()
 				buf := make([]byte, 64<<10)
+				var seen []byte // this read, after the end of the last one: a confirm can come in two reads
 				for {
 					n, err := from.Read(buf)
-					if hold && bytes.Contains(buf[:n], []byte("+ACK")) && !came.Swap(true) {
+					seen = append(seen[max(0, len(seen)-len("+ACK")+1):], buf[:n]...)
+					if hold && bytes.Contains(seen, []byte("+ACK")) && !came.Swap(true) {
 						close(g.at)
 						<-g.open
 					}
@@ -138,6 +140,16 @@ func newGate(t *testing.T, server string) *gate {
 		}
 	}()
 	return g
+}
+
+// wait returns when the first confirm has come.
+func (g *gate) wait(t *testing.T, r *running) {
+	t.Helper()
+	select {
+	case <-g.at:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no confirm within 30 seconds; the program printed:\n%s", r.printed(t))
+	}
 }
 
 // eventually waits until ok, at most 30 seconds.
@@ -230,6 +242,13 @@ func savedTexts(t *testing.T, folder string) string {
 	}
 	var texts []string
 	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, want 0600", f, info.Mode())
+		}
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -250,18 +269,28 @@ func TestExampleSavesConfirmsAndAnswers(t *testing.T) {
 	m, folder := newMesh(t), t.TempDir()
 	m.send(t, "sent before it runs")
 	r := m.start(t, folder)
+	// Asked again until it is right: until the program takes prompts, Ask fails.
+	answers := func(want string) {
+		t.Helper()
+		eventually(t, want, func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			answer, err := m.other.Ask(ctx, program, "how many?")
+			return err == nil && answer == want
+		})
+	}
+	answers("1 saved")
+	other := filepath.Join(folder, "notes.txt") // not a mail, so not counted
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m.send(t, "sent while it runs")
-
-	// Asked again until both are saved: until the program takes prompts, Ask fails.
-	const want = "2 saved"
-	eventually(t, want, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		answer, err := m.other.Ask(ctx, program, "how many?")
-		return err == nil && answer == want
-	})
+	answers("2 saved")
 	r.stop(t)
 	r.end(t, 0)
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
 
 	if got, want := savedTexts(t, folder), "sent before it runs,sent while it runs"; got != want {
 		t.Errorf("saved %q, want %q", got, want)
@@ -288,11 +317,15 @@ func TestExampleStoppedDuringConfirm(t *testing.T) {
 	g := newGate(t, m.archive.Servers[0])
 	m.send(t, "keep me once")
 	r := m.start(t, folder, "MASH_SERVER="+g.url)
-	<-g.at
+	g.wait(t, r)
 	r.stop(t)
 	time.Sleep(500 * time.Millisecond) // a program that gives the confirm up has done so by then
 	close(g.open)
 	r.end(t, 0)
+	// The mailbox cannot show it: the gate passes the confirm on also after the program gave it up.
+	if out := r.printed(t); !strings.Contains(out, "saved mail 1 from "+sender) {
+		t.Errorf("the program did not see its confirm through:\n%s", out)
+	}
 	if got := savedTexts(t, folder); got != "keep me once" {
 		t.Errorf("saved %q", got)
 	}
@@ -307,7 +340,7 @@ func TestExampleGoesOnAfterTheServerWasAway(t *testing.T) {
 	g := newGate(t, m.archive.Servers[0])
 	m.send(t, "before")
 	r := m.start(t, folder, "MASH_SERVER="+g.url, "MASH_CALL_TIMEOUT=1s")
-	<-g.at
+	g.wait(t, r)
 	g.down.Store(true)
 	close(g.open)
 	eventually(t, "it tries again", func() bool { return strings.Contains(r.printed(t), "trying again") })
