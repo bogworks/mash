@@ -156,11 +156,64 @@ func TestPromptAnswerThatCannotBePublished(t *testing.T) {
 	a.nc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, nats.ErrConnectionClosed) {
+	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
+	if !errors.Is(err, nats.ErrConnectionClosed) || !errors.Is(err, ErrAnswerNotSent) {
 		t.Fatalf("got %v", err)
 	}
 	if isDone(p) {
 		t.Error("the prompt ended though nothing was sent")
+	}
+}
+
+func TestPromptAnswerWithAnEndedContextIsNotSent(t *testing.T) {
+	a, b, prompts := taking(t)
+	res := askedOnce(t, b, "ping")
+	p := <-prompts
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := a.AnswerPrompt(ended, p.RequestID, "first")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrAnswerNotSent) || isDone(p) {
+		t.Fatalf("got %v, done %v", err, isDone(p))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.AnswerPrompt(ctx, p.RequestID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-res; r.err != nil || r.out != "second" {
+		t.Errorf("asker: %q %v", r.out, r.err)
+	}
+}
+
+// The caller and the call each take the answer first once.
+func TestPromptAnswerTakenFirst(t *testing.T) {
+	a, b, prompts := taking(t)
+	res := askedOnce(t, b, "ping")
+	p := <-prompts
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var taken atomic.Bool
+	hook := func() {
+		if !taken.CompareAndSwap(false, true) {
+			t.Error("taken before the publish")
+		}
+	}
+	answerCheckedHook.Store(&hook)
+	t.Cleanup(func() { answerCheckedHook.Store(nil) })
+	err := a.AnswerPromptUnless(ctx, p.RequestID, "given-up", &taken)
+	if !errors.Is(err, ErrAnswerNotSent) || isDone(p) || a.refusals.pending() != 0 {
+		t.Fatalf("got %v, done %v, %d waiters", err, isDone(p), a.refusals.pending())
+	}
+	answerCheckedHook.Store(nil)
+	var second atomic.Bool
+	if err := a.AnswerPromptUnless(ctx, p.RequestID, "second", &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.CompareAndSwap(false, true) {
+		t.Error("the answer was published and not taken")
+	}
+	if r := <-res; r.err != nil || r.out != "second" {
+		t.Errorf("asker: %q %v", r.out, r.err)
 	}
 }
 

@@ -227,7 +227,7 @@ func TestReceiveEveryField(t *testing.T) {
 		// Offline, from the bytes of Signed alone.
 		s := m.Signed
 		h, trust := sapsdk.VerifyStored([]string{s.Header}, s.Subject, s.Body)
-		if trust != sap.TrustVerified || h.User != s.Key || h.Nonce != m.Key || string(s.Body) != m.Text ||
+		if trust != sap.TrustVerified || h.User != s.PublicKey || h.Nonce != m.Key || string(s.Body) != m.Text ||
 			s.Subject != address(t, alice).MailSubject() {
 			t.Errorf("mail %d: signed %q %q: %v, user %q, nonce %q", i, s.Subject, s.Header, trust, h.User, h.Nonce)
 		}

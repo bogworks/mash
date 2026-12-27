@@ -210,7 +210,7 @@ func mailOf(r *endpoint.Received) *Mail {
 	return &Mail{Number: m.Seq, Key: r.Nonce, From: sap.Display(m.From), Trust: Trust(m.Trust), Time: m.At,
 		Kind: cmp.Or(Kind(m.Kind), Task), Urgent: m.Urgent, Text: string(m.Body),
 		InReplyTo: m.ReplyTo, Forwarded: originOf(m.Via),
-		Signed: Signed{Subject: r.Subject, Header: r.Sender, Body: m.Body, Key: r.PublicKey}, got: r}
+		Signed: Signed{Subject: r.Subject, Header: r.Sender, Body: m.Body, PublicKey: r.PublicKey}, got: r}
 }
 
 // originOf reads the core's "<origin> #<seq>"; nil when it is empty or not one.

@@ -769,6 +769,13 @@ func (e *Endpoint) answerable(svc *service, requestID string) (*openPrompt, erro
 // the asker instead; the empty message after the error may be sent after AnswerPrompt has returned (endBeside). ctx
 // must have a deadline.
 func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) error {
+	return e.AnswerPromptUnless(ctx, requestID, text, new(atomic.Bool))
+}
+
+// AnswerPromptUnless is AnswerPrompt for a caller that may give up waiting for it. Whoever changes taken from false to
+// true first decides: this call, just before it publishes the answer, or the caller. When the caller was first, the
+// answer is never published, the prompt stays open and the error is ErrAnswerNotSent.
+func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text string, taken *atomic.Bool) error {
 	svc := e.svc()
 	if svc == nil {
 		return &NoOpenPromptError{RequestID: requestID}
@@ -790,7 +797,7 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 	}
 	was := e.nc.Stats().Reconnects
 	before := e.nc.LastError()
-	refused, release, err := e.sendLast(ctx, p, requestID, data)
+	refused, release, err := e.sendLast(ctx, p, requestID, data, taken)
 	if errors.Is(err, nats.ErrMaxPayload) { // the limit became smaller through a reconnect
 		return tooLarge()
 	}
@@ -872,26 +879,33 @@ func mayBeRefused(before, last error) bool {
 // ErrAnswerUnknown is from AnswerPrompt when the answer was sent and a refusal of it may not have been heard yet.
 var ErrAnswerUnknown = errors.New("mash: the answer was sent, but it is not known whether the server let it through")
 
-// ErrAnswerNotSent is from AnswerPrompt when the client took nothing of the answer because the connection is down.
+// ErrAnswerNotSent is from AnswerPrompt when the client took nothing of the answer: the connection is down or closed,
+// the context ended first, or the caller gave up first. The cause, where there is one, is wrapped too.
 var ErrAnswerNotSent = errors.New("mash: the answer was not sent")
 
 // sendLast publishes the last chunk of p and ends p for everybody else; the caller sends what ends the asker's stream.
 // refused is signalled when the server refuses a publish to the asker; release is then to be called. A chunk that the
 // client did not take leaves p open.
-func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string, data []byte) (refused <-chan struct{}, release func(settled bool), err error) {
+func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string, data []byte, taken *atomic.Bool) (refused <-chan struct{}, release func(settled bool), err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, nil, &NoOpenPromptError{RequestID: requestID}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", ErrAnswerNotSent, err)
 	}
 	// The subject is this prompt's own, so there is no earlier send on it for refusals.begin to wait for.
 	refused, release = e.refusals.register(p.reply, false)
+	if !taken.CompareAndSwap(false, true) {
+		release(true)
+		return nil, nil, ErrAnswerNotSent
+	}
 	if err := e.nc.Publish(p.reply, data); err != nil {
 		release(true)
-		if errors.Is(err, nats.ErrReconnectBufExceeded) {
+		// The client returns these before it writes. Any other may come after bytes have left.
+		if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionClosed) ||
+			errors.Is(err, nats.ErrConnectionDraining) {
 			err = fmt.Errorf("%w: %w", ErrAnswerNotSent, err)
 		}
 		return nil, nil, err

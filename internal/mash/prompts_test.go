@@ -3,6 +3,7 @@ package mash
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -510,6 +511,103 @@ func TestPromptCloseWhileAnswerIsUnderWay(t *testing.T) {
 	if err := end(t, out); !errors.Is(err, errClosed) || strings.Contains(err.Error(), mayHave) {
 		t.Errorf("Answer: %v", err)
 	}
+}
+
+// The connection is down and the client holds its lock: Answer says at once that nothing was sent.
+func TestPromptAnswerWhileTheClientConnects(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	g := newCutter(t, d.env.URL)
+	a.Servers = g.urls
+	a.openTimeout = 5 * time.Second // the client's connect timeout
+	e := openOK(t, a)
+	holdOK(t, e)
+	switchOn(t, e)
+	askLater(t, other, "ping")
+	p := nextOK(t, e)
+	t.Cleanup(func() { g.set(gateRefuses) }) // before Close, which waits for that lock
+	mark := "HPUB"
+	g.mark.Store(&mark)
+	_, _ = e.Send(within(t, 200*time.Millisecond), peer, "cut here", SendOptions{})
+	eventually(t, "down", e.ep.Down)
+	began := time.Now()
+	answerFails(t, p, context.Background(), "pong", ErrUnreachable, "nothing was sent and Answer can be called again",
+		"the connection is down: ")
+	quickly(t, began)
+	g.set(gateRefuses)
+	noneAbandoned(t)
+}
+
+// The context ends before anything is published: while the call has not begun, and while Answer waits beside it. A
+// second Answer then succeeds, and the asker gets that one.
+func TestPromptAnswerWhoseContextEndsBeforeThePublish(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held %v", held), func(t *testing.T) {
+			_, e, other := takes(t)
+			res := askLater(t, other, "ping")
+			p := nextOK(t, e)
+			ctx, cancel := context.WithCancel(context.Background())
+			goOn, through := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			defer release()
+			e.beforeAnswer = func() {
+				cancel()
+				if held {
+					<-goOn
+				}
+			}
+			e.afterAnswer = func() { close(through) }
+			err := p.Answer(ctx, "first")
+			if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), mayHave) ||
+				!strings.Contains(err.Error(), "nothing was sent and Answer can be called again") {
+				t.Errorf("Answer: %v", err)
+			}
+			release()
+			end(t, through)
+			e.beforeAnswer, e.afterAnswer = nil, nil
+			answerOK(t, p, "second")
+			answered(t, res, "second")
+		})
+	}
+}
+
+// The answer was published before Answer gave up: it does not say that nothing was sent.
+func TestPromptAnswerGivenUpAfterThePublish(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	ctx, cancel := context.WithCancel(context.Background())
+	goOn := make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	e.afterAnswer = func() { cancel(); <-goOn }
+	err := p.Answer(ctx, "pong")
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), mayHave) ||
+		strings.Contains(err.Error(), "nothing was sent") {
+		t.Errorf("Answer: %v", err)
+	}
+	answered(t, res, "pong")
+}
+
+// Close comes during an Answer that has published nothing: closed, and nothing about what the asker may have.
+func TestPromptCloseDuringAnUnsentAnswer(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	held, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	e.beforeAnswer = func() { close(held); <-goOn }
+	out := make(chan error, 1)
+	ctx := within(t, 20*time.Second)
+	go func() { out <- p.Answer(ctx, "late") }()
+	end(t, held)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := end(t, out); !errors.Is(err, errClosed) || strings.Contains(err.Error(), mayHave) {
+		t.Errorf("Answer: %v", err)
+	}
+	refused(t, res, "ended before it answered the prompt")
 }
 
 // The server does not get the answer, and the connection stays up: no nil.

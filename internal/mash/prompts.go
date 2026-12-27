@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -168,6 +169,10 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 		return fmt.Errorf("mash: the context had ended before Answer started, so nothing was sent and Answer can be "+
 			"called again: %w", err)
 	}
+	// While the connection is down nothing can be sent. The core is not asked: it could wait for the NATS client.
+	if e.ep.Down() {
+		return e.answerError(ctx, endpoint.ErrAnswerNotSent)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -177,9 +182,23 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	act, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(e.life, cancel)()
-	err, ok := beside(act, func() error { return e.ep.AnswerPrompt(act, p.id, text) })
-	if ok && err == nil {
+	// The call and this wait for it each try to take it first: then the other knows that it was.
+	var taken atomic.Bool
+	err, ok := beside(act, func() error {
+		if e.beforeAnswer != nil {
+			e.beforeAnswer()
+		}
+		err := e.ep.AnswerPromptUnless(act, p.id, text, &taken)
+		if e.afterAnswer != nil {
+			e.afterAnswer()
+		}
+		return err
+	})
+	switch {
+	case ok && err == nil:
 		return nil
+	case !ok && taken.CompareAndSwap(false, true): // it can no longer publish
+		err = fmt.Errorf("%w: %w", endpoint.ErrAnswerNotSent, act.Err())
 	}
 	return e.answerError(ctx, err)
 }
@@ -203,9 +222,20 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 	case errors.Is(err, nats.ErrPermissionViolation):
 		return &apiError{text: "mash: the server does not allow this endpoint to publish to the asker, so the asker does " +
 			"not have the answer; ask the administrator what the endpoint may do", kind: ErrNotAllowed, cause: err}
+	case e.closed.Load() && errors.Is(err, endpoint.ErrAnswerNotSent):
+		return errClosed
 	case e.closed.Load():
 		return fmt.Errorf("%w; %s", errClosed, mayHave)
 	case errors.Is(err, endpoint.ErrAnswerNotSent):
+		if end := ctx.Err(); end != nil && errors.Is(err, end) {
+			out := &apiError{text: "mash: the context ended before the answer was sent, so nothing was sent and Answer " +
+				"can be called again: " + end.Error(), cause: err}
+			if e.ep.Down() {
+				down := downError(e.ep.Disconnected())
+				out.text, out.kind = out.text+"; the connection is down: "+said(down), down
+			}
+			return out
+		}
 		down := downError(e.ep.Disconnected())
 		return &apiError{text: "mash: nothing was sent and Answer can be called again; the connection is down: " +
 			said(down), kind: down, cause: err}

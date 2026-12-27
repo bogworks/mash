@@ -1,14 +1,42 @@
 // Package mash gives a Go program a mash mailbox of its own: it sends and receives mail, asks and answers live
 // prompts, and sees who is there.
 //
+// In a function that returns an error, with a ctx that ends when the program is to stop, and save to keep a mail:
+//
 //	opts, err := mash.OptionsFromEnv()
+//	if err != nil {
+//		return err
+//	}
+//	opts.Log = slog.Default() // without it nobody learns of refused mail
 //	me, err := mash.Open(ctx, opts)
+//	if err != nil {
+//		return err
+//	}
 //	defer me.Close()
-//	err = me.Hold(ctx) // from here on the mail of this address comes to this program
+//	if err := me.Hold(ctx); err != nil { // from here on the mail of this address comes to this program
+//		return err
+//	}
 //	for {
 //		m, err := me.Receive(ctx)
-//		// save the work, then:
-//		err = me.Confirm(ctx, m)
+//		if errors.Is(err, mash.ErrUnreachable) {
+//			time.Sleep(2 * time.Second)
+//			continue
+//		}
+//		if err != nil {
+//			return err
+//		}
+//		if err := save(m); err != nil {
+//			return err // not confirmed, so it comes again
+//		}
+//		// Not with ctx: a saved mail is confirmed also when the program is being stopped.
+//		err = me.Confirm(context.WithoutCancel(ctx), m)
+//		for errors.Is(err, mash.ErrUnreachable) && ctx.Err() == nil {
+//			time.Sleep(2 * time.Second)
+//			err = me.Confirm(context.WithoutCancel(ctx), m)
+//		}
+//		if err != nil {
+//			return err
+//		}
 //	}
 //
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
@@ -66,6 +94,9 @@ type Options struct {
 
 // OptionsFromEnv is the settings the mash command would use: config.json, then the MASH_* variables.
 //
+// It reads MASH_ENDPOINT (owner.group.name), MASH_SERVER (commas between several), MASH_CREDS and others:
+// docs/reference/mash.md.
+//
 // It prints nothing. What the command would warn of, a config.json that every user can write, is kept in the Options,
 // and Open writes it to Options.Log. With a nil Log it is not shown.
 func OptionsFromEnv() (Options, error) { return optionsFromEnv() }
@@ -90,6 +121,8 @@ type Endpoint struct {
 	prompts promptQueue // the live prompts that NextPrompt has yet to return
 
 	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
+	// Set only by tests: run before and after the call that Answer waits for.
+	beforeAnswer, afterAnswer func()
 }
 
 // Open connects and checks the credentials. The endpoint can then Send, Ask and look up Who, also while another
@@ -99,7 +132,11 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
 // "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost it
-// returns that loss, ErrNameHeld or ErrNotHeld: Close this Endpoint and Open a new one.
+// returns that loss, ErrNameHeld or ErrNotHeld: Close this Endpoint and Open a new one. A program that answers prompts
+// calls NextPrompt right after Hold: until then prompts are refused.
+//
+// After a program that held the name was killed, another on the same machine and in the same container, if any, can
+// hold it at once. One elsewhere, also in a new container, can after at most 90 seconds: try Hold again until then.
 //
 // Where an older mash serve ran on this address, start the new mash serve once before a program holds the name.
 // Otherwise mash read and mash inbox can show mail that the program refused.
@@ -117,10 +154,11 @@ func (e *Endpoint) Close() error {
 type Mail struct {
 	Number uint64 // its number in this mailbox
 	// Key is never empty and is signed by the sender. It is the same when the sender sends this mail again, so with From
-	// it tells a second copy. Two mails have the same one only when their sender gave both the same SendOptions.Key.
+	// it tells a second copy. Two mails have the same one only when their sender gave both the same SendOptions.Key. It
+	// is made from that key and is not the text of it. To name a file for a mail, use Time with Number.
 	Key    string
 	From   string    // the sender's address
-	Trust  Trust     // how well From is proven
+	Trust  Trust     // how well From is proven; no need to check it: mail that is not verified is not returned
 	Time   time.Time // when the server stored it
 	Kind   Kind
 	Urgent bool
@@ -162,10 +200,10 @@ type Origin struct {
 // the sender, the text and the Key. Urgent, InReplyTo and Forwarded are signed apart: mash has checked them, but they are
 // not in here.
 type Signed struct {
-	Subject string
-	Header  string // the value of the Agent-Sender header, signature included
-	Body    []byte
-	Key     string // the public key it was checked against
+	Subject   string
+	Header    string // the value of the Agent-Sender header, signature included
+	Body      []byte
+	PublicKey string // the key it was checked against
 }
 
 // Receive waits for the next mail that this program has not been given yet. It needs Hold. It rides out a lost
@@ -193,6 +231,8 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 // while this one's connection was lost, or after a crash in which the server lost its latest writes. The sender can also
 // send it again, as a new mail with the same Key.
 //
+// A program that is being stopped passes a context that the stop does not end, e.g. context.WithoutCancel(ctx).
+//
 // While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
 // without a deadline gets the configuration's call_timeout, or 15 seconds. On ErrUnreachable it can be called again.
 //
@@ -208,8 +248,8 @@ type SendOptions struct {
 	Urgent    bool
 	InReplyTo uint64 // the Number of a mail in this mailbox, also of one confirmed long ago
 	Forwards  uint64 // the same, of a mail that this one passes on; the mailbox must still have it
-	// Key is the caller's own name for this mail: a second send with it within 2 minutes stores nothing new. When it is
-	// empty, mash makes one.
+	// Key is the caller's own name for this mail, 1 to 128 printable ASCII characters without spaces: a second send
+	// with it within 2 minutes stores nothing new. When it is empty, mash makes one.
 	Key string
 }
 
@@ -248,10 +288,12 @@ func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.n
 
 // Answer sends the answer, once per prompt, and returns nil once the server has it and is known to have let it
 // through. Until then the asker is told that work goes on, for at most 10 minutes. A context without a deadline gets
-// the configuration's call_timeout, or 15 seconds. While the connection is down nothing is sent and it can be called
-// again. After Close, or when Close refused the prompt first, it returns an error that says the Endpoint is closed.
-// When the connection broke while the answer was sent, or it could not be learned whether the server let it through,
-// the asker may have it all the same; a second call then says that the prompt was answered already.
+// the configuration's call_timeout, or 15 seconds. While the connection is down, or when ctx ends before the answer is
+// sent, nothing is sent and it can be called again. After Close, or when Close refused the prompt first, it returns an
+// error that says the Endpoint is closed. When the connection broke while the answer was sent, or it could not be
+// learned whether the server let it through, the asker may have it all the same; a second call then says that the
+// prompt was answered already.
+// A program that is being stopped passes a context that the stop does not end, e.g. context.WithoutCancel(ctx).
 func (p *Prompt) Answer(ctx context.Context, text string) error { return p.answer(ctx, text) }
 
 // Peer is an endpoint that exists, whether or not a program holds its name.
