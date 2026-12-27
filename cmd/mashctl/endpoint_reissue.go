@@ -283,15 +283,22 @@ var epAtRemove func(removed bool)
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
 // true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
 // superseded run, whose key is dead, the file of its key. Else the run made or resumes the file, and it goes once the
-// output, read back, holds the key. Without drop the output is read whether or not there is such a file, and the error is
+// output, read back, holds the key; with ownSeed, for a key made here, the key's seed too, since the .pending file may
+// be the only other copy of it. Without drop the output is read whether or not there is such a file, and the error is
 // errEpUnverified when it does not hold the key. Every other run keeps the file. Else the
 // error is that of the removal: a run that succeeded reports either (epPendingLeft), and a refused one names the file
 // that is still there (epNoteKept).
-func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) error {
+func epRemovePending(outPath string, addr sap.Address, join bool, pub string, ownSeed, drop bool) error {
 	pending := outPath + ".pending"
 	// Asked first: a run that made no .pending file is no success either when its output does not hold the key.
-	if !drop && !epOutHolds(outPath, addr, join, pub) {
-		return errEpUnverified
+	if !drop {
+		if ownSeed { // epOutUser reads creds alone: a user JWT without its seed does not count
+			if have, _, err := epOutUser(outPath, addr, join); err != nil || have != pub {
+				return errEpUnverified
+			}
+		} else if !epOutHolds(outPath, addr, join, pub) {
+			return errEpUnverified
+		}
 	}
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
 		return nil
@@ -420,7 +427,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, outExisted: outExisted, again: t.again,
-		reissueCmd: t.reissue, reissueOut: t.reissueOut, show: in.cmd("mashctl endpoint show", addr.String())}
+		reissueCmd: t.reissue, reissueOut: t.reissueOut, createSame: t.createSame, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
@@ -720,6 +727,7 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 type epRun struct {
 	reissueCmd, show string // the commands a refusal or failure names, with the global flags
 	reissueOut       string // the reissue that finishes with a staged key (epTarget.reissueOut)
+	createSame       string // epTarget.createSame
 	ctx              context.Context
 	adm              *admin.Admin
 	cfg              config.Config
@@ -1270,7 +1278,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// undoMade: a run that is refused and leaves nothing to finish removes the .pending file it made.
 	undoMade := func() {
 		if made && !(makeKey && keyRecorded) {
-			epRemovePending(outPath, addr, r.join, pub, true)
+			epRemovePending(outPath, addr, r.join, pub, makeKey, true)
 		}
 	}
 	if gen == 0 {
@@ -1631,13 +1639,19 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			fate = fmt.Sprintf("%s does not hold them now and was left", outPath)
 		}
 		// This run's key is dead: the file that holds it goes, so that the next reissue does not find it.
-		epRemovePending(outPath, addr, r.join, res.PublicKey, true)
+		epRemovePending(outPath, addr, r.join, res.PublicKey, makeKey, true)
 		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; %s%s", addr, fate, oldFileNote(bak)), again: true}
 	}
 	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run
 	// stopped before this point finds it and finishes without revoking the key it installed.
-	if err := epRemovePending(outPath, addr, r.join, res.PublicKey, false); err != nil {
-		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, r.again, err)}
+	if err := epRemovePending(outPath, addr, r.join, res.PublicKey, makeKey, false); err != nil {
+		again := r.again
+		// With the marker of a supplied key gone, the reissue is refused: the directory names that key already. A create
+		// with the same key writes the output.
+		if _, lerr := os.Lstat(pending); lerr != nil && !makeKey && errors.Is(err, errEpUnverified) {
+			again = r.createSame
+		}
+		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, again, err)}
 	}
 	if bak != "" {
 		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error

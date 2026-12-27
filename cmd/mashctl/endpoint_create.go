@@ -133,12 +133,21 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 
 // epMovedMarker is e, the refusal code with hint, or for a refused supplied key whose rotation marker is at
 // <out>.pending with the hint that moves the marker aside first: a run with another key would be told that the reissue
-// of this one finishes it (epOthersPending). create and reissue both use it.
+// of this one finishes it (epOthersPending). For a deleted address, where no key can be used again, the message says so
+// and the hint only moves the marker. create and reissue both use it.
 func epMovedMarker(t epTarget, code, hint string, e *cliframe.Error) *cliframe.Error {
-	if code != enroll.CodeKeyRevoked && code != "no_room" || t.makeKey || hint == setupFix {
+	if code != enroll.CodeKeyRevoked && code != "no_room" || t.makeKey {
 		return e
 	}
 	if marked, _ := epMarkerMatches(t.outPath, t.pub, t.addr); !marked {
+		return e
+	}
+	if deleted, err := t.deleted(t.addr); err == nil && deleted {
+		gone := *e
+		gone.Msg += "; the address was deleted and cannot be used again"
+		return gone.WithHint(epAsideHint(t.outPath+".pending", ""))
+	}
+	if hint == setupFix {
 		return e
 	}
 	if hint == "" || strings.HasPrefix(hint, "mash key ") {
@@ -210,6 +219,8 @@ type epTarget struct {
 	pub     string // the public key --public-key names
 	outPath string // the join file with --out, else the creds file in the config folder
 	again   string // the command that finishes a run that did part of its work
+	// createSame is the create with the address, output and public key of this run.
+	createSame string
 
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
 	nextSetServer bool   // the flag gave a server value that cannot be printed: say to set MASH_SERVER
@@ -302,6 +313,7 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	}
 	// The command to run again keeps the global flags the person gave: without them it may act on another server.
 	t.again = strings.Join(runAgain(g, in.json, words...), " ")
+	t.createSame = strings.Join(runAgain(g, in.json, append([]string{"mashctl endpoint create"}, words[1:]...)...), " ")
 	reissue := []string{"mashctl endpoint reissue", in.addr.String()}
 	if verb == "reissue" && in.flags["--dry-run"] {
 		reissue = append(reissue, "--dry-run")
@@ -785,7 +797,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			clear(seed)
 			if kerr != nil {
 				e := epErrOf(addr, "write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
-				return t, epResult{}, e.WithHint(epAsideHint(pending, t.createNext(t.keyOf, t.reissueOut)))
+				return t, epResult{}, e.WithHint(epAsideHint(pending, t.createNext(t.keyOf, t.again)))
 			}
 			pendingKey = k
 		}
@@ -994,7 +1006,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 				return t, epResult{}, err
 			}
 			if good {
-				if err := epRemovePending(outPath, addr, t.join, pendingKey, false); err != nil {
+				if err := epRemovePending(outPath, addr, t.join, pendingKey, t.makeKey, false); err != nil {
 					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", unverified(), err)
 				}
 				return t, epResult{userPub: pendingKey}, nil
@@ -1121,7 +1133,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		// output's lock keeps another mashctl run from doing that; something else may still.
 		if pendingKey != "" && pub != pendingKey {
 			if madePending {
-				epRemovePending(outPath, addr, t.join, pub, true)
+				epRemovePending(outPath, addr, t.join, pub, t.makeKey, true)
 			}
 			return otherRun()
 		}
@@ -1137,7 +1149,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// undoMade: a run that is refused and leaves nothing to finish removes the .pending file it made.
 	undoMade := func() {
 		if madePending {
-			epRemovePending(outPath, addr, t.join, pub, true)
+			epRemovePending(outPath, addr, t.join, pub, t.makeKey, true)
 		}
 	}
 	// Under a policy the address is checked first, with the refusals enroll.Create would make, so that nothing is
@@ -1211,7 +1223,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			epAfterWrite()
 		}
 		// The staged key, or with --public-key the marker of the stopped rotation this create finishes.
-		if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
+		if err := epRemovePending(outPath, addr, t.join, res.PublicKey, t.makeKey, false); err != nil {
 			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, unverified(), err)
 		}
 		if bak != "" {
