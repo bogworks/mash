@@ -22,6 +22,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
@@ -44,7 +45,8 @@ func answering(t *testing.T, o Options, on func(*endpoint.Endpoint, endpoint.Pro
 	t.Cleanup(ep.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := ep.StartService(ctx, func(p endpoint.PromptEvent) { go on(ep, p) }); err != nil {
+	name, description := delivery.ClaudeAgent(ep.Display())
+	if err := ep.StartServiceAs(ctx, endpoint.Agent{Name: name, Description: description}, func(p endpoint.PromptEvent) { go on(ep, p) }); err != nil {
 		t.Fatal(err)
 	}
 	return ep
