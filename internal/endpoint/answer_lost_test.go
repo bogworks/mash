@@ -16,7 +16,7 @@ import (
 )
 
 // cutter is a proxy that can break its connections: once when the client sends a line holding trap, which is
-// swallowed, or for as long as it is down.
+// swallowed, or for as long as it is down. Once stalled it stays connected and passes nothing on, either way.
 type cutter struct {
 	url   string
 	mu    sync.Mutex
@@ -24,7 +24,30 @@ type cutter struct {
 	down  bool
 	conns []net.Conn
 	cut   chan struct{} // closed when the trap broke the connection
+	// stalled, and held: what the client sent since.
+	stalled bool
+	held    bytes.Buffer
 }
+
+// gate is the way back to the client, shut while the proxy is stalled.
+type gate struct {
+	p *cutter
+	w io.Writer
+}
+
+func (g gate) Write(b []byte) (int, error) {
+	g.p.mu.Lock()
+	stalled := g.p.stalled
+	g.p.mu.Unlock()
+	if stalled {
+		return len(b), nil
+	}
+	return g.w.Write(b)
+}
+
+func (p *cutter) stall() { p.mu.Lock(); p.stalled = true; p.mu.Unlock() }
+
+func (p *cutter) kept() string { p.mu.Lock(); defer p.mu.Unlock(); return p.held.String() }
 
 func newCutter(t *testing.T, url string) *cutter {
 	t.Helper()
@@ -52,7 +75,7 @@ func newCutter(t *testing.T, url string) *cutter {
 			}
 			p.conns = append(p.conns, c, s)
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(c, s); _ = c.Close() }()
+			go func() { _, _ = io.Copy(gate{p, c}, s); _ = c.Close() }()
 			go p.upstream(c, s)
 		}
 	}()
@@ -69,11 +92,18 @@ func (p *cutter) upstream(c, s net.Conn) {
 		if hit {
 			p.trap = ""
 		}
+		stalled := p.stalled
+		if stalled {
+			p.held.Write(line)
+		}
 		p.mu.Unlock()
 		if hit {
 			_, _ = c.Close(), s.Close()
 			close(p.cut)
 			return
+		}
+		if stalled {
+			line = nil
 		}
 		if _, werr := s.Write(line); err != nil || werr != nil {
 			return
@@ -132,6 +162,8 @@ type asked struct {
 	id    string
 	out   answerBuf
 	err   chan error
+	wire  *nats.Subscription // the reply subject, watched beside the asker
+	stop  context.CancelFunc // ends the asker's wait
 }
 
 func ask(t *testing.T) *asked {
@@ -157,6 +189,7 @@ func ask(t *testing.T) *asked {
 	b := f.client(t, "b")
 	pctx, pcancel := context.WithTimeout(context.Background(), 40*time.Second)
 	t.Cleanup(pcancel)
+	q.stop = pcancel
 	go func() { q.err <- b.Prompt(pctx, mustSubj(taddr("a")).Prompt, "ping", &q.out) }()
 	select {
 	case p := <-got:
@@ -164,8 +197,20 @@ func ask(t *testing.T) *asked {
 	case <-time.After(20 * time.Second):
 		t.Fatal("no prompt")
 	}
+	a.svc().mu.Lock()
+	reply := a.svc().prompts[q.id].reply
+	a.svc().mu.Unlock()
+	nc := f.e.Conn(t, f.cfg("b").Creds)
+	if q.wire, err = nc.SubscribeSync(reply); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(nc.Flush(), nc.LastError()); err != nil {
+		t.Fatal(err)
+	}
 	return q
 }
+
+func emptyEnd(m *nats.Msg) bool { return len(m.Data) == 0 && len(m.Header) == 0 }
 
 func (q *asked) wantWhole(t *testing.T, want string) {
 	t.Helper()
@@ -174,13 +219,29 @@ func (q *asked) wantWhole(t *testing.T, want string) {
 	}
 }
 
-func (q *asked) wantUnconfirmed(t *testing.T) {
+// wantUnconfirmed wants the asker to have got text and then the 503, and the empty end to follow it on the wire.
+func (q *asked) wantUnconfirmed(t *testing.T, text string) {
 	t.Helper()
 	err := <-q.err
 	var refused *PromptRefusedError
 	if !errors.As(err, &refused) || refused.Code != "503" ||
 		refused.Desc != "the answer could not be confirmed as sent; it may be missing" {
 		t.Errorf("asker got %q, error %v; want the 503 end", q.out.String(), err)
+	}
+	if q.out.String() != text {
+		t.Errorf("asker got the text %q, want %q", q.out.String(), text)
+	}
+	for {
+		m, err := q.wire.NextMsg(5 * time.Second)
+		if err != nil {
+			t.Fatalf("no 503 on the reply subject: %v", err)
+		}
+		if m.Header.Get("Nats-Service-Error-Code") == "503" {
+			break
+		}
+	}
+	if m, err := q.wire.NextMsg(5 * time.Second); err != nil || !emptyEnd(m) {
+		t.Errorf("after the 503: %v, %v; want the empty end", m, err)
 	}
 }
 
@@ -199,7 +260,7 @@ func TestAnswerPartLostWithTheConnection(t *testing.T) {
 	q := ask(t)
 	part := q.losePart(t)
 	last := q.a.Reply(q.id, "second", true)
-	q.wantUnconfirmed(t)
+	q.wantUnconfirmed(t, "second")
 	if part == nil || last == nil {
 		t.Errorf("Reply said nothing: part %v, last %v", part, last)
 	}
@@ -214,24 +275,28 @@ func TestAnswerPartLostThenEndedWhileCutOff(t *testing.T) {
 	last := q.a.Reply(q.id, "second", true)
 	q.proxy.setDown(false)
 	anew(t, q.a.nc, was)
-	q.wantUnconfirmed(t)
-	if last == nil {
-		t.Error("Reply said nothing")
+	q.wantUnconfirmed(t, "second")
+	// The 503 and the end are both kept while cut off, so the text claims no more than it did.
+	if last == nil || !strings.HasSuffix(last.Error(), "; the prompt has ended") {
+		t.Errorf("Reply: %v", last)
 	}
 }
 
 func TestAnswerWholeLostWithTheConnection(t *testing.T) {
 	q := ask(t)
 	was := q.a.nc.Stats().Reconnects
+	var once sync.Once
 	hook := func() {
-		<-q.proxy.cut
-		anew(t, q.a.nc, was)
+		once.Do(func() {
+			<-q.proxy.cut
+			anew(t, q.a.nc, was)
+		})
 	}
 	answerSentHook.Store(&hook)
 	t.Cleanup(func() { answerSentHook.Store(nil) })
 	q.proxy.swallow("LOSTPART")
 	err := q.a.Reply(q.id, "LOSTPART", true)
-	q.wantUnconfirmed(t)
+	q.wantUnconfirmed(t, "")
 	if err == nil {
 		t.Error("Reply said nothing")
 	}
@@ -255,12 +320,154 @@ func TestAnswerWhileCutOffArrivesLater(t *testing.T) {
 	was := q.a.nc.Stats().Reconnects
 	q.proxy.setDown(true)
 	pollFor(t, "serve cut off", func() bool { return !q.a.nc.IsConnected() })
-	if err := q.a.Reply(q.id, "all of it", true); err != nil {
+	if err := q.a.Reply(q.id, "all ", false); err != nil {
+		t.Error(err)
+	}
+	if err := q.a.Reply(q.id, "of it", true); err != nil {
 		t.Error(err)
 	}
 	q.proxy.setDown(false)
 	anew(t, q.a.nc, was)
 	q.wantWhole(t, "all of it")
+}
+
+// The part is kept while cut off, and lost with the first connection that comes up.
+func TestAnswerKeptPartLostWithTheNextConnection(t *testing.T) {
+	q := ask(t)
+	was := q.a.nc.Stats().Reconnects
+	q.proxy.setDown(true)
+	pollFor(t, "serve cut off", func() bool { return !q.a.nc.IsConnected() })
+	if err := q.a.Reply(q.id, "LOSTPART ", false); err != nil {
+		t.Error(err)
+	}
+	q.proxy.swallow("LOSTPART")
+	q.proxy.setDown(false)
+	_ = q.a.nc.ForceReconnect()
+	<-q.proxy.cut
+	anew(t, q.a.nc, was+1)
+	last := q.a.Reply(q.id, "second", true)
+	q.wantUnconfirmed(t, "second")
+	if last == nil {
+		t.Error("Reply said nothing")
+	}
+}
+
+// The next Reply confirms the kept part, so a later reconnect does not put it in doubt.
+func TestAnswerKeptPartConfirmedByTheNextReply(t *testing.T) {
+	q := ask(t)
+	was := q.a.nc.Stats().Reconnects
+	q.proxy.setDown(true)
+	pollFor(t, "serve cut off", func() bool { return !q.a.nc.IsConnected() })
+	if err := q.a.Reply(q.id, "one ", false); err != nil {
+		t.Error(err)
+	}
+	q.proxy.setDown(false)
+	anew(t, q.a.nc, was)
+	if err := q.a.Reply(q.id, "two ", false); err != nil {
+		t.Error(err)
+	}
+	pollFor(t, "the two parts", func() bool { return q.out.String() == "one two " })
+	anew(t, q.a.nc, q.a.nc.Stats().Reconnects)
+	if err := q.a.Reply(q.id, "three", true); err != nil {
+		t.Error(err)
+	}
+	q.wantWhole(t, "one two three")
+}
+
+func TestAnswerErrorEndLostSendsNoEmptyEnd(t *testing.T) {
+	q := ask(t)
+	_ = q.losePart(t)
+	was := q.a.nc.Stats().Reconnects
+	cut := make(chan struct{})
+	q.proxy.mu.Lock()
+	q.proxy.cut = cut
+	q.proxy.mu.Unlock()
+	calls := 0
+	hook := func() {
+		if calls++; calls == 2 { // the 503 is published
+			<-cut
+			anew(t, q.a.nc, was)
+		}
+	}
+	answerSentHook.Store(&hook)
+	t.Cleanup(func() { answerSentHook.Store(nil) })
+	q.proxy.swallow("Nats-Service-Error")
+	err := q.a.Reply(q.id, "second", true)
+	if err == nil || err.Error() != noConfirmedEnd {
+		t.Errorf("Reply: %v, want %q", err, noConfirmedEnd)
+	}
+	if err := q.a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		m, err := q.wire.NextMsg(time.Second)
+		if err != nil {
+			break
+		}
+		if emptyEnd(m) {
+			t.Error("the empty end arrived without the 503 before it")
+		}
+	}
+	q.stop()
+	<-q.err
+}
+
+const noConfirmedEnd = "mash: the answer could not be confirmed as sent; it may be missing; " +
+	"the prompt has ended without a confirmed end"
+
+// The server takes nothing any more on a connection that stays up: Reply waits one limit for the chunk and the 503
+// together, says that the end was not confirmed, and publishes no empty end.
+func TestAnswerStalledServerWaitsOneLimit(t *testing.T) {
+	old := answerFlushLimit
+	answerFlushLimit = 2 * time.Second
+	t.Cleanup(func() { answerFlushLimit = old })
+	q := ask(t)
+	q.proxy.stall()
+	start := time.Now()
+	err := q.a.Reply(q.id, "all of it", true)
+	if d := time.Since(start); d < answerFlushLimit || d > answerFlushLimit*3/2 {
+		t.Errorf("Reply took %v, want about one limit of %v", d, answerFlushLimit)
+	}
+	if err == nil || err.Error() != noConfirmedEnd {
+		t.Errorf("Reply: %v, want %q", err, noConfirmedEnd)
+	}
+	_ = q.a.nc.FlushTimeout(100 * time.Millisecond) // writes out whatever is still buffered
+	pollFor(t, "the 503", func() bool { return strings.Contains(q.proxy.kept(), "Nats-Service-Error-Code: 503") })
+	time.Sleep(200 * time.Millisecond)
+	if strings.Contains(q.proxy.kept(), "PUB "+q.wire.Subject+" 0\r\n") {
+		t.Errorf("the empty end was published: %q", q.proxy.kept())
+	}
+	q.stop()
+	<-q.err
+}
+
+// The last chunk fills what the client keeps while cut off, so the empty end after it cannot be published.
+func TestAnswerEmptyEndNotPublished(t *testing.T) {
+	q := ask(t)
+	q.proxy.setDown(true)
+	pollFor(t, "serve cut off", func() bool { return !q.a.nc.IsConnected() })
+	const step = 800_000
+	room := func() int {
+		n, err := q.a.nc.Buffered()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nats.DefaultReconnectBufSize - n
+	}
+	for room() > step+1000 {
+		if err := q.a.Reply(q.id, strings.Repeat("x", step), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := q.a.Reply(q.id, strings.Repeat("x", room()), true)
+	if !errors.Is(err, nats.ErrReconnectBufExceeded) || !strings.HasPrefix(err.Error(), "mash: the end of the answer was not sent") {
+		t.Errorf("Reply: %v", err)
+	}
+	if err := q.a.Reply(q.id, "more", true); err == nil || !strings.Contains(err.Error(), "no open prompt") {
+		t.Errorf("Reply after the end: %v", err)
+	}
+	q.stop()
+	<-q.err
 }
 
 func TestAnswerOverMaxPayloadLeavesThePromptOpen(t *testing.T) {
