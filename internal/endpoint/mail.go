@@ -635,6 +635,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 	settle := time.Duration(e.cfg.SettleMS) * time.Millisecond
 	seen := newSeenSet(e.dupWindow()) // signed mail already shown, see seenSet
 	seen.ackFloors = ackFloors
+	d := e.holding()
 	h := &held{msgs: map[msgref.Ref]pending{}, at: map[msgref.Ref]time.Time{}, rung: map[msgref.Ref]bool{}, fails: map[msgref.Ref]int{}, seen: seen}
 	tick := time.NewTicker(SpoolCheck)
 	defer tick.Stop()
@@ -653,10 +654,10 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		var batch []pending
 		select {
 		case <-quit:
-			e.releaseOnQuit(h, nil, queue) // held messages stay unacked: redelivered to the next session
+			d.releaseOnQuit(h, nil, queue) // held messages stay unacked: redelivered to the next session
 			return
 		case <-tick.C:
-			e.settleHeld(deliver, h)
+			d.settleHeld(deliver, h)
 			continue
 		case req := <-e.delivery.spoolReq:
 			e.bindSpool(req)
@@ -668,7 +669,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		for len(batch) < maxPending {
 			select {
 			case <-quit:
-				e.releaseOnQuit(h, batch, queue) // unacked: redelivered to the next session
+				d.releaseOnQuit(h, batch, queue) // unacked: redelivered to the next session
 				return
 			case p := <-queue:
 				batch = append(batch, p)
@@ -676,32 +677,19 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 				break gather
 			}
 		}
-		e.dropHeld(h)
+		d.dropHeld(h)
 		if batch = e.dropUnleased(batch); len(batch) == 0 {
 			continue
 		}
-		if e.delivery.noChannel && e.delivery.spool == nil {
-			hold(batch) // no spool and no channel: mail stays in the inbox, unacked
-			continue
+		if d.holdsWithoutSpool(batch) {
+			continue // no spool and no channel: mail stays in the inbox, unacked
 		}
 		show := e.dedupe(batch, seen, h)
-		// A tombstone that survived a restart marks mail a hook already showed: ack it, never show it again, even
-		// before a hook has run in this session (codex H1 on #21, round 5).
-		if e.delivery.spool != nil {
-			kept := show[:0]
-			for _, p := range show {
-				if e.delivery.spool.IsDrained(refOf(p.mail)) {
-					e.ack(p)
-				} else {
-					kept = append(kept, p)
-				}
-			}
-			show = kept
-		}
+		show = d.ackShownBefore(show)
 		if len(show) == 0 {
 			continue
 		}
-		if e.hooked() {
+		if d.hooked() {
 			e.spoolBatch(deliver, show, h, seen)
 			continue
 		}
@@ -712,21 +700,21 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 // releaseOnQuit is the end of the deliver loop. When the lease is gone, what the loop still holds (the gathered batch,
 // the queue, mail held for a hook) is nak'd at once, so the new holder is redelivered it now rather than after the
 // ack wait; none of it is acked. With the lease held it does nothing: that mail waits out the ack wait, as it always did.
-func (e *Endpoint) releaseOnQuit(h *held, batch []pending, queue <-chan pending) {
-	if !e.leaseGone.Load() {
+func (d holding) releaseOnQuit(h *held, batch []pending, queue <-chan pending) {
+	if d.core.holdsLease() {
 		return
 	}
-	e.dropUnleased(batch)
+	d.core.dropUnleased(batch)
 	// Cleanup after quit: a fresh short bound, so a stalled hook holding the lock cannot keep serve from exiting.
-	ctx, cancel := context.WithTimeout(context.Background(), cleanupLockWait)
+	ctx, cancel := context.WithTimeout(context.Background(), d.core.cleanupLockWait())
 	defer cancel()
 	h.ctx = ctx
 	for {
 		select {
 		case p := <-queue:
-			e.dropUnleased([]pending{p})
+			d.core.dropUnleased([]pending{p})
 		default:
-			e.dropHeld(h)
+			d.dropHeld(h)
 			return
 		}
 	}

@@ -374,7 +374,7 @@ func waitWakeRead(t *testing.T, e *Endpoint) {
 // stubWakeRead replaces the wake's read on e, before its first tick; the stub counts its calls.
 func stubWakeRead(e *Endpoint, fn func(n int) (waitingReading, bool)) *atomic.Int32 {
 	var calls atomic.Int32
-	e.delivery.wakeRead = func(*Endpoint, time.Time) (waitingReading, bool) { return fn(int(calls.Add(1))) }
+	e.delivery.wakeRead = func(time.Time) (waitingReading, bool) { return fn(int(calls.Add(1))) }
 	return &calls
 }
 
