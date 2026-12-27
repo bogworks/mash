@@ -287,8 +287,9 @@ type Prompt struct {
 	Trust Trust
 	Text  string
 
-	ep *Endpoint // nil: not from NextPrompt
-	id string
+	ep   *Endpoint // nil: not from NextPrompt
+	id   string
+	done <-chan struct{} // closed once the prompt was answered, refused or has timed out
 }
 
 // NextPrompt waits for the next live prompt. It needs Hold. Until a program first calls it, prompts are refused, and

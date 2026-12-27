@@ -464,6 +464,27 @@ func TestPromptAnswerWhileTheConnectionIsDown(t *testing.T) {
 	answered(t, res, "the whole answer")
 }
 
+func TestPromptAnswerAgainWhileTheConnectionIsDown(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	l := newLine(t, d.env.URL)
+	a.Servers = []string{l.url}
+	e := openOK(t, a)
+	holdOK(t, e)
+	switchOn(t, e)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	answerOK(t, p, "pong")
+	answered(t, res, "pong")
+	l.cut()
+	eventually(t, "down", e.ep.Down)
+	err := p.Answer(context.Background(), "again")
+	var gone *endpoint.NoOpenPromptError
+	if !errors.As(err, &gone) || gone.RequestID != p.id || errors.Is(err, ErrUnreachable) ||
+		!strings.Contains(err.Error(), "answered already") || strings.Contains(err.Error(), "nothing was sent") {
+		t.Errorf("Answer: %v", err)
+	}
+}
+
 func TestPromptCloseRefusesWhatWasTaken(t *testing.T) {
 	_, e, other := takes(t)
 	done := askLater(t, other, "done")

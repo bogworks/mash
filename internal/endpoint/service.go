@@ -901,6 +901,10 @@ func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string
 	}
 	// The subject is this prompt's own, so there is no earlier send on it for refusals.begin to wait for.
 	refused, release = e.refusals.register(p.reply, false)
+	if err := ctx.Err(); err != nil { // it can end during the wait for register's lock
+		release(true)
+		return nil, nil, fmt.Errorf("%w: %w", ErrAnswerNotSent, err)
+	}
 	if !taken.CompareAndSwap(false, true) {
 		release(true)
 		return nil, nil, ErrAnswerNotSent
