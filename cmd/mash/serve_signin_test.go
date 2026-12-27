@@ -244,6 +244,10 @@ func TestServeRefusesToSendOnceItsKeyIsReplaced(t *testing.T) {
 	for {
 		failed, status := call("status", `{}`)
 		if failed && strings.Contains(status, "not ready: "+want) {
+			// doctor does not name the replaced key, so status does not send anybody there
+			if strings.Contains(status, "hint:") {
+				t.Errorf("status has a hint: %q", status)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

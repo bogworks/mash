@@ -43,7 +43,8 @@ Chosen option: A.
 
 * Good, because a server that refuses everybody for a while costs no restart.
 * Bad, because a revoked endpoint's serve now tries for as long as the session lasts.
-* Bad, because the `doctor` tool does not name the replaced key, and `status` still ends with "hint: mash doctor".
+* Bad, because the `doctor` tool names neither the replaced key nor the closed connection, so `status` gives no hint
+  in these two cases.
 * Bad, because serve's registration and heartbeat are still signed with the old key until the restart, so others see
   the endpoint as offline.
 

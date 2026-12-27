@@ -642,12 +642,16 @@ func (r StatusResult) ExitCode() int {
 }
 
 // Hint is "mash doctor" when the endpoint is not ready; for a session that names no endpoint it is how to name one.
+// There is none for a session that only a restart helps: doctor says nothing of either state.
 func (r StatusResult) Hint() string {
 	if r.Ready {
 		return ""
 	}
 	if r.noSessionEndpoint() {
 		return SessionEndpointFix
+	}
+	if r.Reason != nil && (*r.Reason == ReasonNewCredentials || *r.Reason == ReasonConnectionClosed) {
+		return ""
 	}
 	return "mash doctor"
 }

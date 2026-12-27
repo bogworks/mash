@@ -449,13 +449,13 @@
     },
     {
      "case": "In a session whose credentials file now holds another key",
-     "text": "acme.demo.bob: not ready: this endpoint has new credentials; restart this session to send\nhint: mash doctor",
+     "text": "acme.demo.bob: not ready: this endpoint has new credentials; restart this session to send",
      "stream": "stdout",
      "exit": 1
     },
     {
      "case": "In a session whose connection was closed for good",
-     "text": "acme.demo.bob: not ready: the connection to the server is closed; restart this session\nhint: mash doctor",
+     "text": "acme.demo.bob: not ready: the connection to the server is closed; restart this session",
      "stream": "stdout",
      "exit": 1
     },

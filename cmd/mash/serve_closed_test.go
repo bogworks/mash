@@ -98,6 +98,10 @@ func TestServeSaysWhenItsConnectionIsClosedForGood(t *testing.T) {
 		for deadline := time.Now().Add(testWait); ; time.Sleep(200 * time.Millisecond) {
 			f, txt := status()
 			if f == failed && strings.Contains(txt, want) {
+				// doctor says nothing of a closed connection, so status does not send anybody there
+				if failed && strings.Contains(txt, "hint:") {
+					t.Errorf("status has a hint: %q", txt)
+				}
 				return
 			}
 			if time.Now().After(deadline) {
