@@ -387,6 +387,9 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if hint := epKeptHint(t, r.Code, ""); hint != "" {
 			e = e.WithHint(hint)
 		}
+		if gone, ok := t.goneKey(r.Code, e); ok {
+			return t, epResult{}, gone
+		}
 		return t, epResult{}, e
 	}
 	// Whether a file is at the output path is noted here, before the lock: one that appears since is left alone.

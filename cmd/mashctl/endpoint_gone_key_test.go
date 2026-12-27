@@ -206,3 +206,29 @@ func TestEndpointGoneAddressDuringReissue(t *testing.T) {
 		})
 	}
 }
+
+// An address deleted after the first checks of a reissue, before its lock, by which time another run had moved the
+// endpoint to the supplied key: the refusal that nothing would be rotated names no new key.
+func TestEndpointGoneAddressKeyUnchangedBeforeTheLock(t *testing.T) {
+	h := markerEnv(t)
+	a := ad("gone-early")
+	h.seed(a)
+	pub, file, _ := epKey(t, t.TempDir(), "k")
+	ran := false
+	fakeKeyRevoked(t, func(p string) (bool, error) {
+		if p == pub && !ran {
+			ran = true
+			if _, err := enroll.Reissue(context.Background(), enroll.Deps{Keys: h.keys(), Admin: h.adminOf(), Account: h.accountPub(),
+				Revoke: func(context.Context, admin.NameLock, string) error { return nil }}, a, pub); err != nil {
+				t.Error(err)
+			}
+			h.markRetired(a, store.RetiredPending)
+		}
+		return false, nil
+	})
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", filepath.Join(t.TempDir(), "g.join"), "--public-key", file)
+	if !ran {
+		t.Fatal("the seam did not run")
+	}
+	goneRefusal(t, so, se, code, "already this endpoint's key", "")
+}
