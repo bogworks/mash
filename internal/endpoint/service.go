@@ -148,7 +148,7 @@ type service struct {
 	// heartbeat.
 	stopMu  sync.Mutex
 	stopped bool // guarded by stopMu
-	// PromptKeepalive and PromptTimeout as they were when StartService ran: the goroutine of a prompt reads these, so a
+	// PromptKeepalive and PromptTimeout as they were when StartServiceAs ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
 }

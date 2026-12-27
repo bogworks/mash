@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/delivery"
 )
 
 var agoRE = regexp.MustCompile(`just now|\d+[smhd] ago`)
@@ -95,7 +95,7 @@ func TestInboxAndReadDoorsOnARealEndpoint(t *testing.T) {
 	if timeless(resultText(rr)) != timeless(strings.TrimSuffix(rd, "\n")) {
 		t.Errorf("read text: tool %q, cli %q", resultText(rr), rd)
 	}
-	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
+	time.Sleep(delivery.HookGrace + 100*time.Millisecond)
 	s.call(t, 23, "read", `{"number":`+num+`}`)
 	eventually(t, shownAckBound, "the read tool acknowledged it", func() bool { return unreadOf(t, w, "a") == 0 })
 	out, _ := w.cli(t, "a", "inbox")

@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
-func recordTo(t *testing.T, sp spool.Spool, rec HookRecord) {
+func recordTo(t *testing.T, sp spool.Spool, rec delivery.HookRecord) {
 	t.Helper()
 	b, _ := json.Marshal(rec)
 	if err := sp.NoteHookState(b); err != nil {
@@ -22,125 +21,25 @@ func recordTo(t *testing.T, sp spool.Spool, rec HookRecord) {
 	}
 }
 
-// readOnly makes dir refuse new files for the rest of the test, and says false when the test runs where that is not
-// possible (as root, whom a mode does not stop).
-func readOnly(t *testing.T, dir string) bool {
-	t.Helper()
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
-	return !(spool.Spool{Dir: dir}).Writable()
-}
-
-// A shell reads the session from the record only while the serve that wrote it exists, on this machine; a hook run and a
-// refusal are read from the spool itself, and the storage by trying the folder.
-func TestSessionOnDisk(t *testing.T) {
-	sp := spool.Spool{Dir: t.TempDir()}
-	host, _ := os.Hostname()
-	since := time.Now().Add(-time.Minute)
-	if _, ok := SessionOnDisk(sp); ok {
-		t.Fatal("a session with no record")
-	}
-	self := HookRecord{Hooks: HookSuspected, Since: since, Host: host, PID: strconv.Itoa(os.Getpid())}
-	self.Start, _ = procStart(os.Getpid())
-	recordTo(t, sp, self)
-	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != HookSuspected || d.Storage != StorageOK {
-		t.Errorf("suspected: %q %q %v", d.Hooks, d.Storage, ok)
-	}
-	self.Hooks = ""
-	recordTo(t, sp, self)
-	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != HookNotRun {
-		t.Errorf("not run: %q %v", d.Hooks, ok)
-	}
-	self.Hooks = HookDegraded
-	recordTo(t, sp, self)
-	if d, _ := SessionOnDisk(sp); d.Hooks != HookDegraded {
-		t.Errorf("degraded: %q", d.Hooks)
-	}
-	if err := sp.NoteRefused(spool.Refusal{Time: time.Now(), Why: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := SessionOnDisk(sp); d.Hooks != HookDegraded {
-		t.Errorf("degraded outranks a refusal: %q", d.Hooks)
-	}
-	self.Hooks = ""
-	recordTo(t, sp, self)
-	if d, _ := SessionOnDisk(sp); d.Hooks != HookRefused {
-		t.Errorf("refused: %q", d.Hooks)
-	}
-	if d, _ := SessionOnDisk(sp); d.MainHook {
-		t.Error("main hook with no hook run")
-	}
-	if err := sp.Touch(); err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := SessionOnDisk(sp); d.Hooks != HookRan || !d.MainHook {
-		t.Errorf("ran: %q, main hook %v", d.Hooks, d.MainHook)
-	}
-	other := self
-	other.Host = host + "-elsewhere"
-	recordTo(t, sp, other)
-	if _, ok := SessionOnDisk(sp); ok {
-		t.Error("a record of another machine")
-	}
-	gone := self
-	gone.PID = "2147483646" // no such process
-	gone.Start = ""
-	recordTo(t, sp, gone)
-	if _, ok := SessionOnDisk(sp); ok {
-		t.Error("a record of a serve that is gone")
-	}
-	// Own starts the next holder clean
-	if err := sp.Own(`{"pid":1}`); err != nil {
-		t.Fatal(err)
-	}
-	if _, found := sp.HookState(); found {
-		t.Error("the record outlived Own")
-	}
-}
-
-// The storage is the reader's own try at the folder; the record says nothing about it.
-func TestSessionOnDiskStorageIsTriedByTheReader(t *testing.T) {
-	dir := t.TempDir()
-	sp := spool.Spool{Dir: dir}
-	host, _ := os.Hostname()
-	self := HookRecord{Since: time.Now().Add(-time.Minute), Host: host, PID: strconv.Itoa(os.Getpid())}
-	self.Start, _ = procStart(os.Getpid())
-	recordTo(t, sp, self)
-	if b, _ := sp.HookState(); strings.Contains(string(b), "storage") {
-		t.Errorf("the record holds a storage field: %s", b)
-	}
-	if !readOnly(t, dir) {
-		t.Skip("a read-only folder is still writable here")
-	}
-	if d, ok := SessionOnDisk(sp); !ok || d.Storage != StorageFailing {
-		t.Errorf("read-only folder: %q %v", d.Storage, ok)
-	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Errorf("the try left files behind: %v", entries)
-	}
-}
-
 func boundEndpoint(t *testing.T, since time.Time) (*Endpoint, spool.Spool) {
 	t.Helper()
 	sp := spool.Spool{Dir: t.TempDir()}
 	e := &Endpoint{}
-	e.delivery.hl.bind(sp, since)
-	e.delivery.hl.fromStart()
+	e.delivery.hl.Bind(sp, since)
+	e.delivery.hl.FromStart()
 	return e, sp
 }
 
 // The periodic recorder reads the detector as it stands: one real tool call followed by HookGrace is not two calls.
 func TestRecordHookStateSuppliesNoSyntheticCall(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
-	e.ToolCalled(time.Now().Add(-HookGrace - time.Second))
+	e.ToolCalled(time.Now().Add(-delivery.HookGrace - time.Second))
 	e.RecordHookState()
 	b, found := sp.HookState()
 	if !found {
 		t.Fatal("nothing recorded")
 	}
-	var rec HookRecord
+	var rec delivery.HookRecord
 	if err := json.Unmarshal(b, &rec); err != nil || rec.Hooks != "" {
 		t.Errorf("one real call recorded as %q (%v)", rec.Hooks, err)
 	}
@@ -149,7 +48,7 @@ func TestRecordHookStateSuppliesNoSyntheticCall(t *testing.T) {
 	e.RecordHookState()
 	b, _ = sp.HookState()
 	_ = json.Unmarshal(b, &rec)
-	if rec.Hooks != HookDegraded {
+	if rec.Hooks != delivery.HookDegraded {
 		t.Errorf("two real calls recorded as %q", rec.Hooks)
 	}
 }
@@ -166,7 +65,7 @@ func TestClearHookStateRemovesOnlyItsOwn(t *testing.T) {
 		t.Error("the record outlived the serve's hold")
 	}
 	// a newer serve's record is left alone
-	newer := HookRecord{Since: time.Now(), PID: "1", Host: "h"}
+	newer := delivery.HookRecord{Since: time.Now(), PID: "1", Host: "h"}
 	recordTo(t, sp, newer)
 	e.clearHookState()
 	if _, found := sp.HookState(); !found {
@@ -202,7 +101,7 @@ func TestRecordHookStateOnlyWhileHoldingTheLease(t *testing.T) {
 	// B (another live process: the parent) takes over and records.
 	ppid := os.Getppid()
 	host, _ := os.Hostname()
-	b := HookRecord{Hooks: HookSuspected, Since: time.Now(), Host: host, PID: strconv.Itoa(ppid)}
+	b := delivery.HookRecord{Hooks: delivery.HookSuspected, Since: time.Now(), Host: host, PID: strconv.Itoa(ppid)}
 	b.Start, _ = procStart(ppid)
 	recordTo(t, sp, b)
 	want, _ := sp.HookState()
@@ -219,7 +118,7 @@ func TestRecordHookStateOnlyWhileHoldingTheLease(t *testing.T) {
 	a.leaseGone.Store(false)
 	a.RecordHookState()
 	got, _ := sp.HookState()
-	var rec HookRecord
+	var rec delivery.HookRecord
 	if err := json.Unmarshal(got, &rec); err != nil || rec.PID != strconv.Itoa(os.Getpid()) {
 		t.Errorf("A did not rewrite after regaining: %s", got)
 	}
@@ -235,12 +134,12 @@ func TestRecordHookStateOnlyWhileHoldingTheLease(t *testing.T) {
 // The state shown (HookState) and the state recorded come from the detector read the same way.
 func TestHookStateAgreesWithTheRecord(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
-	e.ToolCalled(time.Now().Add(-HookGrace - time.Second))
-	if h := e.HookState(); h != HookNotRun {
+	e.ToolCalled(time.Now().Add(-delivery.HookGrace - time.Second))
+	if h := e.HookState(); h != delivery.HookNotRun {
 		t.Errorf("one real call shown as %q", h)
 	}
 	e.RecordHookState()
-	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != e.HookState() {
+	if d, ok := delivery.SessionOnDisk(sp); !ok || d.Hooks != e.HookState() {
 		t.Errorf("recorded %q, shown %q (%v)", d.Hooks, e.HookState(), ok)
 	}
 }
@@ -254,7 +153,7 @@ func TestMainHookRanIgnoresSubagents(t *testing.T) {
 	if err := sp.Alive(); err != nil {
 		t.Fatal(err)
 	}
-	if h := e.HookState(); h != HookRan || e.MainHookRan() {
+	if h := e.HookState(); h != delivery.HookRan || e.MainHookRan() {
 		t.Errorf("subagent only: state %q, main hook %v", h, e.MainHookRan())
 	}
 	if err := sp.Touch(); err != nil {
@@ -271,16 +170,16 @@ func TestMainHookRanIgnoresSubagents(t *testing.T) {
 // A spool serve could not bind leaves no folder to try, yet storage is failing: mail cannot be stored. A later bind ends it.
 func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 	e := &Endpoint{}
-	if got := e.StorageState(); got != StorageOK {
+	if got := e.StorageState(); got != delivery.StorageOK {
 		t.Fatalf("before any try: %s", got)
 	}
 	e.NoteSpoolUnbound(errors.New("cannot create the state folder"))
-	if got := e.StorageState(); got != StorageFailing {
-		t.Fatalf("after NoteSpoolUnbound: %s, want %s", got, StorageFailing)
+	if got := e.StorageState(); got != delivery.StorageFailing {
+		t.Fatalf("after NoteSpoolUnbound: %s, want %s", got, delivery.StorageFailing)
 	}
-	e.delivery.hl.bind(spool.Spool{Dir: t.TempDir()}, time.Now())
-	if got := e.StorageState(); got != StorageOK {
-		t.Fatalf("after a bind: %s, want %s", got, StorageOK)
+	e.delivery.hl.Bind(spool.Spool{Dir: t.TempDir()}, time.Now())
+	if got := e.StorageState(); got != delivery.StorageOK {
+		t.Fatalf("after a bind: %s, want %s", got, delivery.StorageOK)
 	}
 }
 
@@ -330,74 +229,26 @@ func TestChannelWritesPresenceAndOrder(t *testing.T) {
 
 // channelWritesOnDisk is the channel count and last write a shell reads; ok is false when they are not known.
 func channelWritesOnDisk(sp spool.Spool) (int64, time.Time, bool) {
-	d, ok := SessionOnDisk(sp)
+	d, ok := delivery.SessionOnDisk(sp)
 	if !ok || d.ChannelWrites == nil {
 		return 0, time.Time{}, false
 	}
 	return *d.ChannelWrites, d.LastChannelWrite, true
 }
 
-// No hook since the last wake is said only after WakeGrace, with a wake, and with hooks that are not the known problem;
-// a hook of the main session or of a subagent at or after the wake ends it.
-func TestNoHookSinceWake(t *testing.T) {
-	now := time.Now()
-	wake := now.Add(-2 * WakeGrace)
-	sp := spool.Spool{Dir: t.TempDir()}
-	for _, c := range []struct {
-		name   string
-		hooks  string
-		writes int64
-		last   time.Time
-		want   bool
-	}{
-		{"not run", HookNotRun, 1, wake, true},
-		{"ran before", HookRan, 2, wake, true},
-		{"suspected", HookSuspected, 1, wake, true},
-		{"degraded", HookDegraded, 1, wake, false},
-		{"refused", HookRefused, 1, wake, false},
-		{"no wakes", HookRan, 0, time.Time{}, false},
-		// the grace is 30 seconds: written out, so that a change of WakeGrace shows here
-		{"within the grace", HookRan, 1, now.Add(-30*time.Second + time.Nanosecond), false},
-		{"at the grace", HookRan, 1, now.Add(-30 * time.Second), true},
-	} {
-		if got := noHookSinceWake(sp, c.hooks, c.writes, c.last, now); got != c.want {
-			t.Errorf("%s: %v", c.name, got)
-		}
-	}
-	for file, run := range map[string]func(spool.Spool) error{".hooked": spool.Spool.Touch, ".alive": spool.Spool.Alive} {
-		sp.Dir = t.TempDir()
-		if err := run(sp); err != nil {
-			t.Fatal(err)
-		}
-		set := func(at time.Time) {
-			if err := os.Chtimes(filepath.Join(sp.Dir, file), at, at); err != nil {
-				t.Fatal(err)
-			}
-		}
-		set(wake.Add(-time.Second))
-		if !noHookSinceWake(sp, HookRan, 1, wake, now) {
-			t.Errorf("%s before the wake: not said", file)
-		}
-		set(wake.Add(time.Second))
-		if noHookSinceWake(sp, HookRan, 1, wake, now) {
-			t.Errorf("%s after the wake: said", file)
-		}
-	}
-}
-
 // The session and a shell say the same about a wake with no hook after it.
 func TestNoHookSinceWakeInSessionAndOnDisk(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Hour))
-	at := time.Now().Add(-2 * WakeGrace)
+	at := time.Now().Add(-2 * delivery.WakeGrace)
 	e.NoteChannelWrites(1, at)
 	e.RecordHookState()
-	if d, ok := SessionOnDisk(sp); !ok || !d.NoHookSinceWake || !e.NoHookSinceWake(1, at) {
+	if d, ok := delivery.SessionOnDisk(sp); !ok || !d.NoHookSinceWake || !e.NoHookSinceWake(1, at) {
 		t.Errorf("no hook: disk %v %v, session %v", d.NoHookSinceWake, ok, e.NoHookSinceWake(1, at))
 	}
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
 	}
-	if d, ok := SessionOnDisk(sp); !ok || d.NoHookSinceWake || e.NoHookSinceWake(1, at) {
+	if d, ok := delivery.SessionOnDisk(sp); !ok || d.NoHookSinceWake || e.NoHookSinceWake(1, at) {
 		t.Errorf("after a hook: disk %v %v, session %v", d.NoHookSinceWake, ok, e.NoHookSinceWake(1, at))
 	}
 }

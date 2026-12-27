@@ -26,7 +26,7 @@ import (
 // reaches half the consumer's limit (SpoolWakeCount) or a quarter of the inbox's byte limit (SpoolWakeBytes), when it wakes the session to drain. A wake that lands no
 // turn is repeated while a waking message is still held, with backoff (2x the idle wake after the first wake, then 4x,
 // doubling, to 30 minutes); a drain resets it, and with no hook run in the session at all it stops after HooklessWakes
-// wakes (hookless.go, ADR 0041). Before any hook has run, delivery is the channel's, as before, and
+// wakes (delivery/hookless.go, ADR 0041). Before any hook has run, delivery is the channel's, as before, and
 // nothing is spooled, so no message is ever shown twice across the switch-over. A session marked SpoolFromStart
 // is hooked from the start: mail is spooled from the first message and acked only once a hook has drained it, never on a
 // channel write; a wake is a hint, not a receipt. Claude opts in (MASH_SPOOL_FROM_START) because it drops channel events
@@ -116,7 +116,7 @@ func (e *Endpoint) SetSpoolContext(ctx context.Context, s spool.Spool, owner str
 	}
 	e.delivery.spool, e.delivery.since = &s, time.Now()
 	e.delivery.wakeStart = backlogClock()
-	e.delivery.hl.bind(s, e.delivery.since)
+	e.delivery.hl.Bind(s, e.delivery.since)
 	return nil
 }
 
@@ -129,7 +129,7 @@ func (e *Endpoint) OnSpoolBound(fn func()) { e.delivery.onSpoolBound = fn }
 // as if a hook had already run, and nothing is acked unless a hook drained it. Call it only once SetSpool has succeeded
 // (without a spool the channel still delivers, as before), and before Run. A spool that will not take a message still
 // falls back to the channel unless NoChannel is set.
-func (e *Endpoint) SpoolFromStart() { e.delivery.fromStart = true; e.delivery.hl.fromStart() }
+func (e *Endpoint) SpoolFromStart() { e.delivery.fromStart = true; e.delivery.hl.FromStart() }
 
 // NoChannel marks the host as taking no channel delivery (host.Adapter.SpoolsFromStart): mail is held unacked in the
 // inbox instead of delivered, when there is no spool or the spool will not take it, because the channel's ack would
@@ -229,7 +229,7 @@ func (e *Endpoint) spoolBatch(deliver Deliverer, show []pending, h *held, seen *
 		}
 		seen.mark(p)
 	}
-	if len(fallback) > 0 && (e.delivery.noChannel || (e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)) || e.delivery.hl.state(time.Time{}) != HooklessNone) {
+	if len(fallback) > 0 && (e.delivery.noChannel || (e.delivery.fromStart && !e.delivery.spool.HookedSince(e.delivery.since)) || e.delivery.hl.State(time.Time{}) != delivery.HooklessNone) {
 		// The channel would ack what no hook has shown; before a hook, Claude drops channel events too. And when the
 		// last HooklessWakes wakes started no turn, a wake is not landing, so a channel write is not proof of delivery
 		// (issue #40): hold it, unacked, until a hook or the read tool shows it.
@@ -260,7 +260,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 	if e.delivery.spool == nil {
 		return
 	}
-	hl := e.delivery.hl.state(time.Time{}) // also ends a spell when a hook has run, even with nothing held
+	hl := e.delivery.hl.State(time.Time{}) // also ends a spell when a hook has run, even with nothing held
 	if len(h.msgs) == 0 {
 		return
 	}
@@ -329,7 +329,7 @@ func (e *Endpoint) settleHeld(deliver Deliverer, h *held) {
 // in this serve, mail that wakes (Endpoint.wakes) rings at once like urgent mail, each message once, with no idle wait: a fresh session has run no hook to drain it, and
 // waiting out the idle wake would delay its first mail. That ring does not start the backoff, so the idle wake still
 // follows if it starts no turn (Claude Code may drop a channel event before its first prompt). Other result and fyi mail still waits. Once a hook has run, the rules above apply unchanged.
-func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
+func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl delivery.Hookless) bool {
 	if len(h.msgs) == 0 {
 		return false
 	}
@@ -360,7 +360,7 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 	}
 	// The one notice of the proven state goes out for held mail of any kind: with no hook to drain it, result and fyi mail
 	// would stay unread unless the model checks.
-	notice := hl == HooklessProven && !e.delivery.hl.noticed()
+	notice := hl == delivery.HooklessProven && !e.delivery.hl.Noticed()
 	if oldest.IsZero() && !notice {
 		return false // only fyi mail and results nobody here asked for: it waits for the next hook run
 	}
@@ -398,10 +398,10 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 			break
 		}
 	}
-	// No hook is running in this session (hookless.go): re-waking cannot get the mail shown, so nothing repeats. A new
+	// No hook is running in this session (delivery/hookless.go): re-waking cannot get the mail shown, so nothing repeats. A new
 	// waking message still rings once (above), and the entry into the proven state sends one wake that says how to
 	// read the mail.
-	if hl != HooklessNone {
+	if hl != delivery.HooklessNone {
 		due = false
 	}
 	// One last-wake time for every kind of wake: an idle wake is spaced from the last wake of any kind (a backlog wake
@@ -428,15 +428,15 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		ids[i] = FormatMsgRef(seq)
 	}
 	line, _, _ := strings.Cut(render.Batch(e.cfg.Name, e.cfg.Owner, mails, e.cfg.BatchMsgs, e.cfg.BatchBytes), "\n")
-	if hl == HooklessProven {
-		line += " " + HooklessReadHint
+	if hl == delivery.HooklessProven {
+		line += " " + delivery.HooklessReadHint
 	}
 	meta := map[string]string{"to": e.cfg.Name, "count": strconv.Itoa(len(mails)), "seqs": strings.Join(ids, ","), "wake": "true"}
 	if err := deliver(line, meta); err != nil {
 		e.log.Printf("wake failed, retried next check: %v", err)
 		return false
 	}
-	e.delivery.hl.woke(hl == HooklessProven)
+	e.delivery.hl.Woke(hl == delivery.HooklessProven)
 	e.delivery.lastWake = backlogClock()
 	if due || urgent {
 		h.wakeAt = backlogClock()
@@ -480,12 +480,12 @@ func (h *held) arrived(seq spool.Ref, p pending) time.Time {
 // 10 minutes. A drain does not reset the cooldown. The cooldown runs from the last wake of any kind (idle, urgent or
 // backlog: one time, e.delivery.lastWake), so a backlog wake never follows another wake within it, and it is not sent while a
 // hook has run within it (the session is busy) or when no hook is known to run in the session (suspected or proven hookless).
-func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
+func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl delivery.Hookless) {
 	if e.cfg.WakeCount <= 0 && e.cfg.WakeAge <= 0 {
 		return
 	}
-	// No hook is running in this session (hookless.go): a repeated wake cannot get the mail shown, as for the idle wake.
-	if hl != HooklessNone {
+	// No hook is running in this session (delivery/hookless.go): a repeated wake cannot get the mail shown, as for the idle wake.
+	if hl != delivery.HooklessNone {
 		return
 	}
 	now := backlogClock()
@@ -609,7 +609,7 @@ func (e *Endpoint) wakeBacklog(deliver Deliverer, h *held, hl Hookless) {
 		e.log.Printf("wake failed, retried next check: %v", err)
 		return
 	}
-	e.delivery.hl.woke(false)
+	e.delivery.hl.Woke(false)
 	e.delivery.lastWake = now
 	// The backlog wake starts the idle backoff like any other wake, so an idle wake does not follow it within seconds.
 	h.wakeAt = now

@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/mcp"
@@ -41,7 +42,7 @@ func (s *statusSource) mailHeld() bool {
 	if st == nil || st.ep == nil {
 		return false
 	}
-	return st.ep.StorageState() == endpoint.StorageFailing
+	return st.ep.StorageState() == delivery.StorageFailing
 }
 
 // scanning is whether the session is checking the stored mail before it delivers any (the first start of the
@@ -65,14 +66,14 @@ func (s *statusSource) scanSkipped() string {
 	return ""
 }
 
-// hookState is the session's hook state (endpoint.HookRan and the others): not_run until a spool is bound.
+// hookState is the session's hook state (delivery.HookRan and the others): not_run until a spool is bound.
 func (s *statusSource) hookState() string {
 	if s.state != nil {
 		if st := s.state.Load(); st != nil && st.ep != nil {
 			return st.ep.HookState()
 		}
 	}
-	return endpoint.HookNotRun
+	return delivery.HookNotRun
 }
 
 // lease is the session's own lease state for status and doctor: "" when it holds its endpoint (or has not tried
@@ -188,7 +189,7 @@ func channelNote(noHook bool) *string {
 }
 
 // trafficState is the endpoint's last-hour figures as status says them.
-func trafficState(t endpoint.Traffic) *cmds.TrafficState {
+func trafficState(t delivery.Traffic) *cmds.TrafficState {
 	return &cmds.TrafficState{
 		LastHour:             cmds.TrafficCount{InMsgs: t.InMsgs, OutMsgs: t.OutMsgs, InBytes: t.InBytes, OutBytes: t.OutBytes},
 		WindowS:              t.WindowS,
