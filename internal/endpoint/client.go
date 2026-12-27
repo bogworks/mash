@@ -71,9 +71,8 @@ type ClientOptions struct {
 	BeforeAck func(seq uint64)
 	// EndDiscoveryWithContext lets the caller's context end a prompt before it is published: Prompt then publishes
 	// nothing once the context has ended (*PromptUnsentError), with or without VerifyDiscovery, and with
-	// VerifyDiscovery DiscoverRecipient's wait for the recipient ends with the context too. Without VerifyDiscovery that
-	// wait lasts up to 2 s whatever the context says; without this field it does so either way, as `mash prompt` always
-	// had it.
+	// VerifyDiscovery DiscoverRecipient's wait for the recipient ends with the context too. Without VerifyDiscovery or
+	// without this field that wait lasts up to 2 s whatever the context says.
 	EndDiscoveryWithContext bool
 	// NoRecords: this program keeps no files. Refuse and Drop then record nothing, and only log. Without it a missing
 	// state directory is an error.

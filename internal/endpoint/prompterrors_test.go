@@ -99,7 +99,7 @@ func TestPromptWaitsEndWithTheContext(t *testing.T) {
 		t.Errorf("discovery that ends with the context: %v", err)
 	}
 
-	// Without it, as `mash prompt` has it, an answer after the context's deadline and inside the 2 s is still found.
+	// Without it an answer after the context's deadline and inside the 2 s is still found.
 	ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	found, err := discover(ctx, b, 700*time.Millisecond, func() {})
