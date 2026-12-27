@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,42 @@ import (
 	"github.com/bogworks/mash/internal/sapsdk"
 )
 
+// answeringPeer registers the endpoint name as a prompt target that is discovered like a real one: each prompt goes to
+// answer, with the peer's own connection.
+func answeringPeer(t *testing.T, w *world, name string, answer func(*nats.Conn, micro.Request)) {
+	t.Helper()
+	// The command checks each registration (REQ-016), so this one is signed by the peer's own key.
+	creds := w.env[name]["MASH_CREDS"]
+	target := w.e.ConnAs(t, creds, name)
+	subj := mustSubj(tAddr(name)).Prompt
+	id, err := sapsdk.IdentityFromCredsAt(creds, mustReadFile(t, creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := tAddr(name)
+	sig, err := id.IDSig(sap.AgentName, a.Owner, subj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := micro.AddService(target, micro.Config{
+		Name: sap.ServiceName, Version: "0.0.1",
+		Metadata: map[string]string{"agent": sap.AgentName, "owner": a.Owner, "group": a.Group,
+			"instance": a.Instance, "protocol_version": sap.ProtocolVersion, "user_nkey": id.User,
+			"account": id.Account, "id_sig": sig},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop() })
+	if err := svc.AddEndpoint("prompt", micro.HandlerFunc(func(r micro.Request) { answer(target, r) }),
+		micro.WithEndpointSubject(subj), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The goldens live beside the code that builds the line (internal/endpoint, which tests the real service's refusals).
 // This runs the real CLI (run, as main does) with `mash prompt` against a target that is discovered like a real one
 // and refuses with each code; the actual stdout and stderr are compared with the goldens: stdout is empty and stderr
@@ -33,41 +70,13 @@ func TestPromptRefusalReachesStderrInStyleA(t *testing.T) {
 			}
 			text := strings.TrimSuffix(strings.TrimPrefix(string(want), "mash: prompt refused: "+code+" "), "\n")
 			w := newWorld(t, "alpha", "beta")
-			target := w.e.ConnAs(t, w.env["beta"]["MASH_CREDS"], "beta")
-			subj := mustSubj(tAddr("beta")).Prompt
-			// The command checks each registration (REQ-016), so this one is signed by beta's own key.
-			creds := w.env["beta"]["MASH_CREDS"]
-			id, err := sapsdk.IdentityFromCredsAt(creds, mustReadFile(t, creds))
-			if err != nil {
-				t.Fatal(err)
-			}
-			bob := tAddr("beta")
-			sig, err := id.IDSig(sap.AgentName, bob.Owner, subj)
-			if err != nil {
-				t.Fatal(err)
-			}
-			svc, err := micro.AddService(target, micro.Config{
-				Name: sap.ServiceName, Version: "0.0.1",
-				Metadata: map[string]string{"agent": sap.AgentName, "owner": bob.Owner, "group": bob.Group,
-					"instance": bob.Instance, "protocol_version": sap.ProtocolVersion, "user_nkey": id.User,
-					"account": id.Account, "id_sig": sig},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = svc.Stop() })
-			if err := svc.AddEndpoint("prompt", micro.HandlerFunc(func(r micro.Request) {
+			answeringPeer(t, w, "beta", func(target *nats.Conn, r micro.Request) {
 				em := nats.NewMsg(r.Reply())
 				em.Header.Set("Nats-Service-Error-Code", code)
 				em.Header.Set("Nats-Service-Error", text)
 				_ = target.PublishMsg(em)
 				_ = target.Publish(r.Reply(), nil)
-			}), micro.WithEndpointSubject(subj), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
-				t.Fatal(err)
-			}
-			if err := target.Flush(); err != nil {
-				t.Fatal(err)
-			}
+			})
 
 			var stdout, stderr bytes.Buffer
 			exit := run([]string{"prompt", tTo("beta"), "hello"}, envFrom(w.env["alpha"]), strings.NewReader(""), &stdout, &stderr)
@@ -112,7 +121,7 @@ func TestPromptErrorLinesAreStyleA(t *testing.T) {
 func TestPromptUsageIsStyleAExit2(t *testing.T) {
 	for _, args := range [][]string{{"prompt"}, {"prompt", "o.dev.zed"}} {
 		var stdout, stderr bytes.Buffer
-		code := cli(config.Config{}, args, strings.NewReader(""), &stdout, &stderr)
+		code := cli(context.Background(), config.Config{}, args, strings.NewReader(""), &stdout, &stderr)
 		want := "error: mash prompt needs <to> and the message text\nhint: mash prompt --help\n"
 		if code != 2 || stderr.String() != want || stdout.Len() != 0 {
 			t.Errorf("%v: exit %d, stderr %q, stdout %q", args, code, stderr.String(), stdout.String())

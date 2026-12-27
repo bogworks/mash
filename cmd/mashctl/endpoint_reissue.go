@@ -48,6 +48,8 @@ const endpointReissueUsage = `Usage: mashctl endpoint reissue <address> [--out P
   The old key is cancelled on every server before anything is removed. A run
   that was stopped is finished by running the same command again. Only one
   reissue of an address runs at a time.
+  Mail this endpoint sent that is not read yet will be refused.
+  Let the receivers read it first.
 Example:
   mashctl endpoint reissue acme.demo.bob
   mashctl endpoint reissue acme.demo.bob --out acme.demo.bob.join
@@ -508,7 +510,16 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if run.noKey {
 			fmt.Fprintln(stderr, cliframe.Fold("warning: the servers and the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
 		}
-		return t, epResult{planned: true, cancelledAgain: again}, nil
+		// The line about unread mail is for a key that changes: not for one the directory already names, unless a
+		// stopped rotation to it is being finished.
+		rotated := true
+		if !t.makeKey {
+			if cur, _, err := adm.UserOf(ctx, addr); err == nil && cur == pub {
+				ok, restore := epMarkerMatches(outPath, pub, addr)
+				rotated = ok && !restore
+			}
+		}
+		return t, epResult{planned: true, rotated: rotated, cancelledAgain: again}, nil
 	}
 
 	userPub, acked, pol, f := run.reissue(addr, t.makeKey, pub, outPath, resume, cutoff)
