@@ -14,6 +14,9 @@
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
 //
+// A mail received from an Endpoint that was closed or lost its name cannot be confirmed with a new Endpoint: it comes
+// again there.
+//
 // The package becomes public, at the root of the module, when the mash commands run on it (ADR 0300).
 //
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
@@ -40,7 +43,8 @@ type Options struct {
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
 	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
 	// file beside it (<path>.lock) that stays. When the path is a link, the file it points to is replaced, and has its
-	// lock file beside it too. The package writes no other file.
+	// lock file beside it too. The package writes no other file. The program needs write access to that folder, or the
+	// renewal is not installed (ADR 0312).
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
