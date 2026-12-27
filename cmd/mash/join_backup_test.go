@@ -223,7 +223,7 @@ func TestJoinReplaceRefusesAPrivateKey(t *testing.T) {
 	for name, key := range map[string][]byte{
 		"nkey seed":         append(seed, '\n'),
 		"post-quantum seed": append(pqSeed, '\n'),
-		"PEM key":   []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"),
+		"PEM key":           []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"),
 	} {
 		for _, link := range []bool{false, true} {
 			for _, extra := range [][]string{nil, {"--json"}, {"--dry-run"}} {
