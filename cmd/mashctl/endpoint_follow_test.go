@@ -45,6 +45,9 @@ func followKept(t *testing.T, h *fleetEnv, c keptCase, steps int) (hints []strin
 				if gone(t, aside) || string(mustRead(t, aside)) != string(was) {
 					t.Fatalf("%q: %s does not hold what was kept", hints, aside)
 				}
+				if code != 0 { // the command after && is part of the hint
+					t.Fatalf("%q: the run after the move failed: %d %q", hints, code, se)
+				}
 			case code != 0:
 				t.Fatalf("%q: the file is gone and the run failed: %d %q", hints, code, se)
 			}
@@ -162,7 +165,7 @@ func TestEndpointEveryKeptHintLeadsSomewhere(t *testing.T) {
 			k := join(e, "create", "--public-key", e.file)
 			mustWrite(e.t, k.pending, epMarker(other, e.a, false))
 			return k
-		}, ".pending.old && mashctl endpoint create"},
+		}, ".pending.old && mashctl endpoint reissue"},
 		{"reissue --public-key, a staged key and an output", 1, func(e env) keptCase {
 			e.h.seed(e.a)
 			mustWrite(e.t, e.out, []byte("keep me\n"))
@@ -174,7 +177,7 @@ func TestEndpointEveryKeptHintLeadsSomewhere(t *testing.T) {
 			k.args[1] = "create"
 			mustWrite(e.t, k.pending, epMarker(other, e.a, false))
 			return k
-		}, "&& mashctl endpoint create"},
+		}, "&& mashctl endpoint reissue"},
 		{"create --public-key, the marker of a rotation the directory holds", 1, func(e env) keptCase {
 			stoppedRotation(e)
 			_, file, _ := epKey(e.t, e.t.TempDir(), "mine")
