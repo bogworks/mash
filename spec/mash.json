@@ -2427,6 +2427,13 @@
         "note": "What arrived of the answer is on standard output before this line. The prompt has ended. No hint. Nothing is sent a second time."
        },
        {
+        "case": "call_timeout runs out while it looks for the recipient",
+        "text": "error: the time (call_timeout) ran out while looking for the recipient",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "call_timeout shorter than the 2 s the look for the recipient takes at most, and no registration answered in it. It does not say the recipient is not online. Nothing was sent. No hint."
+       },
+       {
         "case": "Interrupted after the prompt was sent",
         "text": "error: interrupted; the other side may still work on the prompt",
         "stream": "stderr",
