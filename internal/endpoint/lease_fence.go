@@ -224,23 +224,23 @@ func (e *Endpoint) mayAck(pending) bool { return e.verdict() == verdictHeld }
 // spool file is removed (so a hook cannot show what the holder will deliver again), it leaves the held counts and the
 // seen set, and it is nak'd so the holder's consumer is redelivered it at once. A message a hook has already drained
 // keeps its tombstone and is simply no longer tracked.
-func (e *Endpoint) dropHeld(h *held) {
-	if len(h.msgs) == 0 || !e.leaseGone.Load() {
+func (d holding) dropHeld(h *held) {
+	if len(h.msgs) == 0 || d.core.holdsLease() {
 		return
 	}
-	if e.delivery.spool != nil {
-		u, err := e.delivery.spool.LockContext(h.lockCtx())
+	if d.spool != nil {
+		u, err := d.spool.LockContext(h.lockCtx())
 		if err != nil {
-			e.log.Printf("spool: %v", err)
+			d.core.logger().Printf("spool: %v", err)
 			return // retried at the next tick
 		}
 		defer u()
 	}
 	n := 0
 	for seq, p := range h.msgs {
-		if e.delivery.spool != nil {
-			if err := e.delivery.spool.Discard(seq); err != nil {
-				e.log.Printf("%v", err)
+		if d.spool != nil {
+			if err := d.spool.Discard(seq); err != nil {
+				d.core.logger().Printf("%v", err)
 				continue
 			}
 		}
@@ -252,12 +252,14 @@ func (e *Endpoint) dropHeld(h *held) {
 		delete(h.rung, seq)
 		delete(h.listed, seq)
 		delete(h.fails, seq)
-		h.seen.forget(p)
+		if h.seen != nil {
+			h.seen.forget(p)
+		}
 		h.full = false
-		e.waking.done(seq)
+		d.core.waking().done(seq)
 		n++
 	}
 	if n > 0 {
-		e.log.Printf("dropped %d held message(s) unacked (the lease was lost); the next holder is redelivered them", n)
+		d.core.logger().Printf("dropped %d held message(s) unacked (the lease was lost); the next holder is redelivered them", n)
 	}
 }
