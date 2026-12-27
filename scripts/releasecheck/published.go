@@ -7,6 +7,25 @@ import (
 	"github.com/bogworks/mash/internal/release"
 )
 
+const ourToolchainStep = "the candidate declares this checkout's Go toolchain"
+
+// ourToolchain refuses x when it declares another Go toolchain than this checkout. Every build of x uses the one x
+// declares, so without this a candidate that is not a published release would pass with a Go we did not choose.
+func ourToolchain(o Options, x string) error {
+	src, err := gitBytes(o.Repo, "show", x+":internal/release/build.go")
+	if err != nil {
+		return err
+	}
+	theirs, _, err := release.DeclaredBuild(src, o.Version, x)
+	if err != nil {
+		return fmt.Errorf("internal/release/build.go at %s: %w", x, err)
+	}
+	if theirs != release.Toolchain {
+		return fmt.Errorf("the candidate declares Go toolchain %s, this checkout %s", theirs, release.Toolchain)
+	}
+	return nil
+}
+
 // asPublished makes --assets judge a release that is already published with the toolchain and asset set x declares,
 // not this checkout's: releases differ in both (0.6.4 carries darwin amd64 and was built with another Go). A draft is
 // the candidate being made and keeps this checkout's. A release that cannot be read here keeps them too and counts as

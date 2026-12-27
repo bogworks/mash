@@ -84,6 +84,40 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 	}
 }
 
+// A candidate that is not a published release is refused when it declares another Go than this checkout, before the tag
+// and as a draft, although every build of it would use the Go it declares.
+func TestCandidateWithAnotherToolchainIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const theirs = "go1.20.1"
+	build, _ := declareRelease(t, f.repo, release.Targets)
+	write(t, f.repo, "internal/release/build.go", strings.Replace(build, release.Toolchain, theirs, 1))
+	gitT(t, f.repo, "add", "internal/release")
+	gitT(t, f.repo, "commit", "-q", "-m", "another toolchain")
+	gitT(t, f.repo, "push", "-q", "origin", "main")
+	f.x = gitT(t, f.repo, "rev-parse", "HEAD")
+	f.o.X = f.x
+	f.setCI(release.RequiredChecks...)
+	write(t, filepath.Dir(f.o.GH), "x", f.x)
+	// Theirs is never downloaded: the builds are faked, and succeed.
+	f.o.build = func(_ context.Context, _, out, _, _, version, commit string) (string, error) {
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return "", err
+		}
+		return "same", writeExec(out, []byte("#!/bin/sh\necho 'mash v"+version+" ("+shortCommit(commit)+")'\n"))
+	}
+	want := "declares Go toolchain " + theirs + ", this checkout " + release.Toolchain
+	if err := f.check(); exitCode(err) != 3 || !strings.Contains(err.Error(), want) {
+		t.Errorf("before the tag: want exit 3 naming both toolchains, got %d: %v", exitCode(err), err)
+	}
+	gitT(t, f.repo, "tag", "-f", "-s", "v0.1.0", "-m", "release", f.x)
+	gitT(t, f.repo, "push", "-q", "-f", "origin", "v0.1.0")
+	write(t, filepath.Dir(f.o.GH), "assets.json", `{"isDraft":true,"assets":[]}`)
+	if err := checkAssets(context.Background(), f.o); exitCode(err) != 3 || !strings.Contains(err.Error(), want) {
+		t.Errorf("draft: want exit 3 naming both toolchains, got %d: %v", exitCode(err), err)
+	}
+}
+
 // A published release whose commit declares nothing readable is not judged by this checkout's set instead.
 func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
 	t.Parallel()

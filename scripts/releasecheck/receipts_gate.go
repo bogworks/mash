@@ -87,6 +87,15 @@ func realExpected(ctx context.Context, o Options, x string) (Expected, error) {
 		exp.Platforms = append(exp.Platforms, Platform{t.GOOS, t.GOARCH})
 	}
 
+	buildGo, err := gitBytes(o.Repo, "show", x+":internal/release/build.go")
+	if err != nil {
+		return Expected{}, fmt.Errorf("internal/release/build.go at the candidate: %w", err)
+	}
+	toolchain, flags, err := release.DeclaredBuild(buildGo, o.Version, x)
+	if err != nil {
+		return Expected{}, fmt.Errorf("internal/release/build.go at the candidate: %w", err)
+	}
+
 	hashes := map[release.Binary]string{}
 	var berrs []error
 	for _, b := range release.Binaries() {
@@ -97,7 +106,7 @@ func realExpected(ctx context.Context, o Options, x string) (Expected, error) {
 		}
 		hashes[b] = h
 		exp.Executables = append(exp.Executables, Exec{Name: b.Program, GOOS: b.GOOS, GOARCH: b.GOARCH, SHA256: h,
-			Build: BuildConfig{Toolchain: release.Toolchain, Tags: []string{}, Flags: release.BuildFlags(o.Version, x)}})
+			Build: BuildConfig{Toolchain: toolchain, Tags: []string{}, Flags: flags}})
 	}
 	if err := errors.Join(berrs...); err != nil {
 		return Expected{}, fmt.Errorf("the gate's own builds of the candidate: %w", err)
