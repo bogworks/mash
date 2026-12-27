@@ -31,8 +31,9 @@ type Notes struct {
 	Oldest  time.Time
 	// FullPercent is set when the inbox is near its byte cap.
 	FullPercent int
-	// Lost is a lower bound on the mail the inbox dropped before this endpoint got it. When it was dropped is not known.
-	Lost uint64
+	// Lost is a lower bound on the mail the inbox dropped before this endpoint got it, since the inbox was made, and
+	// NewLost how much of it is not yet told for 7 days (lost.go).
+	Lost, NewLost uint64
 }
 
 // StatusNotes reads them.
@@ -44,16 +45,8 @@ func (e *Endpoint) StatusNotes(ctx context.Context, now time.Time) (n Notes) {
 	info := s.CachedInfo()
 	classes := e.refusedClasses(streamIdentity(info), info.State.FirstSeq, info.State.LastSeq)
 	n.Refused, n.Newest = e.recentRefused(ctx, s, classes, now.Add(-RecentRefused))
-	in := store.InboxState{FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, Bytes: info.State.Bytes, MaxBytes: info.Config.MaxBytes}
-	c, err := s.Consumer(ctx, store.Consumer)
-	var ci *jetstream.ConsumerInfo
-	if err == nil {
-		if ci, err = c.Info(ctx); err != nil {
-			return n
-		}
-		in.HaveConsumer = ci.Config.DeliverPolicy == jetstream.DeliverAllPolicy
-		in.DeliveredStream, in.DeliveredConsumer = ci.Delivered.Stream, ci.Delivered.Consumer
-	} else if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+	in, ci, err := inboxState(ctx, s)
+	if err != nil {
 		return n
 	}
 	ev := store.Eviction(in)
@@ -61,6 +54,7 @@ func (e *Endpoint) StatusNotes(ctx context.Context, now time.Time) (n Notes) {
 		n.FullPercent = int(ev.Fill)
 	}
 	n.Lost = ev.Unread
+	n.NewLost = e.untoldLost(streamIdentity(info), ev.Unread)
 	if ci == nil {
 		return n
 	}
@@ -89,6 +83,26 @@ func (e *Endpoint) StatusNotes(ctx context.Context, now time.Time) (n Notes) {
 		n.Waiting, n.Oldest = waiting, oldest
 	}
 	return n
+}
+
+// inboxState is the inputs of store.Eviction for s, and what the server shows of its consumer (nil when it has none).
+func inboxState(ctx context.Context, s jetstream.Stream) (store.InboxState, *jetstream.ConsumerInfo, error) {
+	info := s.CachedInfo()
+	in := store.InboxState{FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, Bytes: info.State.Bytes, MaxBytes: info.Config.MaxBytes}
+	c, err := s.Consumer(ctx, store.Consumer)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return in, nil, nil
+	}
+	if err != nil {
+		return in, nil, err
+	}
+	ci, err := c.Info(ctx)
+	if err != nil {
+		return in, nil, err
+	}
+	in.HaveConsumer = ci.Config.DeliverPolicy == jetstream.DeliverAllPolicy
+	in.DeliveredStream, in.DeliveredConsumer = ci.Delivered.Stream, ci.Delivered.Consumer
+	return in, ci, nil
 }
 
 // recentRefused counts the refused messages stored at or after since. Sequences are in the order of storing, so a

@@ -300,7 +300,7 @@ func statusNotes(n endpoint.Notes, now time.Time) (out []cmds.Note) {
 		out = append(out, cmds.Note{Note: cmds.NoteInboxFull, Percent: n.FullPercent})
 	}
 	if n.Lost > 0 {
-		out = append(out, cmds.Note{Note: cmds.NoteLost, AtLeast: n.Lost})
+		out = append(out, cmds.Note{Note: cmds.NoteLost, AtLeast: n.Lost, New: n.NewLost})
 	}
 	return out
 }

@@ -1108,17 +1108,17 @@
        },
        {
         "case": "With more to say",
-        "text": "acme.demo.bob: ready, offline\n  refused: 3 messages: 2 not verified, 1 time not in UTC, newest 2h ago\n           (mash inbox)\n  waiting: 22 messages, the oldest for 2h (mash inbox)\n  inbox: 94% full; the oldest mail is removed at 100%",
+        "text": "acme.demo.bob: ready, offline\n  refused: 3 messages: 2 not verified, 1 time not in UTC, newest 2h ago\n           (mash inbox)\n  waiting: 22 messages, the oldest for 2h (mash inbox)\n  inbox: 94% full; the oldest mail is removed at 100%\n  lost: at least 4 messages were removed unread: the inbox was full or they\n        were too old",
         "stream": "stdout",
         "exit": 0,
-        "note": "#3098, #3223, ADR 0319. Lines under the one line, only when there is something to say; the exit status is not changed by them. refused: the refused messages of the last 7 days and the age of the newest. waiting: only when more than wake_count wait, or the oldest has waited longer than wake_age. inbox: from 90% of its size limit. --json adds `notes`, only when not empty: objects with a fixed word `note` (refused, waiting, inbox_full, lost) and numbers (refused: count, not_verified, malformed, newest_seconds; waiting: count, oldest_seconds; inbox_full: percent; lost: at_least). Mail that was forged is dropped and counted nowhere here."
+        "note": "#3098, #3223, ADR 0319. Lines under the one line, only when there is something to say; the exit status is not changed by them. refused: the refused messages of the last 7 days and the age of the newest. waiting: only when more than wake_count wait, or the oldest has waited longer than wake_age. inbox: from 90% of its size limit. lost: mail removed unread that has not been said for 7 days. The number removed since the inbox was made is a lower bound that reading never lowers, so it is reset like this: a running serve looks at it when it starts and then hourly, and records when it saw it rise; 7 days after that the number it saw is taken as told, and only what is removed later is shown. status only reads that record. With no record, or a damaged one, or one of an earlier inbox, the whole number is shown, so mail removed while no serve ran is not missed. --json adds `notes`, only when not empty: objects with a fixed word `note` (refused, waiting, inbox_full, lost) and numbers (refused: count, not_verified, malformed, newest_seconds; waiting: count, oldest_seconds; inbox_full: percent; lost: at_least). Mail that was forged is dropped and counted nowhere here."
        },
        {
         "case": "With --detail, more to say",
-        "text": "acme.demo.bob: ready, offline\nsession:        none\nrefused:        1 message: not verified\nnote:           forged mail is dropped and is not in the refused count\nwaiting:        22 messages, the oldest for 2h\nlost:           at least 4 messages were removed before they were read;\n                when is not known",
+        "text": "acme.demo.bob: ready, offline\nsession:        none\nrefused:        1 message: not verified\nnote:           forged mail is dropped and is not in the refused count\nwaiting:        22 messages, the oldest for 2h\nlost:           at least 4 messages were removed unread since the inbox was\n                made: the inbox was full or they were too old",
         "stream": "stdout",
         "exit": 0,
-        "note": "#3098, ADR 0319. The refused rows count all the refused messages the inbox holds. lost is shown with --detail only, in --json too: when mail was removed is not known, so it could not be left out once it is old."
+        "note": "#3098, ADR 0319. The refused rows count all the refused messages the inbox holds. lost counts all mail removed unread since the inbox was made, in --json too; the usual answer counts only what has not been said for 7 days."
        },
        {
         "case": "With --detail, one class refused",

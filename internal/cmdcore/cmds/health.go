@@ -502,7 +502,7 @@ type StatusResult struct {
 	Reason   *string `json:"reason"`
 	// Features is the experimental features that are on, with where each was set; [] when none.
 	Features []features.On `json:"features"`
-	// Notes is what else there is to say (ADR 0319), only when there is something. Lost mail is in --detail only.
+	// Notes is what else there is to say (ADR 0319), only when there is something.
 	Notes []Note `json:"notes,omitempty"`
 
 	// The fuller answer (DetailValue): not part of the usual object.
@@ -530,7 +530,7 @@ type StatusDetail struct {
 	// when none): always present with --detail (TO-4).
 	Refused        int            `json:"refused"`
 	RefusedByClass map[string]int `json:"refused_by_class"`
-	// Notes is as in the usual object, with the lost mail too.
+	// Notes is as in the usual object, but lost counts all mail removed unread since the inbox was made.
 	Notes []Note `json:"notes,omitempty"`
 	// StoredMail is null unless the scan of the stored mail is skipped for want of a writable state directory.
 	StoredMail *StoredMail `json:"stored_mail"`
@@ -569,7 +569,7 @@ func (r StatusResult) Text(o cmdcore.Opts) string {
 		t += "\n" + l
 	}
 	if !o.Detail { // --detail says each of them on a row of its own
-		t += noteLines(r.notes)
+		t += noteLines(r.Notes)
 	}
 	if l := features.Text(r.Features); l != "" {
 		t += "\n" + l
@@ -671,11 +671,7 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 			return StatusResult{}, err
 		}
 		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, Features: nonNil(rep.Features), session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir, notes: rep.Notes}
-		for _, n := range rep.Notes {
-			if n.Note != NoteLost {
-				r.Notes = append(r.Notes, n)
-			}
-		}
+		r.Notes = usualNotes(rep.Notes)
 		for _, c := range rep.Checks {
 			if c.State == CheckFail && statusChecks(c.Name) {
 				reason := c.Reason

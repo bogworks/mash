@@ -35,19 +35,28 @@ Chosen option: "Name the claimed sender, marked as a claim".
 * The notice does not wake an idle session. It comes with the next hook run, at most once in 10 minutes.
   `mash status` shows the count meanwhile.
 * Forged mail is dropped and recorded nowhere, so it is in no count.
-* `mash status` counts only the last 7 days. The server keeps no time for dropped mail, so that is in `--detail` only.
+* `mash status` counts only the refused mail of the last 7 days.
+* Mail removed unread is in `mash status` too. The server keeps no time for it, and its number is a lower bound since
+  the inbox was made that reading never lowers. So `serve` records, in a third file, the number it has seen and when
+  it saw it rise (it looks at start and then hourly), and 7 days later takes that number as told. `status` only reads
+  the file: it shows what is above the told number, and the whole number when the file is missing, damaged or of
+  another inbox. `--detail` shows the number since the inbox was made.
 
 ### Consequences
 
 * Good, because a reissue no longer loses mail without a word.
 * Bad, because anyone who can send to an endpoint can put any address in the claim.
 * Bad, because a session that stays idle is not told until it runs again.
+* Bad, because the 7 days for removed mail run from when `serve` saw it, not from when it was removed, and start again
+  for all of the untold number each time it rises.
+* Bad, because the lower bound can fall when mail is delivered again. Then new loss shows only once the number passes
+  the one already told.
 * Bad, because a message refused after a higher-numbered one was already announced gets no notice. It is still counted
   by `mash status` and stands in the inbox.
 
 ### Confirmation
 
-`cmd/mash/refused_told_test.go`.
+`cmd/mash/refused_told_test.go` and `cmd/mash/lost_told_test.go`.
 
 ## Pros and Cons of the Options
 
@@ -63,6 +72,7 @@ Chosen option: "Name the claimed sender, marked as a claim".
 
 ## More Information
 
-Two new files in the endpoint's state folder, `refused-senders` and `refused-told`; an older mash ignores them. Nothing
+Three new files in the endpoint's state folder, `refused-senders`, `refused-told` and `lost-told`; an older mash
+ignores them. Nothing
 on the wire changes. Issues [#3098](https://github.com/bogworks/mash/issues/3098) and
 [#3223](https://github.com/bogworks/mash/issues/3223).

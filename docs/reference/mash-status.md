@@ -145,6 +145,8 @@ acme.demo.bob: ready, offline
            (mash inbox)
   waiting: 22 messages, the oldest for 2h (mash inbox)
   inbox: 94% full; the oldest mail is removed at 100%
+  lost: at least 4 messages were removed unread: the inbox was full or they
+        were too old
 ```
 
 ### With --detail, more to say
@@ -157,8 +159,8 @@ session:        none
 refused:        1 message: not verified
 note:           forged mail is dropped and is not in the refused count
 waiting:        22 messages, the oldest for 2h
-lost:           at least 4 messages were removed before they were read;
-                when is not known
+lost:           at least 4 messages were removed unread since the inbox was
+                made: the inbox was full or they were too old
 ```
 
 ### With --detail, one class refused

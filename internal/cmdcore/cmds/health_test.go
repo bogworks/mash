@@ -217,6 +217,7 @@ func TestStatusMatchesSpec(t *testing.T) {
 				{Note: cmds.NoteRefused, Count: 3, NotVerified: 2, Malformed: 1, NewestSeconds: &age, ByClass: map[string]int{"not verified": 2, "time not in UTC": 1}},
 				{Note: cmds.NoteWaiting, Count: 22, OldestSeconds: &age},
 				{Note: cmds.NoteInboxFull, Percent: 94},
+				{Note: cmds.NoteLost, AtLeast: 9, New: 4},
 			}
 			code, out, errs = runStatus(f, cliframe.Global{})
 		case "With --detail, more to say":

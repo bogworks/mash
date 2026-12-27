@@ -317,7 +317,7 @@ func TestStatusNotesWaitingMail(t *testing.T) {
 	}
 }
 
-// #3098: a full inbox is said by status; mail it dropped has no known time, so only --detail says it.
+// #3098: a full inbox is said by status, and so is the mail it dropped unread.
 func TestStatusNotesFullAndDroppedMail(t *testing.T) {
 	w := newWorld(t, "a")
 	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
@@ -336,15 +336,15 @@ func TestStatusNotesFullAndDroppedMail(t *testing.T) {
 	}
 	w.floodOrdinary(t, "a", 200)
 	out, code := w.cli(t, "a", "status")
-	if code != 0 || !regexp.MustCompile(`\n  inbox: 9\d% full; the oldest mail is removed at 100%\n`).MatchString(out) || strings.Contains(out, "lost") {
+	if code != 0 || !regexp.MustCompile(`\n  inbox: 9\d% full; the oldest mail is removed at 100%\n`).MatchString(out) || !strings.Contains(out, "\n  lost: at least ") {
 		t.Fatalf("status %d:\n%s", code, out)
 	}
 	out, _ = w.cli(t, "a", "status", "--json")
-	if !strings.Contains(out, `{"note":"inbox_full","percent":9`) || strings.Contains(out, "lost") {
+	if !strings.Contains(out, `{"note":"inbox_full","percent":9`) || !strings.Contains(out, `{"note":"lost","at_least":`) {
 		t.Fatalf("status --json: %s", out)
 	}
 	out, _ = w.cli(t, "a", "status", "--detail")
-	if !regexp.MustCompile(`\nlost:           at least \d+ messages were removed before they were read;\n                when is not known\n`).MatchString(out) {
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), "messages were removed unread since the inbox was made: the inbox was full or they were too old") {
 		t.Fatalf("status --detail:\n%s", out)
 	}
 	out, _ = w.cli(t, "a", "status", "--detail", "--json")

@@ -29,6 +29,8 @@ type Note struct {
 	OldestSeconds *int64 `json:"oldest_seconds,omitempty"` // waiting: the age of the oldest, when it can be read
 	Percent       int    `json:"percent,omitempty"`        // inbox_full
 	AtLeast       uint64 `json:"at_least,omitempty"`       // lost
+	// New is, of a lost note, the part that is not yet told for 7 days: what the usual answer says.
+	New uint64 `json:"-"`
 	// ByClass is the classes of a refused note, for the printed line.
 	ByClass map[string]int `json:"-"`
 }
@@ -60,10 +62,29 @@ func (n Note) words() string {
 	case NoteInboxFull:
 		return strconv.Itoa(n.Percent) + "% full; the oldest mail is removed at 100%"
 	}
-	if n.AtLeast == 1 {
-		return "at least 1 message was removed before it was read"
+	return lostWords(n.AtLeast, "")
+}
+
+// lostWords says that n messages were removed unread, since being when.
+func lostWords(n uint64, since string) string {
+	if n == 1 {
+		return "at least 1 message was removed unread" + since + ": the inbox was full or it was too old"
 	}
-	return "at least " + strconv.FormatUint(n.AtLeast, 10) + " messages were removed before they were read"
+	return "at least " + strconv.FormatUint(n, 10) + " messages were removed unread" + since + ": the inbox was full or they were too old"
+}
+
+// usualNotes is the notes of the usual answer: of lost mail only what is not yet told.
+func usualNotes(all []Note) (out []Note) {
+	for _, n := range all {
+		if n.Note == NoteLost {
+			if n.New == 0 {
+				continue
+			}
+			n.AtLeast = n.New
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func messages(n int) string {
@@ -90,14 +111,10 @@ func foldNote(prefix, text string) string {
 	return prefix + strings.ReplaceAll(text, "\n", "\n"+strings.Repeat(" ", len(prefix)))
 }
 
-// noteLines is the lines under status's one line. The server keeps no time for dropped mail, so a line about it could
-// not be left out once it is old: it is shown with --detail only.
+// noteLines is the lines under status's one line.
 func noteLines(notes []Note) string {
 	var b strings.Builder
 	for _, n := range notes {
-		if n.Note == NoteLost {
-			continue
-		}
 		text := n.words()
 		if n.Note == NoteRefused || n.Note == NoteWaiting {
 			text += " (mash inbox)"
@@ -118,7 +135,7 @@ func detailNoteLines(notes []Note, refused int) string {
 		switch n.Note {
 		case NoteRefused:
 		case NoteLost:
-			line(n.label(), n.words()+"; when is not known")
+			line(n.label(), lostWords(n.AtLeast, " since the inbox was made"))
 		default:
 			line(n.label(), n.words())
 		}
