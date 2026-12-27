@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,6 +205,71 @@ func TestReceiveDoneLeavesByItself(t *testing.T) {
 	p.r.dropDone()
 	if n, q := g.listed(p), asked.Load(); n != 0 || q != 0 {
 		t.Fatalf("%d on the list after %d questions, want 0 and 0", n, q)
+	}
+}
+
+// A mail that cannot be checked holds Fetch up for two tries, not longer, and is handed out once it can be.
+func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
+	for _, good := range []bool{false, true} {
+		t.Run(fmt.Sprintf("good mail %v", good), func(t *testing.T) {
+			shortUnread(t)
+			g := newRig(t, 0)
+			p := g.hold()
+			failing, _ := failReads(t, tkey("b"))
+			forget(p.ep, tkey("b"), identity(t, g.f.creds["b"]).User)
+			seq := g.send("unchecked")
+			want := 0
+			if good { // from a itself, whose record is at hand
+				if _, err := p.ep.Send(context.Background(), tdot("a"), "good", 0); err != nil {
+					t.Fatal(err)
+				}
+				want = 1
+			}
+			for range 2 { // and again, with the mail aside by then
+				start := time.Now()
+				got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
+				if d := time.Since(start); err != nil || len(got) != want || d > 5*time.Second {
+					t.Fatalf("Fetch: %d mails, %v after %v; want %d\nlog:\n%s", len(got), err, d, want, p.log)
+				}
+				for _, m := range got {
+					if string(m.Mail.Body) != "good" {
+						t.Fatalf("Fetch gave %q", m.Mail.Body)
+					}
+					g.confirm(p, m)
+				}
+				want = 0
+			}
+			if s := p.log.String(); !strings.Contains(s, fmt.Sprintf("#%d not checked, tried again: ", seq)) {
+				t.Fatalf("the mail is not named\nlog:\n%s", s)
+			}
+			failing.Store(false)
+			m := g.next(p, seq)
+			g.confirm(p, m)
+			g.nothing(p, time.Second)
+			g.wantUnconfirmed(0)
+			p.r.mu.Lock()
+			defer p.r.mu.Unlock()
+			if len(p.r.aside) != 0 || len(p.r.unchecked) != 0 {
+				t.Fatalf("aside %v, unchecked %v", p.r.aside, p.r.unchecked)
+			}
+		})
+	}
+}
+
+// After one failed try Fetch still waits for the mail.
+func TestReceiveFetchWaitsForTheSecondTry(t *testing.T) {
+	shortUnread(t)
+	setVar(t, &unreadRetryFirst, 2*time.Second)
+	g := newRig(t, 0)
+	p := g.hold()
+	failing, reads := failReads(t, tkey("b"))
+	forget(p.ep, tkey("b"), identity(t, g.f.creds["b"]).User)
+	g.send("late")
+	untilWithin(t, 10*time.Second, "the first try", func() bool { return reads.Load() > 0 }, p.log.String)
+	failing.Store(false)
+	got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Fetch: %d mails, %v; want the one tried again\nlog:\n%s", len(got), err, p.log)
 	}
 }
 

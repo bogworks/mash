@@ -99,13 +99,15 @@ type Receiver struct {
 	list    map[uint64]*receiveEntry
 	waiting []*receiveEntry // not taken yet, oldest first
 	open    int             // entries not done
-	// aside is the stream sequences judged and not acknowledged, so handed back or left alone: the server still counts
-	// them and nothing on the list stands for them.
-	aside   map[uint64]bool
-	seen    *seenSet
-	changed chan struct{} // closed and made anew at each change that a waiting call looks for
-	pull    *inboxPull    // written by run, and by Stop once run has returned
-	ending  bool          // pull was told to end
+	// aside is the stream sequences judged, or not checked at two tries, and not acknowledged, so handed back or left
+	// alone: the server still counts them and nothing on the list stands for them.
+	aside map[uint64]bool
+	// unchecked is the stream sequences that one try here could not check. After a second such try they are aside.
+	unchecked map[uint64]bool
+	seen      *seenSet
+	changed   chan struct{} // closed and made anew at each change that a waiting call looks for
+	pull      *inboxPull    // written by run, and by Stop once run has returned
+	ending    bool          // pull was told to end
 	// judged rises when a mail that judge looked at comes to be open or aside from being neither.
 	judged int
 	// settled rises when a mail has left the server's count of unconfirmed mail, or may have. settling is the number of
@@ -153,9 +155,10 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		freed: make(chan struct{}, 1), remade: make(chan struct{}, 1), identity: streamIdentity(st.CachedInfo()),
 		quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
-		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, changed: make(chan struct{}),
-		seen: newSeenSet(e.dupWindow()),
-		top:  ci.Delivered.Consumer, created: ci.Created, limit: ci.Config.MaxAckPending}
+		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, unchecked: map[uint64]bool{},
+		changed: make(chan struct{}),
+		seen:    newSeenSet(e.dupWindow()),
+		top:     ci.Delivered.Consumer, created: ci.Created, limit: ci.Config.MaxAckPending}
 	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if beforeRegister != nil {
@@ -634,16 +637,24 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 	defer r.wakeLocked()
 	if !ok {
 		r.settled++ // judge may have acknowledged it
-		// Not acknowledged, the server still has it. One that could not be checked is waited for, unless aside already.
-		if !jm.acked && (checked || jm.aside) {
+		// Not acknowledged, the server still has it. One that could not be checked is waited for once: after the second
+		// such try it is aside, so that Fetch is not held up, and the server goes on sending it.
+		switch {
+		case jm.acked:
+			delete(r.unchecked, jm.seq)
+		case checked || jm.aside || r.aside[jm.seq] || r.unchecked[jm.seq]:
 			if !jm.aside && !r.aside[jm.seq] {
 				r.judged++
 			}
 			r.aside[jm.seq] = true
+			delete(r.unchecked, jm.seq)
+		default:
+			r.unchecked[jm.seq] = true
 		}
 		return false
 	}
 	p.msg = m // not jm, which is for the judging only
+	delete(r.unchecked, p.mail.Seq)
 	if r.aside[p.mail.Seq] {
 		delete(r.aside, p.mail.Seq) // counted already
 	} else {
@@ -841,7 +852,10 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first within one call: a mail that is being
 // sent again can come in a later call than a newer one. It returns none when nothing waits, or
-// when the server sends no more until a mail is confirmed. An error means that no mail was taken. Once the receiver has
+// when the server sends no more until a mail is confirmed. A mail that cannot be checked, because its sender cannot be
+// looked up or it cannot be read back, is left out (Fetch waits for its second try): it is tried again by itself, the
+// log names it (one line a minute for each sender), and it comes with a later call once it can be checked. An error
+// means that no mail was taken. Once the receiver has
 // ended it is that error, also after some were taken: the server has those again. The end of ctx alone leaves them.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
@@ -1068,7 +1082,7 @@ func (r *Receiver) dropDone() {
 			delete(r.list, seq)
 		}
 	}
-	ask := len(done) > 0 || len(r.aside) > 0 || r.open > 0
+	ask := len(done) > 0 || len(r.aside) > 0 || len(r.unchecked) > 0 || r.open > 0
 	r.mu.Unlock()
 	if !ask {
 		return
@@ -1099,6 +1113,7 @@ func (r *Receiver) dropDone() {
 			r.settled++
 		}
 	}
+	maps.DeleteFunc(r.unchecked, func(seq uint64, _ bool) bool { return seq <= r.floor })
 	for seq, en := range done {
 		if r.list[seq] != en || !en.done {
 			continue
