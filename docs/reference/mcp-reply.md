@@ -37,6 +37,14 @@ Answered.
 
 ## Errors
 
+### No text
+
+The call returns this text with `isError` set.
+
+```text
+error: text is required
+```
+
 ### A part could not be confirmed as sent
 
 The call returns this text with `isError` set.
