@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/spool"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // healthSvc is cmds.Health: the checks behind status and doctor, one implementation for the command line and the MCP
@@ -34,6 +35,8 @@ type healthSvc struct {
 	// lease says, in a session, whether it holds its endpoint now: "" when it does (or at a shell, where it is nil),
 	// else cmds.LeaseOther, LeaseLost or LeaseFailed with the cause of the last.
 	lease func() (state, cause string)
+	// leaseUnsigned says, in a session, whether it could not take its endpoint because the records were not signed. nil at a shell.
+	leaseUnsigned func() bool
 	// hooks says, in a session, whether the agent host's hooks have delivered mail in it: delivery.HookRan, HookNotRun,
 	// HookSuspected, HookDegraded or HookRefused. nil at a shell.
 	hooks func() string
@@ -235,6 +238,8 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 			c.Code = cmds.CodeCredsRefused
 		case errors.Is(err, endpoint.ErrNotProvisioned):
 			c.Detail, c.Fix, c.Code = cmds.ReasonEndpointDeleted, cmds.JoinFix, cmds.CodeEndpointDeleted
+		case errors.Is(err, storedmsg.ErrUnsigned): // the whole directory, or this endpoint's own record
+			c.Detail, c.Code = redactText(strings.TrimPrefix(msg, "mash: ")), cmds.CodeRecordsUnsigned
 		default:
 			c.Detail, c.Code = redactText(strings.TrimPrefix(msg, "mash: ")), cmds.CodeUnknown
 		}
@@ -480,6 +485,7 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	}
 	if rep.Lease, rep.LeaseCause = h.leaseNow(); rep.Lease != "" {
 		rep.Online, rep.Starting = false, false // this session does not hold the endpoint: its mail does not reach it
+		rep.LeaseUnsigned = h.leaseUnsigned != nil && h.leaseUnsigned()
 	}
 	if err := parent.Err(); err != nil { // the caller gave up (an MCP call was cancelled): there is no report to give
 		return cmds.HealthReport{}, err
