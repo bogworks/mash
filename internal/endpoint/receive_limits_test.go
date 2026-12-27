@@ -170,6 +170,7 @@ func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
 		defer p.r.mu.Unlock()
 		return p.r.looked == pullMessages+1 && !p.r.looking
 	}, p.log.String)
+	first.Store(0)
 	between.Store(0) // each was read to be judged, and by the first look
 	untilWithin(t, 10*time.Second, "read again at several ticks",
 		func() bool { return first.Load() >= 3 }, p.log.String)
