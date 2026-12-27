@@ -35,6 +35,10 @@ func BuildEnv(base []string, goos, goarch string) []string { return buildEnv(bas
 // could change the output (toolchain, GOROOT, GOFLAGS, GOEXPERIMENT, GOAMD64, CGO_*, a go env file or a
 // workspace), then the pinned settings. Two machines with different ambient Go configuration build the same bytes.
 func buildEnv(base []string, goos, goarch string) []string {
+	return toolchainEnv(buildToolchain, base, goos, goarch)
+}
+
+func toolchainEnv(toolchain string, base []string, goos, goarch string) []string {
 	var out []string
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
@@ -43,7 +47,7 @@ func buildEnv(base []string, goos, goarch string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "GOTOOLCHAIN="+buildToolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
+	out = append(out, "GOTOOLCHAIN="+toolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
 	if goos != "" {
 		out = append(out, "GOOS="+goos)
 	}
@@ -132,22 +136,46 @@ func BuildFlags(version, commit string) []string {
 	return buildFlags(buildVersionVar, version, commit)
 }
 
-// SourceBuildFlags are the flags BuildCmd builds srcDir with: BuildFlags, stamping the variable that srcDir's own
-// internal/release/build.go declares (one that declares none stamps internal/endpoint's, as AsReleased reads it).
-func SourceBuildFlags(srcDir, version, commit string) ([]string, error) {
-	src, err := os.ReadFile(filepath.Join(srcDir, "internal", "release", "build.go"))
+// DeclaredBuild is the toolchain and flags a source is built with, as its internal/release/build.go (buildGo) declares
+// them: BuildFlags, stamping the VersionVar declared there (one that declares none stamps internal/endpoint's, as
+// AsReleased reads it). A Toolchain that is absent or cannot be read is an error.
+func DeclaredBuild(buildGo []byte, version, commit string) (toolchain string, flags []string, err error) {
+	decl, err := declarations(buildGo)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	decl, err := declarations(src)
+	toolchain, err = declaredToolchain(decl)
 	if err != nil {
-		return nil, fmt.Errorf("internal/release/build.go in %s: %w", srcDir, err)
+		return "", nil, err
 	}
 	v, err := declaredVersionVar(decl)
 	if err != nil {
-		return nil, fmt.Errorf("internal/release/build.go in %s: %w", srcDir, err)
+		return "", nil, err
 	}
-	return buildFlags(v, version, commit), nil
+	return toolchain, buildFlags(v, version, commit), nil
+}
+
+// SourceBuild is DeclaredBuild of the tree at srcDir: what BuildCmd builds it with.
+func SourceBuild(srcDir, version, commit string) (toolchain string, flags []string, err error) {
+	abs, err := resolvedAbs(srcDir) // Join cleans lexically, which is wrong for a ".." after a symlink
+	if err != nil {
+		return "", nil, err
+	}
+	src, err := os.ReadFile(filepath.Join(abs, "internal", "release", "build.go"))
+	if err != nil {
+		return "", nil, err
+	}
+	toolchain, flags, err = DeclaredBuild(src, version, commit)
+	if err != nil {
+		return "", nil, fmt.Errorf("internal/release/build.go in %s: %w", srcDir, err)
+	}
+	return toolchain, flags, nil
+}
+
+// SourceBuildFlags are SourceBuild's flags.
+func SourceBuildFlags(srcDir, version, commit string) ([]string, error) {
+	_, flags, err := SourceBuild(srcDir, version, commit)
+	return flags, err
 }
 
 func buildFlags(versionVar, version, commit string) []string {
@@ -161,23 +189,24 @@ func buildFlags(versionVar, version, commit string) []string {
 var Programs = []string{"mash", "mashctl", "mash-mail"}
 
 // Build compiles cmd/mash from srcDir into out for goos/goarch ("" means the host's) with the release flags,
-// CGO off and the pinned toolchain, and returns the binary's SHA-256. The same source built in any directory
+// CGO off and the toolchain srcDir pins, and returns the binary's SHA-256. The same source built in any directory
 // gives the same hash. It is BuildCmd for the mash program.
 func Build(ctx context.Context, srcDir, out, goos, goarch, version, commit string) (string, error) {
 	return BuildCmd(ctx, srcDir, out, goos, goarch, version, commit, "mash")
 }
 
-// BuildCmd is Build for one of the Programs (cmd/<program>). The flags are the same for every program: the version
-// is stamped into the variable the source being built declares (SourceBuildFlags), not this checkout's, because the
-// linker silently ignores a -X for a variable a program lacks.
+// BuildCmd is Build for one of the Programs (cmd/<program>). The flags are the same for every program. The toolchain
+// and the stamped variable are the ones the source being built declares (SourceBuild), not this checkout's: a release
+// rebuilds only with its own Go, and the linker silently ignores a -X for a variable a program lacks.
 func BuildCmd(ctx context.Context, srcDir, out, goos, goarch, version, commit, program string) (string, error) {
 	if !slices.Contains(Programs, program) {
 		return "", fmt.Errorf("program %q is not one of %s", program, strings.Join(Programs, ", "))
 	}
-	flags, err := SourceBuildFlags(srcDir, version, commit)
+	toolchain, flags, err := SourceBuild(srcDir, version, commit)
 	if err != nil {
 		return "", err
 	}
+	env := toolchainEnv(toolchain, os.Environ(), goos, goarch)
 	abs, err := resolvedAbs(out) // the same resolution CheckSource judged: the filesystem's, not a lexical clean
 	if err != nil {
 		return "", err
@@ -190,7 +219,7 @@ func BuildCmd(ctx context.Context, srcDir, out, goos, goarch, version, commit, p
 	for _, sub := range [][]string{{"mod", "download"}, {"mod", "verify"}} { // fetch what is missing, then check all of it
 		c := exec.CommandContext(ctx, "go", sub...)
 		c.Dir = srcDir
-		c.Env = buildEnv(os.Environ(), goos, goarch)
+		c.Env = env
 		if b, err := c.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("go %s: %w\n%s", strings.Join(sub, " "), err, b)
 		}
@@ -199,7 +228,7 @@ func BuildCmd(ctx context.Context, srcDir, out, goos, goarch, version, commit, p
 	args = append(args, "-o", abs, "./cmd/"+program)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = srcDir
-	cmd.Env = buildEnv(os.Environ(), goos, goarch)
+	cmd.Env = env
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %w\n%s", err, b)
 	}

@@ -708,16 +708,30 @@ func TestReceiveChild(t *testing.T) {
 				stop()
 			}
 			say("save", m.Key, m.Text)
+			var first chan error // the Confirm that is under way, "in Confirm" only
 			switch mode {
 			case "after saving":
 				say("at", m.Key)
 				stop()
 			case "in Confirm":
 				_, _ = bufio.NewReader(os.Stdin).ReadString('\n') // the line is cut now
-				go func() { time.Sleep(300 * time.Millisecond); say("at", m.Key) }()
+				first = make(chan error, 1)
+				go func() { first <- e.Confirm(ctx, m) }()
+				select {
+				case err := <-first:
+					say("failed", "Confirm returned:", err)
+					os.Exit(2)
+				case <-time.After(300 * time.Millisecond):
+					say("at", m.Key)
+				}
 			}
 			for {
-				err := e.Confirm(ctx, m)
+				var err error
+				if first != nil {
+					err, first = <-first, nil
+				} else {
+					err = e.Confirm(ctx, m)
+				}
 				if err == nil {
 					break
 				}

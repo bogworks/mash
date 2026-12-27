@@ -19,11 +19,13 @@ func (e *Endpoint) ReportSpoolFaults(report func(msg string)) {
 
 // NoteSpoolFault records that the spool is failing with err and reports it once per spell. It does nothing unless
 // ReportSpoolFaults was called.
-func (e *Endpoint) NoteSpoolFault(err error) {
-	if !e.delivery.faultOn || err == nil {
+func (e *Endpoint) NoteSpoolFault(err error) { e.delivery.noteSpoolFault(err) }
+
+func (d *deliveryState) noteSpoolFault(err error) {
+	if !d.faultOn || err == nil {
 		return
 	}
-	e.delivery.fault.Note(err)
+	d.fault.Note(err)
 }
 
 // ClearSpoolFault ends the spell: the spool works again.

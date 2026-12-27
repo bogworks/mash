@@ -127,9 +127,9 @@ type Endpoint struct {
 	refusedHook func()
 	// firstSeqFn, when set, stands for the inbox stream's first sequence (tests); nil reads it from the stream.
 	firstSeqFn func(context.Context) (uint64, error)
-	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
-	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
-	failedLookups map[string]time.Time
+	// failedLookups remembers a sender lookup (name, key) that installed nothing, so a flood of mail from one unknown
+	// signer costs one directory read per poll interval (reloadSender). Guarded by mu.
+	failedLookups map[string]failedLookup
 	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed, and
 	// fullInstalled the highest full load installed. A load that began before loadInstalled installs nothing: a full
 	// load is stale when a later full load was installed, and is made again when only one-message loads were.
@@ -224,9 +224,10 @@ type Endpoint struct {
 	s5            *s5Hooks    // ClientOptions.VerifyDiscovery; set at open and not changed
 }
 
-// deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. It is the part that is
-// to move to internal/delivery (ADR 0302). Its zero value is ready but for spoolReq, which OpenClientWith
-// makes, and rec, which it inits. It holds mutexes and atomics: never copy it.
+// deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. With holding
+// (holding.go), which works on it, it is the part that is to move to internal/delivery (ADR 0302). Its zero value is
+// ready but for spoolReq, which OpenClientWith makes, and rec, which it inits. It holds mutexes and atomics: never copy
+// it.
 type deliveryState struct {
 	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
 	// session switches delivery to the spool.
@@ -263,7 +264,7 @@ type deliveryState struct {
 	wakeCtx      context.Context // cancelled by Close (wakeContext)
 	wakeCancel   context.CancelFunc
 	// wakeRead replaces the wake's read of the inbox (tests that stall or fake it); nil is the real read, waitingNow.
-	wakeRead func(e *Endpoint, now time.Time) (waitingReading, bool)
+	wakeRead func(now time.Time) (waitingReading, bool)
 
 	heldN  atomic.Int32 // held count as of the last settle pass; read by tests
 	headMu sync.Mutex   // guards the stream-headroom cache (streamHasHeadroom)
@@ -1341,7 +1342,7 @@ func (e *Endpoint) Disconnected() error {
 
 // Close releases the lease and closes the connection.
 func (e *Endpoint) Close() {
-	e.stopWake()
+	e.delivery.stopWake()
 	e.StopService()
 	e.stopLease()
 	e.nc.Close()
