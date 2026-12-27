@@ -421,6 +421,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	// lowers this bound, which delays readiness to the server's rule and never makes it early; a later arrival is above it.
 	ci := cons.CachedInfo()
 	e.waking.start(int(ci.NumPending)+ci.NumAckPending, ci.Delivered.Stream+ci.NumPending, true, e.wakingProbe(cons, stream))
+	e.startJudged(id, ci.Delivered.Stream)
 	quit := make(chan struct{})
 	workerDone := make(chan struct{})
 	go e.deliverLoop(deliver, queue, quit, workerDone, map[string]func() (uint64, bool){"": e.consumerAckFloor(cons)})
@@ -481,6 +482,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 			if err := e.reconcileRefusedCount(*id); err != nil {
 				e.log.Printf("refused count not repaired: %v", err)
 			}
+			e.noteJudged(ref.Seq, true)
 			if e.mayAck(pending{}) {
 				_ = m.Ack()
 			} else {
@@ -490,6 +492,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		}
 	}
 	if e.leaseGone.Load() {
+		e.noteJudged(ref.Seq, false)
 		_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
 		return p, false, false
 	}
@@ -500,6 +503,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
 		}
+		e.noteJudged(ref.Seq, false)
 		_ = m.NakWithDelay(time.Second)
 		return p, false, false
 	}
@@ -512,6 +516,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 	}
 	if len(m.Headers().Values(CredentialHeader)) > 0 {
 		// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
+		e.noteJudged(ref.Seq, true) // never refused and never mail, whatever becomes of the delivery
 		e.handleCredential(m)
 		return p, true, false
 	}
@@ -528,6 +533,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 	if !ok {
 		e.dropped.Add(1)
 		e.log.Printf("dropped #%s: %s sender header (claimed user %s)", FormatMsgRef(ref), trust, h.User)
+		e.noteJudged(ref.Seq, true)
 		if e.verdict() == verdictHeld {
 			_ = m.Ack()
 		}
@@ -541,6 +547,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 			if e.refusedHook != nil {
 				e.refusedHook()
 			}
+			e.noteJudged(ref.Seq, recorded)
 			// Recording can take seconds: the lease is checked again right before the ack, and on a loss the
 			// record stays (never taken back) and the message is nak'd: the new holder finds it refused on the
 			// redelivery and acks it without counting again. A handover can overcount by one.
@@ -553,6 +560,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 				_ = m.Nak()
 			}
 		} else {
+			e.noteJudged(ref.Seq, false)
 			_ = m.Nak()
 		}
 		return p, true, false
@@ -571,6 +579,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
 		Kind:   kind.Of(m.Headers().Get(KindHeader))}}
 	e.relayInboundRef(ref, from, trust, via)
+	e.noteJudged(ref.Seq, true)
 	return p, true, true
 }
 
@@ -1859,6 +1868,7 @@ func (e *Endpoint) checkDelivered(ctx context.Context, m jetstream.Msg, seq uint
 // holder gets it, so it is nak'd.
 func (e *Endpoint) refuseMalformedMsg(m jetstream.Msg, seq uint64, class string) {
 	if !e.mayAck(pending{}) {
+		e.noteJudged(seq, false)
 		_ = m.Nak()
 		return
 	}
@@ -1866,6 +1876,7 @@ func (e *Endpoint) refuseMalformedMsg(m jetstream.Msg, seq uint64, class string)
 	if added {
 		e.dropped.Add(1)
 	}
+	e.noteJudged(seq, err == nil)
 	switch {
 	case err != nil && e.cfg.StateDir != "":
 		_ = m.NakWithDelay(time.Second)

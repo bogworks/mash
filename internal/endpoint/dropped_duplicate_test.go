@@ -164,7 +164,7 @@ func TestDedupeRecordsACopyButNotARedelivery(t *testing.T) {
 func TestADamagedDroppedFileVouchesForNothing(t *testing.T) {
 	id := "stream@test"
 	snap := func(droppedID string, damaged bool, seqs ...uint64) refusedSnap {
-		s := refusedSnap{id: id, seqs: map[uint64]bool{}, floor: 10, since: 1, sinceKnown: true,
+		s := refusedSnap{id: id, seqs: map[uint64]bool{}, floor: 10, since: judgedSince{from: 1}, sinceKnown: true,
 			droppedID: droppedID, dropped: map[uint64]bool{}, droppedDamaged: damaged}
 		for _, n := range seqs {
 			s.dropped[n] = true
@@ -227,8 +227,8 @@ func TestUpgradeFloorIsTheLastStoredSequenceNotTheAckFloor(t *testing.T) {
 	if err := e.markJudging(id, func() uint64 { return 2 }); err != nil {
 		t.Fatal(err)
 	}
-	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); !ok || sid != id || since != 7 {
-		t.Fatalf("judged-since %q %d ok=%v: want %q 7", sid, since, ok, id)
+	if j, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); !ok || j.id != id || j.from != 7 {
+		t.Fatalf("judged-since %+v ok=%v: want %q 7", j, ok, id)
 	}
 }
 
@@ -259,8 +259,8 @@ func TestMailAckedBeforeAnUpgradeStaysHiddenWithNoDroppedFile(t *testing.T) {
 	if id, _ := readRefusedSeqs(dp); id == "" {
 		t.Fatal("dropped-duplicate file not created")
 	}
-	if _, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); !ok || since < 1 {
-		t.Fatalf("judged-since floor %d ok=%v: want it raised to at least 1", since, ok)
+	if j, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); !ok || j.from < 1 {
+		t.Fatalf("judged-since floor %d ok=%v: want it raised to at least 1", j.from, ok)
 	}
 	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "after", 0); err != nil { // #2
 		t.Fatal(err)

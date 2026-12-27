@@ -49,11 +49,127 @@ var refusedSeqsKeep = 4096
 // is not a decimal sequence (ParseUint fails and the line is skipped), so an older mash reads the same sequences.
 const refusedSeqsPruned = "pruned "
 
-// judgedSinceFile is the second state file beside the sequences file: one line "<stream id> <floor>". It says from
-// which ack floor the sequences file is a reliable record of every refusal: messages at or below floor were acked
-// before the list was (re)built, so an absence from the list proves nothing about them. Only a sequence above floor,
-// acked by a serve that kept the list, is vouched for as judged and kept (judgedAndKept).
+// judgedSinceFile is the second state file beside the sequences file. Its first line "<stream id> <from>" says from
+// which ack floor the sequences file is a reliable record of every refusal: messages at or below from were acked
+// before the list was (re)built, so an absence from the list proves nothing about them. Another program may receive the
+// same mail and write no list (NoRecords), so serve adds "judged <to>": serve itself judged the mail after from up to
+// to. Lines "judged <from> <to>" are older such ranges. v0.6.6 reads and writes the first line only. Only a sequence in
+// a range, acked by a serve that kept the list, is vouched for as judged and kept (judgedAndKept).
 const judgedSinceFile = "judged-since"
+
+// judgedRangesKeep is how many older ranges the file keeps; the oldest is dropped.
+const judgedRangesKeep = 32
+
+// judgedSince is the judged-since file as read.
+type judgedSince struct {
+	id    string
+	from  uint64
+	two   bool // there is a second line; without it (v0.6.6's file) all mail after from counts
+	to    uint64
+	older [][2]uint64
+}
+
+// covers reports whether the file vouches that serve judged seq.
+func (j judgedSince) covers(seq uint64) bool {
+	if seq > j.from && (!j.two || seq <= j.to) {
+		return true
+	}
+	return slices.ContainsFunc(j.older, func(r [2]uint64) bool { return seq > r[0] && seq <= r[1] })
+}
+
+// judging is what serve holds in memory to raise <to>; guarded by refusedMu. It is zero, and nothing is written, until
+// startJudged: only serve writes what it judged.
+type judging struct {
+	id        string
+	delivered uint64 // the consumer's last delivered stream sequence when serve started
+	highest   uint64 // the highest sequence decided since
+	undecided map[uint64]bool
+	told      bool // a failed write was logged
+}
+
+// startJudged begins serve's record, before its first message. What was delivered before and lies above <to> was not
+// judged by a serve that wrote it down: that gap is left out.
+func (e *Endpoint) startJudged(id string, delivered uint64) {
+	if e.noRecords || e.cfg.StateDir == "" {
+		return
+	}
+	refusedMu.Lock()
+	e.judging = judging{id: id, delivered: delivered, undecided: map[uint64]bool{}}
+	refusedMu.Unlock()
+	e.noteJudged(0, true)
+}
+
+// noteJudged records that seq was decided, or could not be. It is called before a decided message is acked, nak'd or
+// handed on. A failed write leaves <to> too low, which hides and never shows.
+func (e *Endpoint) noteJudged(seq uint64, decided bool) {
+	refusedMu.Lock()
+	g := &e.judging
+	var err error
+	if g.id != "" {
+		if decided {
+			delete(g.undecided, seq)
+			g.highest = max(g.highest, seq)
+		} else {
+			g.undecided[seq] = true
+		}
+		err = e.saveJudgedLocked()
+	}
+	tell := err != nil && !g.told
+	g.told = g.told || err != nil
+	refusedMu.Unlock()
+	if tell {
+		e.log.Printf("what serve has judged could not be recorded: %v", err)
+	}
+}
+
+// saveJudgedLocked brings the file up to what serve knows. It reads the file again and only raises: another process
+// may have written it. The caller holds refusedMu.
+func (e *Endpoint) saveJudgedLocked() error {
+	g := &e.judging
+	dir, err := SpoolDir(e.cfg)
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, judgedSinceFile)
+	j, ok := readJudgedSince(p)
+	if !ok || j.id != g.id {
+		return nil
+	}
+	changed := false
+	switch {
+	case !j.two:
+		j.two, j.to, changed = true, g.delivered, true
+	case g.delivered > j.to:
+		if j.to > j.from {
+			j.older = append(j.older, [2]uint64{j.from, j.to})
+			j.older = j.older[max(0, len(j.older)-judgedRangesKeep):]
+		}
+		j.from, j.to, changed = max(j.from, g.delivered), g.delivered, true
+	}
+	to := g.highest
+	for seq := range g.undecided {
+		if seq > max(j.from, j.to) { // one at or below is in a range already, or never will be
+			to = min(to, seq-1)
+		}
+	}
+	if to > j.to {
+		j.to, changed = to, true
+	}
+	if !changed {
+		return nil
+	}
+	return writeJudgedSince(p, j)
+}
+
+// writeFloorLocked writes the judged-since file after a list was lost: nothing at or below from is vouched for, so
+// the older ranges go. <to> of this stream stays. The caller holds refusedMu.
+func writeFloorLocked(path, id string, from uint64) error {
+	j := judgedSince{id: id, from: from, two: true}
+	if old, ok := readJudgedSince(path); ok && old.id == id {
+		j.from, j.to = max(from, old.from), old.to
+	}
+	return writeJudgedSince(path, j)
+}
 
 // refusedMu serialises the writers of the count and the sequence list, so concurrent arrivals lose no count.
 var refusedMu sync.Mutex
@@ -128,9 +244,9 @@ type refusedSnap struct {
 	// floorFn reads the floor when the reader did not have it and a message needs it (a single read, no cost to a
 	// read that never asks).
 	floorFn func() uint64
-	// since is the ack floor from which the list is reliable (judgedSinceFile); sinceKnown is false when the file is
-	// missing or for another stream than the list, and then nothing counts as judged.
-	since      uint64
+	// since is what serve has judged with the list kept (judgedSinceFile); sinceKnown is false when the file is missing
+	// or for another stream than the list, and then nothing counts as judged.
+	since      judgedSince
 	sinceKnown bool
 	// damaged is set when a line of the sequences file was unreadable: the readable sequences are still listed (has),
 	// but the file proves nothing about mail it does not list, so judgedAndKept is always false.
@@ -147,12 +263,12 @@ type refusedSnap struct {
 }
 
 // judgedAndKept reports whether serve judged the message seq and did not refuse it: the sidecar is valid for this
-// inbox stream (a missing or damaged one cannot say), seq is not in it, and seq is at or below the ack floor (serve
-// acknowledges only what it has judged), and serve did not drop it as a duplicate (droppedSeqsFile: a copy serve acked
+// inbox stream (a missing or damaged one cannot say), seq is not in it, seq is in a range serve recorded as judged,
+// seq is at or below the ack floor, and serve did not drop it as a duplicate (droppedSeqsFile: a copy serve acked
 // without showing it is not a message that was kept). A shell shows an unknown-signer message of that kind whose
 // signer has since left the directory.
 func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
-	if id == nil || s.damaged || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since || s.droppedHides(seq, *id) {
+	if id == nil || s.damaged || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || !s.since.covers(seq) || s.droppedHides(seq, *id) {
 		return false
 	}
 	if s.floor == 0 && s.floorFn != nil {
@@ -161,7 +277,7 @@ func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
 		}
 		if s.refreshFn != nil {
 			fresh := s.refreshFn()
-			return !fresh.damaged && fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since &&
+			return !fresh.damaged && fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && fresh.since.covers(seq) &&
 				!fresh.droppedHides(seq, s.id)
 		}
 		return true
@@ -192,28 +308,58 @@ func (e *Endpoint) refusedSnapshot() refusedSnap {
 	for _, n := range dseqs {
 		snap.dropped[n] = true
 	}
-	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok && sid == id {
-		snap.since, snap.sinceKnown = since, true
+	if j, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok && j.id == id {
+		snap.since, snap.sinceKnown = j, true
 	}
 	return snap
 }
 
-// readJudgedSince reads the judged-since file: the stream id and the floor. ok is false when it is missing or damaged.
-func readJudgedSince(path string) (id string, floor uint64, ok bool) {
+// readJudgedSince reads the judged-since file. ok is false when it is missing or its first line is damaged. Another
+// line that cannot be read vouches for nothing.
+func readJudgedSince(path string) (j judgedSince, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", 0, false
+		return j, false
 	}
-	line, _, _ := strings.Cut(string(b), "\n")
+	line, rest, _ := strings.Cut(string(b), "\n")
 	i := strings.LastIndexByte(line, ' ')
 	if i <= 0 {
-		return "", 0, false
+		return j, false
 	}
 	n, err := strconv.ParseUint(strings.TrimSpace(line[i+1:]), 10, 64)
 	if err != nil {
-		return "", 0, false
+		return j, false
 	}
-	return line[:i], n, true
+	j = judgedSince{id: line[:i], from: n, two: rest != ""}
+	for k, l := range strings.Split(rest, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || f[0] != "judged" {
+			continue
+		}
+		a, err := strconv.ParseUint(f[1], 10, 64)
+		switch {
+		case err != nil:
+		case k == 0 && len(f) == 2:
+			j.to = a
+		case k > 0 && len(f) == 3:
+			if to, err := strconv.ParseUint(f[2], 10, 64); err == nil {
+				j.older = append(j.older, [2]uint64{a, to})
+			}
+		}
+	}
+	return j, true
+}
+
+// writeJudgedSince replaces the judged-since file whole. A variable for tests.
+var writeJudgedSince = func(path string, j judgedSince) error {
+	b := fmt.Sprintf("%s %d\n", j.id, j.from)
+	if j.two {
+		b += fmt.Sprintf("judged %d\n", j.to)
+		for _, r := range j.older {
+			b += fmt.Sprintf("judged %d %d\n", r[0], r[1])
+		}
+	}
+	return replaceFile(path, []byte(b))
 }
 
 // has reports whether the snapshot lists seq as refused for the inbox stream with this identity.
@@ -273,7 +419,7 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 				if info := e.bindInfo.Load(); info != nil {
 					floor = info.State.LastSeq
 				}
-				if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(floor, 10)+"\n")); err != nil {
+				if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, floor); err != nil {
 					return "", err
 				}
 				if err := replaceFile(filepath.Join(dir, RefusedFile), []byte("0\n")); err != nil {
@@ -316,7 +462,7 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	haveFloor := false
 	if _, err := os.Stat(p); err != nil {
 		floorVal, haveFloor = floor(), true
-	} else if sid, _, ok := readJudgedSince(sp); !ok || sid != id {
+	} else if j, ok := readJudgedSince(sp); !ok || j.id != id {
 		floorVal, haveFloor = floor(), true
 	} else if did, _ := readRefusedSeqs(dp); did != id {
 		floorVal, haveFloor = floor(), true
@@ -328,8 +474,8 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if statErr == nil && have != id {
 		return nil // another stream's file: bindRefusals has just replaced it, so this is not reached
 	}
-	sid, since, sinceOK := readJudgedSince(sp)
-	sinceOK = sinceOK && sid == id
+	j, sinceOK := readJudgedSince(sp)
+	sinceOK = sinceOK && j.id == id
 	did, _ := readRefusedSeqs(dp)
 	droppedOK := did == id
 	if statErr == nil && sinceOK && droppedOK {
@@ -342,7 +488,7 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 		floorVal = floor()
 	}
 	if sinceOK {
-		floorVal = max(floorVal, since) // never lower what an earlier start recorded
+		floorVal = max(floorVal, j.from) // never lower what an earlier start recorded
 	}
 	if !droppedOK && statErr == nil {
 		// An older serve's acks may be out of order: anything stored may be a copy it acked, so the floor is the last
@@ -352,7 +498,12 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	// Judged-since first, the files it vouches for after: a crash between leaves a missing file, which the next start
 	// rebuilds. The "list exists, no judged-since" case is therefore never produced by this path, nor by bindRefusalsTo:
 	// it is only a list an older serve wrote, as is a list with no dropped-duplicate file.
-	if err := replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")); err != nil {
+	// A list was lost, so any older ranges go. A known <to> stays; with none the file is one line until startJudged.
+	next := judgedSince{id: id, from: floorVal}
+	if sinceOK {
+		next.two, next.to = j.two, j.to
+	}
+	if err := writeJudgedSince(sp, next); err != nil {
 		return err
 	}
 	if !droppedOK {
@@ -481,7 +632,7 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 		// The list is gone while serve runs (deleted by hand): the file made below is a fresh one, which says nothing of
 		// the mail refused and acked before it. Judged-since goes first, with a floor no lower than anything stored so
 		// far (no network call), so that mail is not vouched for.
-		if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(e.conservativeFloor(seq), 10)+"\n")); err != nil {
+		if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
 			return 0, false, err
 		}
 	}
@@ -656,11 +807,7 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 		if name == droppedSeqsFile {
 			// The file is gone while serve runs (deleted by hand) or is another stream's: the fresh one says nothing of the
 			// copies acked before it. Judged-since goes first, no lower than it is, so those are not vouched for.
-			floor := e.conservativeFloor(seq)
-			if _, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok {
-				floor = max(floor, since)
-			}
-			if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(floor, 10)+"\n")); err != nil {
+			if err := writeFloorLocked(filepath.Join(dir, judgedSinceFile), id, e.conservativeFloor(seq)); err != nil {
 				return err
 			}
 		}

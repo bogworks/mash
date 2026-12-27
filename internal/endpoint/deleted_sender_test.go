@@ -204,11 +204,11 @@ func TestMailAckedBeforeAnUpgradeStaysHiddenWithAListButNoJudgedSince(t *testing
 	ep, _, stop := serveCfg(t, cfg)
 	waitAckFloor(t, ep, 1)
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, _, ok := readJudgedSince(sp); ok {
+		if _, ok := readJudgedSince(sp); ok {
 			break
 		}
 	}
-	if _, _, ok := readJudgedSince(sp); !ok {
+	if _, ok := readJudgedSince(sp); !ok {
 		t.Fatal("judged-since not written")
 	}
 	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "after", 0); err != nil { // #2, after the new serve judged
