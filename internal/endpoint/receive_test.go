@@ -477,6 +477,7 @@ func TestReceive(t *testing.T) {
 		for range 5 {
 			seqs = append(seqs, g.send("mail"))
 		}
+		g.counted(seqs[4])
 		p := g.hold()
 		first, err := p.r.Fetch(ctxFor(t, 10*time.Second), 3)
 		if err != nil || len(first) != 3 {
@@ -519,7 +520,8 @@ func TestReceive(t *testing.T) {
 
 	// 8: the most the server has out at once.
 	t.Run("limit", func(t *testing.T) {
-		t.Parallel()
+		// Not parallel, for the time mash itself uses: at 200 ms, a thousand mails are 5000 messages a second.
+		setVar(t, &receiveWorking, 10*time.Second)
 		g := newRig(t, 0)
 		max := g.info().Config.MaxAckPending
 		subj := taddr("a").MailSubject()
@@ -542,11 +544,12 @@ func TestReceive(t *testing.T) {
 			return fmt.Sprintf("NumAckPending %d, NumPending %d, Delivered stream %d consumer %d",
 				ci.NumAckPending, ci.NumPending, ci.Delivered.Stream, ci.Delivered.Consumer)
 		}
-		ctx, cancel := context.WithCancel(ctxFor(t, 2*time.Minute)) // about a second; a loaded machine needs more
+		// About a second with free processors, a minute on a crowded machine: it fails when no mail comes any more.
+		ctx, cancel := context.WithCancel(ctxFor(t, 5*time.Minute))
 		defer cancel()
 		// Beside the Fetch, watch how many mails are in, and end it early when no more come.
 		var hundreds []string // when each 100 was in
-		var stall, server string
+		var stall, server, stacks string
 		done, watched := make(chan struct{}), make(chan struct{})
 		start := time.Now()
 		go func() {
@@ -568,8 +571,11 @@ func TestReceive(t *testing.T) {
 				}
 				if n > seen {
 					seen, last = n, time.Now()
-				} else if !over && n < max && time.Since(last) > 15*time.Second {
-					stall, server = ", no new mail for 15 s", counts() // read before the cancel
+				} else if !over && n < max && time.Since(last) > 30*time.Second {
+					stall, server = ", no new mail for 30 s", counts() // both read before the cancel
+					// The server runs in this process: its goroutines are among these.
+					b := make([]byte, 4<<20)
+					stacks = "\n\n" + string(b[:runtime.Stack(b, true)])
 					cancel()
 					return
 				}
@@ -585,7 +591,7 @@ func TestReceive(t *testing.T) {
 		line := fmt.Sprintf("Fetch: %d, %v%s, after %s; %s; server: %s",
 			len(got), err, stall, took.Round(time.Millisecond), strings.Join(hundreds, ", "), server)
 		if stall != "" || err != nil || len(got) != max {
-			t.Fatal(line)
+			t.Fatal(line + stacks)
 		}
 		if took > 20*time.Second {
 			t.Log(line)
