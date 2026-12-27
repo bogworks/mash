@@ -1174,6 +1174,11 @@ func (a ackSpy) Ack() error { a.n.Add(1); return a.Msg.Ack() }
 
 // A goroutine of the receiver that Stop no longer waits for does not acknowledge for a name given back.
 func TestReceiveNoAckAfterDropName(t *testing.T) {
+	t.Run("given back", func(t *testing.T) { noAckAfterDropName(t, false) })
+	t.Run("taken again", func(t *testing.T) { noAckAfterDropName(t, true) })
+}
+
+func noAckAfterDropName(t *testing.T, again bool) {
 	setVar(t, &receiveWorking, time.Hour)
 	setVar(t, &receiveRetry, time.Hour)
 	setVar(t, &LeaseWatchEvery, time.Hour)
@@ -1209,13 +1214,20 @@ func TestReceiveNoAckAfterDropName(t *testing.T) {
 	}
 	untilWithin(t, 5*time.Second, "the line about the copy held", func() bool { return l.stuck.Load() > 0 }, nil)
 	within(t, receiveStopWait+5*time.Second, "DropName", p.ep.DropName)
+	if again {
+		within(t, 10*time.Second, "TakeName", func() {
+			if err := p.ep.TakeName(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	free()
 	p.r.wg.Wait()
 	if n := acks.Load(); n != 0 {
 		t.Errorf("%d acknowledgements after DropName", n)
 	}
-	if p.ep.mayAck(pending{}) {
-		t.Error("an endpoint that gave its name back may acknowledge")
+	if got := p.ep.mayAck(pending{}); got != again {
+		t.Errorf("mayAck = %v, want %v", got, again)
 	}
 }
 

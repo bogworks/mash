@@ -589,8 +589,8 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 				en.msg = m
 			}
 			r.mu.Unlock()
-			if done && e.mayAck(pending{}) {
-				_ = m.Ack()
+			if done {
+				r.ackDone(pending{}, m)
 			}
 			return false
 		}
@@ -678,6 +678,19 @@ func (r *Receiver) nameHeld(ctx context.Context) bool {
 	return false
 }
 
+// ackDone acknowledges a delivery of mail that is done with, unless r has ended or its lease is no longer the one held.
+func (r *Receiver) ackDone(p pending, m interface{ Ack() error }) {
+	if !r.e.mayAck(p) {
+		return
+	}
+	r.mu.Lock()
+	ended := r.failedLocked() != nil
+	r.mu.Unlock()
+	if _, _, _, ok := r.startedFor(); ok && !ended {
+		_ = m.Ack()
+	}
+}
+
 // take hands out the oldest waiting mail. With none it is nil; blocked: mail waits, but the name is not confirmed held.
 func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err error) {
 	for {
@@ -710,9 +723,7 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 			go func() { // the log line first, then the ack; the caller does not wait for a log that blocks
 				defer r.wg.Done()
 				_ = r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
-				if r.e.mayAck(p) {
-					_ = p.msg.Ack()
-				}
+				r.ackDone(p, p.msg)
 			}()
 			continue
 		}
