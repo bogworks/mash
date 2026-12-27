@@ -243,6 +243,16 @@ func TestReceiveFetchRefusedHandedBack(t *testing.T) {
 	}
 }
 
+// counted waits until the server has sent seq or counts it and all before it as still to be sent, which can be after the
+// publish was acknowledged. None of those may have been dropped unsent.
+func (g *rig) counted(seq uint64) {
+	g.t.Helper()
+	untilWithin(g.t, 10*time.Second, "the mail counted", func() bool {
+		ci := g.info()
+		return ci.Delivered.Stream+ci.NumPending >= seq
+	}, nil)
+}
+
 // A credential delivery that cannot be taken is handed back for ever: Fetch does not wait for it.
 func TestReceiveFetchCredentialHandedBack(t *testing.T) {
 	setVar(t, &credentialRetryDelay, 200*time.Millisecond)
@@ -266,7 +276,7 @@ func TestReceiveFetchCredentialHandedBack(t *testing.T) {
 	}
 	fetch(0)
 	fetch(0)
-	g.send("beside")
+	g.counted(g.send("beside"))
 	if got := fetch(1); string(got[0].Mail.Body) != "beside" {
 		t.Fatalf("Fetch: %q", got[0].Mail.Body)
 	}

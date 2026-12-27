@@ -218,7 +218,13 @@ func TestReceiveCredentialFoundByTheLookRetried(t *testing.T) {
 		untilWithin(t, 10*time.Second, "the renewal read again",
 			func() bool { return reads.Load() >= want }, p.log.String)
 	}
-	readAgain(2) // a look that saw all the mail has ended
+	readAgain(2)
+	// The first look may have begun before the last mail was sent: wait for the one that read it, and for the counting.
+	untilWithin(t, 10*time.Second, "a look to the end", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.looked == renewal+more && !p.r.looking && after.Load() >= more
+	}, p.log.String)
 	after.Store(0)
 	readAgain(3)
 	if n := after.Load(); n != 0 {
@@ -479,13 +485,15 @@ func TestReceiveFetchPastAnUncheckedMail(t *testing.T) {
 			failing, reads := failReads(t, tkey("b"))
 			forget(p.ep, tkey("b"), identity(t, g.f.creds["b"]).User)
 			seq := g.send("unchecked")
-			want := 0
+			last, want := seq, 0
 			if good { // from a itself, whose record is at hand
-				if _, err := p.ep.Send(context.Background(), tdot("a"), "good", 0); err != nil {
+				var err error
+				if last, err = p.ep.Send(context.Background(), tdot("a"), "good", 0); err != nil {
 					t.Fatal(err)
 				}
 				want = 1
 			}
+			g.counted(last)
 			for i := range 2 { // and again, with the mail aside by then
 				start := time.Now()
 				got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10)

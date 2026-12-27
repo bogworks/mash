@@ -85,6 +85,7 @@ func dropNotNoted(t *testing.T, stuck bool) {
 	}
 	// Fetch does not wait for the copy, and other mail comes through.
 	seq := g.send("other")
+	g.counted(seq)
 	start := time.Now()
 	got, err := p.r.Fetch(ctxFor(t, 30*time.Second), 10)
 	if err != nil || len(got) != 1 || got[0].Mail.Seq != seq || time.Since(start) > 10*time.Second {
