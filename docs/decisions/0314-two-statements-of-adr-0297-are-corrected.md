@@ -35,7 +35,7 @@ Chosen: A. What holds:
   key that the account revokes, with one exception: a `--public-key` run beside its own rotation marker, whose supplied
   key is refused with such a record, has a hint that moves the marker aside and then makes a new key with
   `mash key create`.
-* A key that the account does not revoke has a hint with such a record. For a staged key it moves the file aside; a
+  A key that the account does not revoke has a hint with such a record. For a staged key it moves the file aside; a
   `create` that cannot read the endpoint's record names itself instead. For a `--public-key` key it makes another key with
   `mash key create`, or for a `create` of an endpoint that has that key already it is the `reissue`.
 
