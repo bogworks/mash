@@ -182,6 +182,9 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 //
 // While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
 // without a deadline gets the configuration's call_timeout, or 15 seconds.
+//
+// When the mailbox is deleted and made again while a confirm is on its way, a new mail can be lost: the server knows a
+// mail by its number only, and the numbers start again.
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.
