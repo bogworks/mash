@@ -635,7 +635,8 @@ func (e *damagedEntryError) Error() string {
 
 // CheckIssuedRoom returns a *NoRoomError when RecordIssuedChecked would refuse publicKey with it, for a caller that
 // must do something else first. RecordIssuedChecked asks again, inside the write. A history that no command can use
-// already is not refused: another entry changes nothing for that key.
+// already is not refused for want of room: another entry changes nothing for that key. It is an error when the write
+// would fail on what it reads of the key (writeReads).
 func (a *Admin) CheckIssuedRoom(ctx context.Context, publicKey string) error {
 	t, found, err := a.IssuedHistoryByKey(ctx, publicKey)
 	var bad *MalformedIssuedAtError
@@ -643,13 +644,26 @@ func (a *Admin) CheckIssuedRoom(ctx context.Context, publicKey string) error {
 	var damaged *damagedEntryError
 	switch {
 	case errors.As(err, &bad), errors.As(err, &incomplete), errors.As(err, &damaged), errors.Is(err, ErrNotPlain):
-		return nil
+		return a.writeReads(ctx, publicKey)
 	case err != nil:
 		return err
 	case found && t.NextUnprovable:
 		return &NoRoomError{Key: publicKey, Limit: t.Limit}
 	}
 	return nil
+}
+
+// writeReads reads publicKey's issue record as casIssued does before its write, and returns the error that would stop
+// the write: the newest signed entry cannot be decoded, or it has no max_issued_at and the history that carriedMax
+// then reads holds a damaged entry. It writes nothing.
+func (a *Admin) writeReads(ctx context.Context, publicKey string) error {
+	cur, _, newest, _, err := a.signedIssued(ctx, publicKey)
+	if err != nil {
+		return err
+	}
+	// The time of the entry to come does not change what is read; one that is no time would skip the reading.
+	_, err = a.carriedMax(ctx, publicKey, cur, newest, a.now().UTC().Format(time.RFC3339))
+	return err
 }
 
 // historyProvable reports whether the revisions retained of a key (their stream sequences) can be shown to be all it
