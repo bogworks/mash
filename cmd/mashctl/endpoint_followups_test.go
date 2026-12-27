@@ -147,6 +147,70 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			if code != 0 || !gone(t, out+".pending") {
 				t.Fatalf("after the hints: %d %q", code, se)
 			}
+			if user := userOf(t, h, a); !epOutHolds(out, a, out != h.creds(a), user) {
+				t.Fatalf("%s does not hold the directory's key %s", out, user)
+			}
+		})
+	}
+}
+
+// A .pending file that cannot be looked at is not taken for a gone one: the failure says so, and the hint is the same
+// command, which leads to an end once the folder can be read.
+func TestEndpointPendingFileThatCannotBeLookedAtIsNotGone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks into any folder")
+	}
+	for _, c := range []string{"create", "reissue", "reissue-public-key"} {
+		t.Run(c, func(t *testing.T) {
+			h, _, _ := keptEnv(t)
+			a := ad("nolook")
+			dir := filepath.Join(t.TempDir(), "o")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "n.join")
+			verb, supplied, _ := strings.Cut(c, "-")
+			args := []string{"endpoint", verb, a.String(), "--out", out}
+			if supplied != "" {
+				_, file, _ := epKey(t, t.TempDir(), "p")
+				args = append(args, "--public-key", file)
+			}
+			chmod := func(mode os.FileMode) {
+				if err := os.Chmod(dir, mode); err != nil {
+					t.Error(err)
+				}
+			}
+			spoil := func() {
+				mustWrite(t, out, []byte("not creds\n"))
+				chmod(0o600) // no search permission: Lstat of a file in it fails, and not with "does not exist"
+			}
+			if verb == "create" {
+				epAfterWrite = spoil
+			} else {
+				h.seed(a)
+				epBeforeVerify = spoil
+			}
+			t.Cleanup(func() { epBeforeVerify, epAfterWrite = nil, nil; chmod(0o700) })
+			so, se, code := h.run(args...)
+			epBeforeVerify, epAfterWrite = nil, nil
+			chmod(0o700)
+			want := "endpoint " + a.String() + " was " + strings.TrimSuffix(verb, "e") + "ed, but " + out + ", read back, does not hold its key, and " +
+				out + ".pending cannot be looked at: permission denied"
+			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if hint := hintLine(t, se); hint != "mashctl "+strings.Join(args, " ") {
+				t.Fatalf("hint %q", hint)
+			}
+			for range 3 {
+				_, se, code = followHint(t, h, hintLine(t, se))
+				if code == 0 {
+					break
+				}
+			}
+			if code != 0 || !gone(t, out+".pending") || !epOutHolds(out, a, true, userOf(t, h, a)) {
+				t.Fatalf("after the hints: %d %q", code, se)
+			}
 		})
 	}
 }

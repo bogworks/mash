@@ -757,7 +757,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// unverified is the command after a run whose output, read back, does not hold its key. With the .pending file of a
 	// key made here gone, that key's seed is gone too and the endpoint is recorded with it: only a reissue goes on.
 	unverified := func() string {
-		if _, lerr := os.Lstat(t.outPath + ".pending"); lerr != nil && t.makeKey {
+		if _, lerr := os.Lstat(t.outPath + ".pending"); errors.Is(lerr, fs.ErrNotExist) && t.makeKey {
 			return t.reissueOut
 		}
 		return t.again
