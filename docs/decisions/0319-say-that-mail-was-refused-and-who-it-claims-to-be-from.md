@@ -42,6 +42,8 @@ Chosen option: "Name the claimed sender, marked as a claim".
 * Good, because a reissue no longer loses mail without a word.
 * Bad, because anyone who can send to an endpoint can put any address in the claim.
 * Bad, because a session that stays idle is not told until it runs again.
+* Bad, because a message refused after a higher-numbered one was already announced gets no notice. It is still counted
+  by `mash status` and stands in the inbox.
 
 ### Confirmation
 
