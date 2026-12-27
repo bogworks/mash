@@ -432,6 +432,55 @@ func TestHoldFailures(t *testing.T) {
 	}
 }
 
+// A context that ends while the connection is up says nothing of the server: no kind, as with Who and Ask.
+func TestHoldContextEndsOnAHealthyServer(t *testing.T) {
+	for _, tc := range []struct{ name, at string }{
+		{"taking the name", "$KV." + store.LeaseBucket + "."},
+		{"starting the service", "SUB $SRV.PING"},
+	} {
+		for _, how := range []string{"deadline", "cancel", "call_timeout"} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
+				d := start(t, testenv.Options{})
+				a, _ := d.add(t, alice)
+				addr, stalled, release := gated(t, d.env.URL, tc.at)
+				a.Servers = []string{addr}
+				if how == "call_timeout" {
+					a.callTimeout = time.Second
+				}
+				e := openOK(t, a)
+				t.Cleanup(release) // before Close
+				ctx, want := context.Background(), context.DeadlineExceeded
+				switch how {
+				case "deadline":
+					ctx = within(t, time.Second)
+				case "cancel":
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					t.Cleanup(cancel)
+					want = context.Canceled
+					go func() {
+						<-stalled
+						cancel()
+					}()
+				}
+				err := holdFails(t, e, ctx, nil)
+				select {
+				case <-stalled:
+				default:
+					t.Fatal("Hold did not stall")
+				}
+				says := "mash: the context ended while Hold took the name: " + want.Error()
+				if !errors.Is(err, want) || err.Error() != says {
+					t.Errorf("%q, want %q", err, says)
+				}
+				wantKind(t, e.holding(), ErrNotHeld)
+				release()
+				noneAbandoned(t)
+			})
+		}
+	}
+}
+
 // A context that has ended is an error every time, also while the name is held, and the name stays held.
 func TestHoldWithAnEndedContext(t *testing.T) {
 	d := start(t, testenv.Options{})

@@ -184,13 +184,17 @@ func (e *Endpoint) holdError(ctx context.Context, err error) error {
 	if cause := errors.Unwrap(err); cause != nil && strings.HasPrefix(err.Error(), "mash: lease") {
 		err = fmt.Errorf("taking the name: %w", cause)
 	}
-	// The service starts under a context of its own, so its error does not say that ctx ended, or how: only ctx's error
-	// is wrapped, or a deadline would pass for a cancel too.
-	if end := ctx.Err(); end != nil && !errors.Is(err, end) {
-		err = fmt.Errorf("the context ended while Hold took the name: %w (%v)", end, err)
-	}
+	end := ctx.Err()
 	if e.ep.Down() { // not the NATS client: that could wait for its lock
+		if end != nil && !errors.Is(err, end) {
+			err = fmt.Errorf("the context ended while Hold took the name: %w (%v)", end, err)
+		}
 		return e.downDuring(err)
+	}
+	// With the connection up, a context that ended says nothing of the server. Only its own error is wrapped: the
+	// service starts under a context of its own, so err may be a cancel where ctx had a deadline.
+	if end != nil {
+		return &apiError{text: "mash: the context ended while Hold took the name: " + end.Error(), cause: end}
 	}
 	return apiErr(err)
 }
