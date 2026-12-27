@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -84,6 +85,38 @@ func AcquireLockHandle(ctx context.Context, a *Admin, name string) (*LockHandle,
 		return nil, err
 	}
 	return &LockHandle{l: l}, nil
+}
+
+// AcquireRefreshedHandle is AcquireLockHandle for a lock that is extended while it is held.
+func AcquireRefreshedHandle(ctx context.Context, a *Admin, name string) (*LockHandle, error) {
+	l, err := a.lockRefreshed(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return &LockHandle{l: l}, nil
+}
+
+// Bound is the lock's bound.
+func (h *LockHandle) Bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	return h.l.bound(ctx)
+}
+
+// Refresh extends the lock once, as its background task does.
+func (h *LockHandle) Refresh() { h.l.refreshOnce() }
+
+// Owner is the owner the lock writes.
+func (h *LockHandle) Owner() string { return h.l.owner }
+
+// SkipRev makes the lock hold a revision newer than any stored one.
+func (h *LockHandle) SkipRev() { h.l.rev += 1000 }
+
+// FailReads makes every read of the lock's key fail.
+func (h *LockHandle) FailReads() { h.l.kv = noReads{h.l.kv} }
+
+type noReads struct{ jetstream.KeyValue }
+
+func (noReads) Get(context.Context, string) (jetstream.KeyValueEntry, error) {
+	return nil, errors.New("the read failed")
 }
 
 // Check is the lock's check.

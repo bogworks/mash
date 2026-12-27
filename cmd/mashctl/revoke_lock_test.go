@@ -247,6 +247,77 @@ func TestEndpointReissueResumedLosesTheLockBeforeThePush(t *testing.T) {
 	}
 }
 
+// loseLockInPush makes the nth revocation lose the name lock of addr to another administrator and then wait, as one does
+// whose servers do not answer.
+func (w againWorld) loseLockInPush(addr sap.Address, nth int) (free func(), taken *bool) {
+	w.t.Helper()
+	kv := partialKV(w.t, w.confWorld, store.LeaseBucket)
+	key := "limits-lock." + addr.Flat()
+	taken = new(bool)
+	count := 0
+	prev := revokeUsers
+	w.t.Cleanup(func() { revokeUsers = prev })
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time, check func(context.Context) error) (int, error) {
+		if count++; count != nth {
+			return prev(ctx, cfg, env, n, users, out, at, check)
+		}
+		v := `{"owner":"other","until":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+		_, err := kv.Put(w.ctx, key, []byte(v))
+		*taken = err == nil
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	return func() {
+		if err := kv.Delete(w.ctx, key); err != nil {
+			w.t.Error(err)
+		}
+	}, taken
+}
+
+// The lock is lost while the revocation of the current key is running: the message does not say whether it is cancelled.
+func TestEndpointDeleteLosesTheLockDuringThePush(t *testing.T) {
+	for _, earlier := range []bool{false, true} {
+		t.Run(map[bool]string{false: "one key", true: "after an earlier key"}[earlier], func(t *testing.T) {
+			w := newAgainWorld(t)
+			w.do("endpoint", "create", againAlice)
+			nth, said := 1, ""
+			if earlier {
+				old := w.key(againAlice)
+				w.do("endpoint", "reissue", againAlice)
+				w.setRevocation(old, 0)
+				nth, said = 2, "an earlier key was cancelled; "
+			}
+			free, taken := w.loseLockInPush(againAddr(t, againAlice), nth)
+			r := w.run("endpoint", "delete", againAlice, "--yes")
+			lostLockRun(t, r, *taken, "the lock of "+againAlice+" was lost; "+said+"this run could not confirm that the current key is cancelled; "+
+				"the delete stays pending until it is run again hint: mashctl endpoint delete "+againAlice)
+			w.key(againAlice) // the directory record is still there
+			free()
+			w.do("endpoint", "delete", againAlice, "--yes")
+		})
+	}
+}
+
+// The lock is lost while the revocation is on its way to the servers: they may have it. The lock is extended, and so found
+// lost, after 10 seconds.
+func TestEndpointRenewLosesTheLockDuringThePush(t *testing.T) {
+	m := newRenewTwoMachines(t)
+	kv := partialKV(t, m.w, store.LeaseBucket)
+	taken := false
+	prev := revokeUsersAt
+	t.Cleanup(func() { revokeUsersAt = prev })
+	revokeUsersAt = func(ctx context.Context, _ config.Config, _ func(string) string, _ int, _ map[string]time.Time, _ io.Writer, _ func(context.Context) error) (int, error) {
+		v := `{"owner":"other","until":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+		_, err := kv.Put(ctx, "limits-lock."+m.addr.Flat(), []byte(v))
+		taken = err == nil
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	r := m.w.run("endpoint", "renew", againAlice)
+	lostLockRun(t, r, taken, againAlice+" uses the new credential, but this run could not confirm that the old one is cancelled: "+
+		"the lock was lost or is about to expire; run the same command again hint: mashctl endpoint renew "+againAlice)
+}
+
 func TestEndpointRenewLosesTheLockBeforeThePush(t *testing.T) {
 	m := newRenewTwoMachines(t)
 	free, taken := againWorld{confWorld: m.w}.takeLockDuringReads(m.addr, 1)

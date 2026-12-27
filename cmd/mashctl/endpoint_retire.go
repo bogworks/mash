@@ -580,8 +580,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, notAll(!admin.IsRefusal(err))
 		}
 		if err != nil {
-			if errors.Is(revokeErr, admin.ErrLockLost) { // checked right before the push: nothing was pushed
-				msg := revokeErr.Error() + "; " + lostLockNotCancelled
+			if revokeErr != nil && errors.Is(err, admin.ErrLockLost) {
+				msg := revokeErr.Error() + "; " + lostLockNotCancelled // checked right before the push: nothing was pushed
+				if !errors.Is(revokeErr, admin.ErrLockLost) {          // lost during the revocation: servers may have it
+					msg = "the lock of " + name + " was lost; " + lostLockNotConfirmed
+				}
 				// The marker of an earlier run stays, and so does this run's when it could not be deleted without the lock.
 				if stopped || !admin.IsRefusal(err) {
 					msg += "; the delete stays pending until it is run again"
@@ -675,9 +678,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 // have cancelled it since, so it says only what this run did not do.
 const lostLockNotCancelled = "this run did not cancel the current key"
 
+// lostLockNotConfirmed is what it says when the lock was lost while the revocation was running.
+const lostLockNotConfirmed = "this run could not confirm that the current key is cancelled"
+
 // trueKeysMsg is msg, a refusal, made true for a delete that has cancelled so many earlier keys, or that finishes one
 // that was stopped: that one may have cancelled the current key already, so nothing says that it is still valid.
-// lostLockNotCancelled gets the earlier keys that were cancelled put before it.
+// lostLockNotCancelled and lostLockNotConfirmed get the earlier keys that were cancelled put before them.
 func trueKeysMsg(msg string, stopped bool, cancelled int) string {
 	if cancelled == 0 {
 		if stopped {
@@ -690,7 +696,9 @@ func trueKeysMsg(msg string, stopped bool, cancelled int) string {
 	if !stopped {
 		keys += "; the current key is still valid"
 	}
-	return strings.NewReplacer(ctl.NotRevoked, keys, lostLockNotCancelled, only+"; "+lostLockNotCancelled, "nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only).Replace(msg)
+	return strings.NewReplacer(ctl.NotRevoked, keys, lostLockNotCancelled, only+"; "+lostLockNotCancelled,
+		lostLockNotConfirmed, strings.TrimPrefix(only, "only ")+"; "+lostLockNotConfirmed,
+		"nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only).Replace(msg)
 }
 
 // credsToMove says whether delete has a creds file to set aside (or to refuse) at path, or the staged copy of one.

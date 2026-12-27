@@ -402,6 +402,9 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 			if errors.Is(err, admin.ErrLockLost) { // the directory may name another key by now
 				return fmt.Errorf("enroll: this run did not cancel the old key %s...: %w", short(old), err)
 			}
+			if err != nil && errors.Is(context.Cause(ctx), admin.ErrLockLost) { // it may name another here too
+				return fmt.Errorf("enroll: this run could not confirm that the old key %s... is cancelled: %w", short(old), err)
+			}
 			if err != nil {
 				return fmt.Errorf("enroll: this run could not confirm that the old key %s... is cancelled; the directory still names it: %w", short(old), err)
 			}
