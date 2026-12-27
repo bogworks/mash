@@ -40,7 +40,8 @@ type Options struct {
 	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
 	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
-	// file beside it (<path>.lock) that stays. The package writes no other file.
+	// file beside it (<path>.lock) that stays. When the path is a link, the file it points to is replaced, and has its
+	// lock file beside it too. The package writes no other file.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -174,7 +175,8 @@ func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receiv
 // cannot be checked, for example because its sender cannot be looked up, is left out: it is tried again by itself,
 // Options.Log gets its number (at most one line a minute for each sender), and it comes with a later call once it can
 // be checked. Mail
-// that a program held when it was killed can take 30 seconds to be waiting again. A context without a deadline gets the
+// that a program held when it was killed can take 30 seconds to be waiting again. Fetch waits for it, so it can end with
+// the error of its context although nothing else waits. A context without a deadline gets the
 // configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name or the Endpoint is
 // gone it can be called again.
 func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
