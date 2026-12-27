@@ -214,7 +214,8 @@ func TestAnExtensionWithoutAnAnswer(t *testing.T) {
 	} {
 		for _, by := range []string{"refresh", "check"} {
 			t.Run(c.name+"/"+by, func(t *testing.T) {
-				quickLocks(t, longWait)
+				t.Cleanup(admin.SetLockTiming(expiryTTL, longWait, fastPoll))
+				t.Cleanup(admin.SetLockSafety(expirySafety))
 				t.Cleanup(admin.SetLockRefresh(time.Hour)) // only when the test says so
 				_, a, js := setup(t)
 				name := ep(t, "alpha").Flat()
@@ -241,7 +242,13 @@ func TestAnExtensionWithoutAnAnswer(t *testing.T) {
 				if err := l.Check(context.Background()); c.held && err != nil || !c.held && !errors.Is(err, admin.ErrLockLost) {
 					t.Errorf("check: %v", err)
 				}
-				if c.held {
+				if c.held { // the entry's own time counts from now on, which is later than the first deadline
+					if err := step(ctx, expiryTTL); err != nil {
+						t.Errorf("the operation past the first deadline: %v, %v", err, context.Cause(ctx))
+					}
+					if err := l.Check(ctx); err != nil {
+						t.Errorf("check past the first deadline: %v", err)
+					}
 					l.Refresh()
 					if err := l.Check(ctx); err != nil {
 						t.Errorf("check after the next refresh: %v", err)

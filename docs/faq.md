@@ -74,7 +74,7 @@ The plugin's launcher downloads and verifies binaries for Linux and macOS, on am
 
 ## How big can a message be?
 
-1 MiB including headers, or the server's `max_payload` when that is smaller. mash checks the size locally and refuses before publishing. Mail is text; put large content in a file and send the path ([ADR 0037](decisions/0037-mail-carries-text-files-travel-by-reference.md)). A program that writes its own NATS messages has one more limit: mash refuses a message with more than 44 headers (a few more when the recipient's address is long). mash itself uses fewer than 10. There is no broadcast: one recipient per message.
+1 MiB including headers, or the server's `max_payload` when that is smaller. mash checks the size locally and refuses before publishing. Mail is text; put large content in a file and send the path ([ADR 0037](decisions/0037-mail-carries-text-files-travel-by-reference.md)). A program that writes its own NATS messages has one more limit: mash refuses a message with more than about 44 headers (a few more when the recipient's address is long). mash itself uses fewer than 10. There is no broadcast: one recipient per message.
 
 ## Is a digest the same as the model having read the mail?
 

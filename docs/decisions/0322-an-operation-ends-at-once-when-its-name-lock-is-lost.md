@@ -49,14 +49,19 @@ A revocation that is cut off like this may have reached some servers or all of t
 could not confirm that the old key is cancelled. Only when the check before the revocation refused does it say that this
 run did not cancel it.
 
+Under a policy, `reissue` and the delete of an endpoint that is already deleted report the interrupted push itself, without
+the lost lock. No release has policies switched on.
+
 ### Consequences
 
-* Good, because the first command stops within 10 seconds of the loss.
+* Good, because the first command stops within 10 seconds of the loss. Only a read of the servers that is under way then may
+  go on for up to 5 seconds more; it changes nothing.
 * Good, because running a command again after a lost answer is no longer needed.
 * Bad, because a revocation that is cut off has to be confirmed by running the command again.
 
 ### Confirmation
 
+`TestPushStopsWhenTheContextIsCancelled` in `internal/apply`: a running push ends with its context.
 `internal/admin/lock_refresh_test.go`: a revocation ends when the lock is lost; two administrators never both pass the
 check; a step that hangs does not keep the lock; an entry is taken as an own extension only when it is newer and has the
 own owner. The messages: `TestReissueLosesTheLockDuringTheRevocation` in `internal/enroll` and

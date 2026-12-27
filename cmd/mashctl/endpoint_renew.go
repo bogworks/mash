@@ -997,7 +997,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		// l.Check is the last step before the push: a lost lock pushes nothing.
 		err := push(ctx, []string{res.pub}, at, l.Check)
 		switch {
-		case errors.Is(err, admin.ErrLockLost), err != nil && cut():
+		case !policyRenewCancelled(err) && (errors.Is(err, admin.ErrLockLost) || err != nil && cut()):
 			return 0, unread(err)
 		case err != nil:
 			return 0, policyRenewError(addr, err, operatorKeyFile(r.cfg, r.env), again)
