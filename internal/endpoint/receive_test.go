@@ -1332,3 +1332,58 @@ func TestReceiveGapWhileHeld(t *testing.T) {
 	}, nil)
 	g.confirm(p, g.next(p, g.send("more")))
 }
+
+// A try that sticks holds Confirm only until the name is lost or receiving stops.
+func TestReceiveConfirmStuckTry(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+
+	t.Run("name lost", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p, l := g.holdStuck()
+		m := g.next(p, g.send("one"))
+		l.blocked.Store(true)
+		g.freeName()
+		q := g.open(g.f.e.URL)
+		if err := q.ep.TakeName(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * leaseConfirmFor) // the first's last look is out of date
+		within(t, 3*time.Second, "Confirm", func() {
+			wantLostHere(t, "Confirm", p.r.Confirm(ctxFor(t, 10*time.Second), m))
+		})
+		untilWithin(t, 5*time.Second, "the line held", func() bool { return l.stuck.Load() > 0 }, nil)
+	})
+
+	t.Run("stopped", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, 0)
+		p := g.hold()
+		m := g.next(p, g.send("one"))
+		p.ep.live.mu.Lock() // the try cannot ask whether the name is held
+		var opened sync.Once
+		open := func() { opened.Do(p.ep.live.mu.Unlock) }
+		t.Cleanup(open)
+		got := make(chan error, 1)
+		go func() { got <- p.r.Confirm(ctxFor(t, 20*time.Second), m) }()
+		untilWithin(t, 5*time.Second, "a try under way", func() bool {
+			p.r.mu.Lock()
+			defer p.r.mu.Unlock()
+			return p.r.settling == 1
+		}, nil)
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); p.r.Stop() }()
+		select {
+		case err := <-got:
+			if !errors.Is(err, errReceiverStopped) {
+				t.Errorf("Confirm: %v, want %v", err, errReceiverStopped)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("Confirm did not return after Stop")
+		}
+		open()
+		<-stopped
+	})
+}

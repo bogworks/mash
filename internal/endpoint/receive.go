@@ -892,6 +892,10 @@ func (r *Receiver) Confirm(ctx context.Context, m *Received) error {
 			last = err
 		case <-ctx.Done():
 			return unconfirmed()
+		case <-r.loss.done: // the try may be stuck in the log line about the loss
+			return r.endedDuring(m)
+		case <-r.ctx.Done():
+			return r.endedDuring(m)
 		}
 		select {
 		case <-ctx.Done():
@@ -899,6 +903,16 @@ func (r *Receiver) Confirm(ctx context.Context, m *Received) error {
 		case <-time.After(receivePoll):
 		}
 	}
+}
+
+// endedDuring is what Confirm returns when the receiver ends while a try is under way: nil when m is confirmed.
+func (r *Receiver) endedDuring(m *Received) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m.en.done {
+		return nil
+	}
+	return cmp.Or(r.failedLocked(), errReceiverStopped)
 }
 
 // confirmTry is one acknowledgement of msg. It does not end with the caller, so a late answer still counts.
