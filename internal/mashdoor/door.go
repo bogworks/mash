@@ -36,6 +36,7 @@ type Core interface {
 	SendDetailed(ctx context.Context, to, text string, o endpoint.SendOptions) (endpoint.SendResult, error)
 	DiscoverRecipient(ctx context.Context, arg string) (string, error)
 	Prompt(ctx context.Context, subject, text string, out io.Writer) error
+	ClientState() (up bool, reconnects uint64)
 	AdoptLaunchInstance(ctx context.Context) error
 	Refresh(ctx context.Context) error
 	Who() []endpoint.Presence
