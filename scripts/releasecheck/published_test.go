@@ -46,14 +46,17 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		setAssets(t, f, nil)
+		// Made-up hashes: a real build of x would download the Go it declares.
+		hashes := map[release.Binary]string{}
+		for _, b := range release.Binaries() {
+			hashes[b] = shaOf(b.AssetName())
+		}
+		setAssetsOf(t, f, hashes, nil)
 		f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), draft)
-		hashes := f.ourBuilds()
 		restore()
 		ours := len(release.Binaries())
 
-		// The assets were built above with the checkout's Go; the hook answers with those hashes and records which Go the
-		// gate asked for, so theirs is never downloaded.
+		// The hook answers with the hashes above and records which Go the gate asked for, so theirs is never downloaded.
 		asked := map[string]bool{}
 		f.o.build = func(_ context.Context, _, out, goos, goarch, _, _ string) (string, error) {
 			for _, kv := range release.BuildEnv(nil, goos, goarch) {

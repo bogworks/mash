@@ -185,6 +185,30 @@ func TestBuildCmdTakesTheToolchainTheSourceDeclares(t *testing.T) {
 	}
 }
 
+// Every go command of a build, the module checks as much as the compile, runs under the toolchain the source declares.
+func TestBuildCmdRunsEveryGoCommandUnderTheDeclaredToolchain(t *testing.T) {
+	bin, src := t.TempDir(), t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	// A go that records each call's toolchain and, for a build, creates what -o names.
+	fake := "#!/bin/sh\ncase \"$1\" in mod) c=\"$1 $2\" ;; *) c=$1 ;; esac\necho \"$GOTOOLCHAIN $c\" >> '" + calls + "'\n" +
+		"o=\nfor a; do [ \"$o\" = -o ] && : > \"$a\"; o=$a; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeBuildGo(t, src, "package release\nconst Toolchain = \"go1.999.0\"\n")
+	if _, err := BuildCmd(context.Background(), src, filepath.Join(t.TempDir(), "mash"), "", "", "7.8.9", "abc123", "mash"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "go1.999.0 mod download\ngo1.999.0 mod verify\ngo1.999.0 build\n"; string(got) != want {
+		t.Errorf("go was called as\n%swant\n%s", got, want)
+	}
+}
+
 // A ".." after a symlink goes up from where the link leads, so the declarations are read from that tree.
 func TestSourceBuildReadsTheTreeTheFilesystemNames(t *testing.T) {
 	root := t.TempDir()
