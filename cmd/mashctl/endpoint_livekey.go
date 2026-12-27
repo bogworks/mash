@@ -174,7 +174,8 @@ func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 
 // epStagedUnsure is the detail and the hint for a staged key that epRevokedFor is unsure of. There is no hint with a
 // damaged or incomplete record, nor for epNoRoomRaised; the staged file is kept. Every run would read that file and
-// refuse it again, so the hint moves it aside and runs next, which makes a new key.
+// refuse it again, so the hint moves it aside and runs next, which makes a new key. next is "" for a deleted address,
+// which no run can use again.
 func epStagedUnsure(pending string, unsure epUnsure, next string) (detail, hint string) {
 	detail = epUnsureDetail("the staged key "+pending, unsure)
 	switch unsure {
@@ -182,6 +183,9 @@ func epStagedUnsure(pending string, unsure epUnsure, next string) (detail, hint 
 		return detail, ""
 	case epNoRoom:
 		return detail, setupFix
+	}
+	if next == "" {
+		return detail + "; the address was deleted and cannot be used again; that file was kept: move it aside", epAsideHint(pending, "")
 	}
 	return detail + "; that file was kept: move it aside, then get a new key", epAsideHint(pending, next)
 }

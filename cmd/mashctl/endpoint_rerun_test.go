@@ -1243,3 +1243,27 @@ func TestEndpointFinishedRerunOfARenewedKeyWithNoRoom(t *testing.T) {
 		}
 	}
 }
+
+// A deleted address cannot be used again: the refusal of a staged key whose state is not known says so and names no
+// new key, also after a delete that stopped and left the directory record (#3191 point 28).
+func TestEndpointDeletedAddressStagedKeyOfUnknownState(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("gone")
+	pub, _, seed := epKey(t, t.TempDir(), "k")
+	if _, err := h.adminOf().Provision(context.Background(), a, pub, h.accountPub(), "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	h.markRetired(a, store.RetiredPending)
+	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
+	pending := h.creds(a) + ".pending"
+	mustWrite(t, pending, seed)
+	so, se, code := h.run("endpoint", "create", a.String())
+	if code != 1 || so != "" || !strings.Contains(flat(se), "the key has no issue record") ||
+		!strings.Contains(flat(se), "the address was deleted and cannot be used again") ||
+		strings.Contains(flat(se), "new key") || !hinted(se, epAsideHint(pending, "")) {
+		t.Errorf("%d %q %q", code, so, se)
+	}
+	if gone(t, pending) {
+		t.Error("the pending file is gone")
+	}
+}
