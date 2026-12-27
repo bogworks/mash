@@ -140,10 +140,15 @@ func main() {
 	// A session that is killed (Claude Code exiting, a closed terminal) shuts
 	// down cleanly, so serve releases its lease instead of leaving it to expire.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
+	restoreSignals = stop
 	code := runLookup(ctx, os.Args[1:], os.Getenv, os.LookupEnv, os.Stdin, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
 }
+
+// restoreSignals gives the signals main catches their default handling again. Only mash prompt calls it, after the
+// first one, so that a second ends the process.
+var restoreSignals = func() {}
 
 // run is main with its environment injected, for tests.
 func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -452,7 +457,8 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		}
 		return code
 	case "prompt":
-		return cli(cfg, args, stdin, stdout, stderr)
+		defer context.AfterFunc(ctx, restoreSignals)()
+		return cli(ctx, cfg, args, stdin, stdout, stderr)
 	}
 	return cliframe.Report(stdout, stderr, unknownTop(args), jsonOut)
 }
