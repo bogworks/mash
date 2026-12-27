@@ -30,6 +30,7 @@ import (
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // Retry timing for a session that starts while its endpoint's lease is held. Variables so tests can shorten
@@ -308,7 +309,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	// restarted session meeting a broker blip) is retried the same way; any other failure is terminal.
 	// Recorded before the first attempt: a resumed copy's hook can run while it is still in progress (ADR 0043).
 	// Removed on every exit, and at once when the first attempt binds (the bind also removes it).
-	clearWaiter, noteHeld, clearWaitState := noteWaiting(ctx, cfg)
+	clearWaiter, noteHeld, noteFailed, clearWaitState := noteWaiting(ctx, cfg)
 	defer clearWaiter()
 	startPPID := getppid()
 	openCtx, openCancel := context.WithTimeout(ctx, openBound(cfg))
@@ -325,6 +326,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	if err != nil && !errors.As(err, &held) {
 		if !transient(err) {
 			err = startFailed(cfg, err)
+			noteFailed(err)
 			fmt.Fprintln(stderr, err)
 			src.state = &atomic.Pointer[sessionState]{}
 			src.state.Store(&sessionState{failed: err})
@@ -386,7 +388,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		waited := ep == nil
 		if waited {
 			var ok bool
-			if ep, ok = acquire(ctx, cfg, srv, &state, held, startErr, stderr, notify, noteHeld); !ok {
+			if ep, ok = acquire(ctx, cfg, srv, &state, held, startErr, stderr, notify, noteHeld, noteFailed); !ok {
 				return
 			}
 			clearWaiter() // this serve now holds the lease
@@ -577,7 +579,8 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 // transient error. It sends the waiting notice once Claude Code is ready, and the terminal notice on a permanent
 // failure. It returns the endpoint it now owns; on false the caller has nothing to close.
 func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *atomic.Pointer[sessionState],
-	held *endpoint.LeaseHeldError, startErr error, stderr io.Writer, notify func(string), noteHeld func(*endpoint.LeaseHeldError)) (*endpoint.Endpoint, bool) {
+	held *endpoint.LeaseHeldError, startErr error, stderr io.Writer, notify func(string), noteHeld func(*endpoint.LeaseHeldError),
+	noteFailed func(error)) (*endpoint.Endpoint, bool) {
 	type result struct {
 		ep  *endpoint.Endpoint
 		err error
@@ -655,6 +658,7 @@ func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *ato
 			timer.Reset(backoff)
 		default: // a permanent failure, or transient ones past transientBudget, ends the wait: terminal for this session
 			r.err = startFailed(cfg, r.err)
+			noteFailed(r.err)
 			fmt.Fprintln(stderr, r.err)
 			failed = r.err
 			state.Store(&sessionState{failed: r.err})
@@ -861,20 +865,21 @@ func pingClient(ctx context.Context, srv *mcp.Server, ep *endpoint.Endpoint, eve
 // noteWaiting records this serve in its endpoint's spool as waiting for the lease (spool.NoteWaiter), so a hook of the
 // same session that descends from this process is told it is another launch (ADR 0043). It returns the function that
 // removes the record, and the function that records who holds the lease (the spool's lease-wait state, which a hook of
-// this session turns into a notice, ADR 0092); the removal removes that state too. The third function removes the state alone, for a caller that already holds
-// the spool lock (the bind). A spool that cannot be written costs
-// only these.
-func noteWaiting(ctx context.Context, cfg config.Config) (clear func(), noteHeld func(*endpoint.LeaseHeldError), clearWaitState func()) {
+// this session turns into a notice, ADR 0092); the removal removes that state too. The third function records, in the
+// same state, a failure that ends the attempts because the records are not signed. The fourth removes the state alone,
+// for a caller that already holds the spool lock (the bind). A spool that cannot be written costs only these.
+func noteWaiting(ctx context.Context, cfg config.Config) (clear func(), noteHeld func(*endpoint.LeaseHeldError),
+	noteFailed func(error), clearWaitState func()) {
 	none := func() {}
 	dir, err := endpoint.SpoolDir(cfg)
 	if err != nil {
-		return none, func(*endpoint.LeaseHeldError) {}, none
+		return none, func(*endpoint.LeaseHeldError) {}, func(error) {}, none
 	}
 	s := spool.Spool{Dir: dir}
 	ppid := os.Getppid()
 	session := os.Getenv("CLAUDE_CODE_SESSION_ID")
 	if s.Init() != nil {
-		return none, func(*endpoint.LeaseHeldError) {}, none
+		return none, func(*endpoint.LeaseHeldError) {}, func(error) {}, none
 	}
 	// Both waits here run before the MCP server reads stdin, so closing stdin cannot end them: each is bounded by ctx or
 	// spoolLockStep, whichever ends first. A record not written now is retried (below) and written by noteHeld.
@@ -918,6 +923,18 @@ func noteWaiting(ctx context.Context, cfg config.Config) (clear func(), noteHeld
 	var rb [8]byte
 	_, _ = rand.Read(rb[:])
 	instance := hex.EncodeToString(rb[:])
+	note := func(w spool.WaitState) {
+		wctx, cancel := context.WithTimeout(ctx, spoolLockStep)
+		defer cancel()
+		if unlock, err := s.LockContext(wctx); err == nil {
+			if !noted.Load() && s.NoteWaiter(spool.WaiterRecord{PID: ppid, Session: session}) == nil {
+				noted.Store(true)
+			}
+			w.ServePID, w.Instance, w.ParentPID, w.Session, w.Updated = os.Getpid(), instance, ppid, session, time.Now().UTC()
+			_ = s.NoteWaitState(w)
+			unlock()
+		}
+	}
 	return func() {
 			// Runs as serve exits: stop the retry first, so it cannot write the record after this removes it. A retry
 			// in its lock wait ends within spoolLockStep. Then a fresh short bound, so a stalled hook holding the lock
@@ -932,15 +949,10 @@ func noteWaiting(ctx context.Context, cfg config.Config) (clear func(), noteHeld
 				unlock()
 			}
 		}, func(h *endpoint.LeaseHeldError) {
-			wctx, cancel := context.WithTimeout(ctx, spoolLockStep)
-			defer cancel()
-			if unlock, err := s.LockContext(wctx); err == nil {
-				if !noted.Load() && s.NoteWaiter(spool.WaiterRecord{PID: ppid, Session: session}) == nil {
-					noted.Store(true)
-				}
-				_ = s.NoteWaitState(spool.WaitState{HolderPID: h.PID, HolderHost: h.Host, HolderSince: h.Since,
-					ServePID: os.Getpid(), Instance: instance, ParentPID: ppid, Session: session, Updated: time.Now().UTC()})
-				unlock()
+			note(spool.WaitState{HolderPID: h.PID, HolderHost: h.Host, HolderSince: h.Since})
+		}, func(err error) {
+			if errors.Is(err, storedmsg.ErrUnsigned) {
+				note(spool.WaitState{Unsigned: true})
 			}
 		}, func() { _ = s.ClearWaitState(os.Getpid(), instance) }
 }

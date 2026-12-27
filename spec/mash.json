@@ -2304,7 +2304,7 @@
      },
      {
       "name": "x-notes",
-      "value": "Like mash serve, hook acts only for an endpoint that was named; with none named it prints nothing. When mash is not installed. The plugin's launcher, run at session start, prints one line on stdout, so the agent sees it and can tell the person: 'mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL <release base>/install.sh | bash'. <release base> is https://github.com/bogworks/mash/releases/latest/download, written into the launcher; a fork or a mirror edits that line in its own launcher. It is not derived from the plugin's release setting, which names the versioned download base and has no install.sh under it. In 0.5.5, nothing was said and the agent simply had no mash tools."
+      "value": "Like mash serve, hook acts only for an endpoint that was named; with none named it prints nothing. When mash is not installed. The plugin's launcher, run at session start, prints one line on stdout, so the agent sees it and can tell the person: 'mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL <release base>/install.sh | bash'. <release base> is https://github.com/bogworks/mash/releases/latest/download, written into the launcher; a fork or a mirror edits that line in its own launcher. It is not derived from the plugin's release setting, which names the versioned download base and has no install.sh under it. In 0.5.5, nothing was said and the agent simply had no mash tools. When this session could not take its endpoint because the endpoint records are not signed, the prompt hook says so once per session, in one line that names the command to run. It says nothing otherwise."
      },
      {
       "name": "x-long",

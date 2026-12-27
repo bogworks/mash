@@ -233,11 +233,13 @@ func (e *Endpoint) markOldRefusalsTold(ctx context.Context) {
 }
 
 // oldRefusedHigh is the sequence up to which refusals of the inbox described by info are taken as told: the last one
-// listed, or with none listed the last one stored, before RecentRefused. 0 when there is none.
+// listed, or with none listed the last one stored, before RecentRefused. It is never below FirstSeq-1: a refusal that
+// has expired out of the stream is taken as told.
 func (e *Endpoint) oldRefusedHigh(ctx context.Context, dir string, info *jetstream.StreamInfo) (uint64, error) {
 	id, since := streamIdentity(info), LostClock().Add(-RecentRefused)
 	unverified := readSeqList(filepath.Join(dir, refusedSeqsFile))
 	held := map[uint64]string{}
+	expired := max(info.State.FirstSeq, 1) - 1
 	if unverified.ID == id && len(unverified.Entries) > 0 {
 		_, seqs := mergeRefusedLists(id, readSeqList(filepath.Join(dir, malformedSeqsFile)), unverified)
 		for _, seq := range seqs {
@@ -251,7 +253,7 @@ func (e *Endpoint) oldRefusedHigh(ctx context.Context, dir string, info *jetstre
 		case st.Msgs == 0 || st.LastTime.Before(since):
 			return st.LastSeq, nil
 		case !st.FirstTime.Before(since):
-			return 0, nil
+			return expired, nil
 		default:
 			for seq := st.FirstSeq; seq <= st.LastSeq; seq++ {
 				held[seq] = ClassNotVerified
@@ -259,7 +261,7 @@ func (e *Endpoint) oldRefusedHigh(ctx context.Context, dir string, info *jetstre
 		}
 	}
 	if len(held) == 0 {
-		return 0, nil
+		return expired, nil
 	}
 	s, err := e.js.Stream(ctx, e.ident.InboxStream())
 	if err != nil {
@@ -269,7 +271,7 @@ func (e *Endpoint) oldRefusedHigh(ctx context.Context, dir string, info *jetstre
 	if err != nil {
 		return 0, err
 	}
-	var high uint64
+	high := expired
 	for seq := range held {
 		if len(recent) == 0 || seq < recent[0] {
 			high = max(high, seq)

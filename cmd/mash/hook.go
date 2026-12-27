@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/proc"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // hook is `mash hook`, the plugin's hook (hook delivery, mash v0.2.0), run for any host adapter. It shows the session
@@ -212,7 +214,8 @@ const waitNoticeEvery = 10 * time.Minute
 // lease-wait state, ADR 0092): once on the first run after the state appears, then at most every waitNoticeEvery. It is
 // for the session of the waiting serve only: the hook's session id is the serve's, or the serve's parent is among the
 // hook's ancestors; the hook of the session that holds the lease is told nothing. A missing state, or one whose serve is
-// gone, prints nothing (and a stale one is removed). It reports whether it printed. Call it under the spool lock.
+// gone, prints nothing (and a stale one is removed). A state that says the records are not signed is told once per
+// session instead. It reports whether it printed. Call it under the spool lock.
 func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIdentity, stdout, stderr io.Writer) bool {
 	ws, ok := sp.LiveWaitState()
 	if !ok {
@@ -230,8 +233,14 @@ func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIde
 			}
 		}
 	}
+	if !mine {
+		return false
+	}
+	if ws.Unsigned {
+		return unsignedNotice(sp, event, cmp.Or(id.SessionID, ws.Instance), stdout, stderr)
+	}
 	now := time.Now()
-	if !mine || !sp.WaitNoticeDue(now, waitNoticeEvery) {
+	if !sp.WaitNoticeDue(now, waitNoticeEvery) {
 		return false
 	}
 	text := fmt.Sprintf("mash: this session does not hold endpoint %s (held by pid %s on %s); mail is off until it recovers",
@@ -240,6 +249,25 @@ func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIde
 		return false
 	}
 	if err := sp.NoteWaitNotice(now); err != nil {
+		fmt.Fprintf(stderr, "mash hook: recording the notice: %v\n", err)
+	}
+	return true
+}
+
+// unsignedNotice tells a session, once, that it has no mail because the records were not signed when serve looked. The
+// hook asks the server nothing, so it cannot say that they still are not.
+func unsignedNotice(sp spool.Spool, event, session string, stdout, stderr io.Writer) bool {
+	sum := sha256.Sum256([]byte(session))
+	key := hex.EncodeToString(sum[:])[:16]
+	if sp.UnsignedTold(key) {
+		return false
+	}
+	text := "mash: mail is off in this session: the endpoint records were not signed when mash checked. " +
+		"The administrator runs this once: `" + storedmsg.SignCommand + "`; then restart this session"
+	if _, err := stdout.Write(host.Notice(event, text)); err != nil {
+		return false
+	}
+	if err := sp.NoteUnsignedTold(key); err != nil {
 		fmt.Fprintf(stderr, "mash hook: recording the notice: %v\n", err)
 	}
 	return true
