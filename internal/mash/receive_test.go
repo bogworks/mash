@@ -240,6 +240,34 @@ func TestReceiveWithoutTheName(t *testing.T) {
 	check(e, m, nil, "is closed")
 }
 
+// The server says that the mailbox is gone: the error says so, not that the server did not answer.
+func TestFetchMailboxGone(t *testing.T) {
+	for _, gone := range []string{"consumer", "stream"} {
+		t.Run(gone, func(t *testing.T) {
+			d, a, _, _ := holdPair(t)
+			e := openOK(t, a)
+			holdOK(t, e)
+			js, ci := d.inbox(t, alice)
+			var err error
+			want := jetstream.ErrConsumerNotFound
+			if gone == "stream" {
+				want = jetstream.ErrStreamNotFound
+				err = js.DeleteStream(context.Background(), ci.Stream)
+			} else {
+				err = js.DeleteConsumer(context.Background(), ci.Stream, ci.Name)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = e.Fetch(within(t, 10*time.Second), 1)
+			const says = "mash: the mailbox cannot be read; ask the administrator"
+			if err == nil || err.Error() != says || !errors.Is(err, want) {
+				t.Errorf("Fetch: %v, want %q with the cause %v", err, says, want)
+			}
+		})
+	}
+}
+
 func TestReceiveNameTakenWhileItWaits(t *testing.T) {
 	shortWatch(t)
 	d, a, _, _ := holdPair(t)

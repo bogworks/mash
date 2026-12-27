@@ -172,19 +172,30 @@ func (e *Endpoint) receiveError(ctx context.Context, err error, waited string) e
 	if e.ep.Down() {
 		return downError(e.ep.Disconnected())
 	}
+	if gone := unreadable(err); gone != nil {
+		return gone
+	}
 	// The core names what it reads from; a caller of this package knows nothing of it.
 	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", cause: err}
 }
 
 // receivingError is why Hold could not start to receive, without the core's names for what it reads from.
 func receivingError(err error) error {
-	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
-		return &apiError{text: "mash: the mailbox cannot be read; ask the administrator", cause: err}
+	if gone := unreadable(err); gone != nil {
+		return gone
 	}
 	if cause := errors.Unwrap(err); cause != nil {
 		return fmt.Errorf("starting to receive mail: %w", cause)
 	}
 	return err
+}
+
+// unreadable words the server's answer that the mailbox is not there; nil for any other error.
+func unreadable(err error) error {
+	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		return &apiError{text: "mash: the mailbox cannot be read; ask the administrator", cause: err}
+	}
+	return nil
 }
 
 // mailOf is one mail of the core as a program gets it. The core hands out verified mail only.
