@@ -80,6 +80,8 @@ message.
   as the mailbox holds it. Not trusting the old file would hide mail that everybody can read today.
 * Bad, because a message that serve could not judge and that then leaves the mailbox keeps `<to>` below it until serve
   starts again. Mail that serve judged meanwhile is hidden once its sender has left.
+* Bad, because serve fetches mail ahead. When it stops before it has judged all of it, the next start takes that mail
+  for mail that somebody else received. It is judged and delivered as usual, but hidden once its sender has left.
 
 ### Confirmation
 
@@ -105,7 +107,3 @@ message.
 ## More Information
 
 * Issue #3203; ADR 0224 (what the commands show), ADR 0227 (dropped mail), ADR 0306 (the package writes no files).
-* A correction to [ADR 0312](0312-the-package-installs-a-renewed-credential.md), which says that the program and mash's
-  commands cannot write the credentials file at the same time. That holds for `mash serve`, `mashctl endpoint reissue`
-  into its usual place and `mashctl endpoint renew`. `mash join --replace` and `mashctl endpoint reissue --out` do not
-  take the file's lock: do not run them while a program that uses the same file is receiving mail.
