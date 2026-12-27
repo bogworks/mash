@@ -28,11 +28,17 @@ type lostError struct {
 func (e *lostError) Error() string { return e.err.Error() }
 func (e *lostError) Unwrap() error { return e.err }
 
-// cutError is a published prompt during which the connection was lost, or may have been: the client did not say. err is
-// what Prompt returned, nil included.
-type cutError struct{ err error }
+// cutError is a published prompt during which the connection was lost, or, with unsure, may have been: the client did
+// not say. err is what Prompt returned, nil included.
+type cutError struct {
+	err    error
+	unsure bool
+}
 
 func (e *cutError) Error() string {
+	if e.unsure {
+		return "the connection may have been lost during the prompt"
+	}
 	return "the connection was lost during the prompt"
 }
 
@@ -157,7 +163,7 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 		return prompted{was, e.ep.Prompt(ctx, r.subject, text, answer)}
 	})
 	err = p.err
-	var cut bool
+	var cut, unsure bool
 	switch {
 	case !ok && ended != nil:
 		return &endpoint.PromptUnsentError{Err: ended}
@@ -167,7 +173,11 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 		down, after := e.ep.ConnState()
 		cut = down || after != before
 	default:
-		cut = e.cutSince(ctx, p.was, err)
+		cut, unsure = e.cutSince(ctx, p.was, err)
+		if unsure { // the callbacks may still have told of a loss
+			down, after := e.ep.ConnState()
+			unsure = !down && after == before
+		}
 	}
 	// Prompt returns nil or a PromptSilentError once it has published. Pieces of the answer may have gone with a lost
 	// connection, also when Prompt saw the end. No second prompt. A whole answer after whose last piece the connection
@@ -177,7 +187,7 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 	// every piece came, although the connection may be down by now.
 	var silent *endpoint.PromptSilentError
 	if cut && (err == nil || errors.As(err, &silent)) {
-		return &cutError{err}
+		return &cutError{err, unsure}
 	}
 	return err
 }
@@ -186,10 +196,11 @@ func (e *Endpoint) prompt(ctx context.Context, key, text string, answer *partial
 const askedAfterWait = 2 * time.Second
 
 // cutSince is whether the connection was lost during a prompt that ended with err; was is the count of ClientState from
-// before it. The client is asked apart from the prompt, and not for long: it holds its lock while it dials, and what
-// Prompt returned must not be lost with that wait. When it does not answer, the prompt counts as cut: the count of
-// ConnState can lag behind, so an unchanged one does not show that the connection held.
-func (e *Endpoint) cutSince(ctx context.Context, was uint64, err error) bool {
+// before it, and unsure that the client did not say, so that it only counts as lost. The client is asked apart from the
+// prompt, and not for long: it holds its lock while it dials, and what Prompt returned must not be lost with that wait.
+// When it does not answer, the prompt counts as cut: the count of ConnState can lag behind, so an unchanged one does
+// not show that the connection held.
+func (e *Endpoint) cutSince(ctx context.Context, was uint64, err error) (cut, unsure bool) {
 	ctx, cancel := context.WithTimeout(ctx, askedAfterWait)
 	defer cancel()
 	type state struct {
@@ -204,7 +215,7 @@ func (e *Endpoint) cutSince(ctx context.Context, was uint64, err error) bool {
 		return state{up, now}
 	})
 	// No answer, or the connection was made anew, or it is down and the prompt failed.
-	return !ok || s.now != was || !s.up && err != nil
+	return !ok || s.now != was || !s.up && err != nil, !ok
 }
 
 // askError is err, from the core's discovery or prompt of to, as Ask returns it.
@@ -242,8 +253,12 @@ func (e *Endpoint) askError(ctx context.Context, to string, err error) error {
 			}
 			return out
 		}
-		return &apiError{text: "mash: " + cannotReach + ": the connection was lost while Ask waited for the answer of " +
-			to + missing, kind: ErrUnreachable, cause: cause}
+		text := "mash: " + cannotReach + ": the connection was lost while Ask waited for the answer of " + to
+		if cut.unsure {
+			text = "mash: the connection may have been lost while Ask waited for the answer of " + to +
+				": the NATS client did not say"
+		}
+		return &apiError{text: text + missing, kind: ErrUnreachable, cause: cause}
 	case e.ep.Down():
 		out := e.downDuring(err)
 		if a, ok := out.(*apiError); ok {
