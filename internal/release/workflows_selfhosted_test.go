@@ -36,7 +36,7 @@ const (
 var scorecardSteps = []string{
 	"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
 	"ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5",
-	"github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",
+	"github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c",
 }
 
 // scorecardStepWith is the exact with map of each step, by step index (ADR 0189).
@@ -497,7 +497,7 @@ jobs:
           results_format: sarif
           publish_results: true
           fail_on_publish_error: true
-      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: results.sarif
@@ -542,7 +542,7 @@ jobs:
 		"an added run step":                       {"scorecard.yml", good + "      - run: make\n", "steps"},
 		"an unpinned action":                      {"scorecard.yml", swap("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v4"), "step 1"},
 		"a different action":                      {"scorecard.yml", swap("ossf/scorecard-action@", "evil/scorecard-action@"), "step 2"},
-		"a swapped sha":                           {"scorecard.yml", swap("upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3", "upload-sarif@0000000000000000000000000000000000000000"), "step 3"},
+		"a swapped sha":                           {"scorecard.yml", swap("upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c", "upload-sarif@0000000000000000000000000000000000000000"), "step 3"},
 		"publish_results false":                   {"scorecard.yml", swap("publish_results: true", "publish_results: false"), "publish_results"},
 		"no fail_on_publish_error":                {"scorecard.yml", swap("          fail_on_publish_error: true\n", ""), "fail_on_publish_error"},
 		"results_format json":                     {"scorecard.yml", swap("results_format: sarif", "results_format: json"), "step 2 with"},
@@ -553,7 +553,7 @@ jobs:
 		"an extra with key on upload":             {"scorecard.yml", swap("          sarif_file: results.sarif\n", "          sarif_file: results.sarif\n          category: x\n"), "step 3 with"},
 		"a removed results_format":                {"scorecard.yml", swap("          results_format: sarif\n", ""), "step 2 with"},
 		"checkout persisting credentials":         {"scorecard.yml", swap("persist-credentials: false", "persist-credentials: true"), "persist-credentials"},
-		"a missing step":                          {"scorecard.yml", swap("      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6\n        if: always()\n        with:\n          sarif_file: results.sarif\n", ""), "steps"},
+		"a missing step":                          {"scorecard.yml", swap("      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7\n        if: always()\n        with:\n          sarif_file: results.sarif\n", ""), "steps"},
 		"if false on the upload step":             {"scorecard.yml", swap("        if: always()\n", "        if: false\n"), "step 3 if"},
 		"no if on the upload step":                {"scorecard.yml", swap("        if: always()\n", ""), "step 3 if"},
 		"if always on the scorecard step":         {"scorecard.yml", swap("# v2.6.0\n", "# v2.6.0\n        if: always()\n"), "step 2 if"},
