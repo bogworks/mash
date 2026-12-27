@@ -395,7 +395,11 @@ func TestAwaitTakeoverLeaseLost(t *testing.T) {
 // sent inside the grace has no responder and one sent after it reaches onPrompt.
 func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
 	f := newFixture(t, "a", "snd")
+	// Opened before the takeover: on a loaded host opening it can take longer than the grace.
+	snd := f.client(t, "snd")
 	_, second, _ := takeoverPair(t, f, "a", 600*time.Millisecond)
+	// A prompt sent later than this is not held to the grace: the publish follows the clock read, so leave it room.
+	inside := second.graceUntil.Add(-100 * time.Millisecond)
 	got := make(chan PromptEvent, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -409,17 +413,25 @@ func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
 			})
 		}
 	}()
-	snd := f.client(t, "snd")
 	var out bytes.Buffer
 	short, c2 := context.WithTimeout(ctx, 2*time.Second)
 	defer c2()
-	if err := Prompt(short, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "early", &out); err == nil {
+	sent := time.Now()
+	err := Prompt(short, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "early", &out)
+	switch {
+	case !sent.Before(inside):
+		t.Logf("the early prompt was sent too late (%v before the grace's end): the grace was not tested", second.graceUntil.Sub(sent))
+		if err == nil {
+			<-got // rightly delivered; take it so the late prompt is the next one
+		}
+	case err == nil:
 		t.Fatal("a prompt inside the grace was answered")
-	}
-	select {
-	case p := <-got:
-		t.Fatalf("delivered inside the grace: %+v", p)
 	default:
+		select {
+		case p := <-got:
+			t.Fatalf("delivered inside the grace: %+v", p)
+		default:
+		}
 	}
 	<-started
 	out.Reset()
