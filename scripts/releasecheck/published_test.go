@@ -25,9 +25,19 @@ func declareRelease(t *testing.T, repo string, targets []release.Target) (build,
 }
 
 // An X that declares another toolchain and asset set than this checkout (darwin amd64 too, as 0.6.4 does): its published
-// release is held to those, while the same assets as a draft, the candidate being made, are refused.
+// release is held to those, while the same assets as a draft, the candidate being made, are refused. Both are built by
+// release.BuildCmd with the Go X declares.
 // Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
+	t.Setenv("GOPROXY", "off") // theirs is never looked for on a network
+	// A go that records each call's toolchain and, for a build, writes the asset's name to what -o names.
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	if err := writeExec(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"$GOTOOLCHAIN\" >> '"+calls+"'\n"+
+		"o=\nfor a; do [ \"$o\" = -o ] && printf %s \"${a##*/}-$GOOS-$GOARCH\" > \"$a\"; o=$a; done\n")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, draft := range []bool{false, true} {
 		f := newFixture(t)
 		build, checks := declareRelease(t, f.repo, append([]release.Target{{GOOS: "darwin", GOARCH: "amd64"}}, release.Targets...))
@@ -56,24 +66,21 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		restore()
 		ours := len(release.Binaries())
 
-		// The hook answers with the hashes above and records which Go the gate asked for, so theirs is never downloaded.
-		asked := map[string]bool{}
-		f.o.build = func(_ context.Context, _, out, goos, goarch, _, _ string) (string, error) {
-			for _, kv := range release.BuildEnv(nil, goos, goarch) {
-				if v, ok := strings.CutPrefix(kv, "GOTOOLCHAIN="); ok {
-					asked[v] = true
-				}
-			}
-			return hashes[release.Binary{Program: filepath.Base(out), Target: release.Target{GOOS: goos, GOARCH: goarch}}], nil
-		}
-		want := theirs
-		if draft {
-			want = release.Toolchain
-		}
+		// The real release.BuildCmd builds, and the go it runs answers with the hashes above.
+		f.realBuilds()
+		write(t, bin, "calls", "")
 
 		err = checkAssets(context.Background(), f.o)
-		if len(asked) != 1 || !asked[want] {
-			t.Errorf("draft=%v: built with %v, want only %s", draft, asked, want)
+		got, rerr := os.ReadFile(calls)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		asked := map[string]bool{}
+		for _, v := range strings.Fields(string(got)) {
+			asked[v] = true
+		}
+		if len(asked) != 1 || !asked[theirs] {
+			t.Errorf("draft=%v: built with %v, want only %s", draft, asked, theirs)
 		}
 		switch {
 		case !draft && err != nil:
