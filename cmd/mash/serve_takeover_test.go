@@ -187,7 +187,7 @@ func TestServeSameSessionHeldIsRetriedShort(t *testing.T) {
 	sameSessionRetry, sameSessionTries = 20*time.Millisecond, 3
 	t.Cleanup(func() { sameSessionRetry, sameSessionTries = oldR, oldT })
 	var calls atomic.Int64
-	openEndpoint = func(context.Context, config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(context.Context, config.Config) (*openedEndpoint, error) {
 		calls.Add(1)
 		return nil, &endpoint.LeaseHeldError{Name: "a", Host: "h", PID: "1", Since: "x", SameSession: true}
 	}
@@ -207,7 +207,7 @@ func TestServeOtherSessionHeldIsRetriedLong(t *testing.T) {
 	sameSessionRetry = 20 * time.Millisecond
 	t.Cleanup(func() { sameSessionRetry = oldR })
 	var calls atomic.Int64
-	openEndpoint = func(context.Context, config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(context.Context, config.Config) (*openedEndpoint, error) {
 		calls.Add(1)
 		return nil, &endpoint.LeaseHeldError{Name: "a", Host: "h", PID: "1", Since: "x"}
 	}
@@ -226,7 +226,7 @@ func TestServeHeldHolderRefreshedOnEveryRetry(t *testing.T) {
 	setTiming(t, 30*time.Millisecond, 20*time.Second)
 	var mu sync.Mutex
 	pid := "1111"
-	openEndpoint = func(context.Context, config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(context.Context, config.Config) (*openedEndpoint, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return nil, &endpoint.LeaseHeldError{Name: "a", Host: "host-" + pid, PID: pid, Since: "since-" + pid}

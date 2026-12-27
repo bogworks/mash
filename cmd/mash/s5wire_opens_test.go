@@ -9,17 +9,17 @@ import (
 	"testing"
 )
 
-// An endpoint opened without commandOptions would not verify discovery, and would report nothing. Every use of an
-// Open* of the endpoint package, under whatever name it is imported, must be a call whose last argument is a
-// commandOptions call, or a local variable that the same function assigns only from one. So must the Options of every
-// open through the door (mashdoor.Open, ADR 0308), whose Spec is written at the call.
+// The command opens an endpoint through the door only (mashdoor.Open, ADR 0308): no use of an Open* of the endpoint
+// package, under whatever name it is imported. An endpoint opened without commandOptions would not verify discovery, and
+// would report nothing: every use of the door's Open must be a call whose Spec is written there, with Options that are a
+// commandOptions call, or a local variable that the same function assigns only from one.
 func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	opens, doorOpens := 0, 0
+	doorOpens := 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -70,30 +70,21 @@ func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 					if len(n.Args) == 0 || !specHasCommandOptions(n.Args[len(n.Args)-1], enclosingBody(stack)) {
 						t.Errorf("%s opens through the door without commandOptions", fset.Position(n.Pos()))
 					}
-					break
-				}
-				if !isOpen(fun, names) {
-					break
-				}
-				opens++
-				called[fun] = true
-				if len(n.Args) == 0 || !fromCommandOptions(n.Args[len(n.Args)-1], enclosingBody(stack)) {
-					t.Errorf("%s opens an endpoint without commandOptions", fset.Position(n.Pos()))
 				}
 			case *ast.SelectorExpr:
+				if isOpen(n, names) {
+					t.Errorf("%s opens an endpoint of the core, not through the door", fset.Position(n.Pos()))
+				}
 				// A call of it was visited first.
-				if (isOpen(n, names) || isDoorOpen(n, doorNames)) && !called[n] {
-					t.Errorf("%s uses an open of an endpoint other than by calling it", fset.Position(n.Pos()))
+				if isDoorOpen(n, doorNames) && !called[n] {
+					t.Errorf("%s uses the door's open other than by calling it", fset.Position(n.Pos()))
 				}
 			}
 			return true
 		})
 	}
-	if opens == 0 {
-		t.Error("found no open of an endpoint: this test no longer looks at anything")
-	}
 	if doorOpens == 0 {
-		t.Error("found no open through the door: this test no longer looks at those")
+		t.Error("found no open through the door: this test no longer looks at anything")
 	}
 }
 

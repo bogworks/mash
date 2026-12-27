@@ -176,7 +176,7 @@ func TestChannelWakesLeaveOutNoticesWhileHeld(t *testing.T) {
 func TestSessionNowReadsWakesOnce(t *testing.T) {
 	reads := 0
 	var state atomic.Pointer[sessionState]
-	state.Store(&sessionState{ep: &endpoint.Endpoint{}})
+	state.Store(&sessionState{ep: asOpened(&endpoint.Endpoint{})})
 	src := &statusSource{state: &state, woken: func() (int64, time.Time) {
 		reads++
 		return 1, time.Now().Add(-time.Hour)
@@ -197,7 +197,7 @@ func TestSessionNowHasTheChannelNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	var state atomic.Pointer[sessionState]
-	state.Store(&sessionState{ep: ep})
+	state.Store(&sessionState{ep: asOpened(ep)})
 	at := time.Now().Add(-time.Minute)
 	src := &statusSource{state: &state, woken: func() (int64, time.Time) { return 2, at }}
 	st := src.sessionNow(true)

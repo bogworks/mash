@@ -135,7 +135,7 @@ func TestTableToolsFrameADeletedEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var st atomic.Pointer[sessionState]
-	st.Store(&sessionState{ep: ep})
+	st.Store(&sessionState{ep: asOpened(ep)})
 	svc := &mcpSvc{state: &st, name: cfg.DisplayName(), callTimeout: time.Second, cfg: cfg}
 	f := authFailingSvc{svc, ep}
 	table := newCommands(func(context.Context) (*cmdcore.Env, error) { return &cmdcore.Env{Svc: f}, nil })

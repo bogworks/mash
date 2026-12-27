@@ -557,7 +557,7 @@ type mcpSvc struct {
 // nothing about the connection, and is kept before any other wording. Exempting usage errors is sturdier than listing transport errors (deadline, nats
 // timeout, no responders, closed connection), which could miss one and leave the raw text; and the type cannot tell the
 // two apart more broadly, since plainFail wraps a transport failure (inbox, read) in a Code 1 *cliframe.Error.
-func (s *mcpSvc) frame(ep *endpoint.Endpoint, err error) error {
+func (s *mcpSvc) frame(ep mashdoor.Core, err error) error {
 	if err == nil {
 		return nil
 	}
