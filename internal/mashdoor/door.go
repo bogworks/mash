@@ -15,8 +15,8 @@ type Endpoint interface{ Close() error }
 
 // Spec is how to open. Config and Options reach the core unchanged.
 //
-// A handle opened with a Spec is held and received from through the Core only: its Hold, Receive, Fetch and NextPrompt
-// return an error, so there is never a second holder of the name.
+// A handle opened with a Spec is held and received from through the Core only: its Hold, Receive, Fetch, NextPrompt
+// and Confirm return an error, so there is never a second holder of the name.
 type Spec struct {
 	Config  config.Config
 	Options endpoint.ClientOptions // with NoRecords false the command keeps its records

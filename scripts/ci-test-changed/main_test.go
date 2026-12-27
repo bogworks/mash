@@ -401,12 +401,13 @@ func TestChoose(t *testing.T) {
 // A Go file under cmd/, internal/ or scripts/ that is no test runs the tests that read the whole tree, but for those of a package
 // that is chosen anyway.
 func TestChooseTreeTests(t *testing.T) {
-	setTreeTests(t, []treeTest{{"internal/low", "TestLow"}, {"internal/names", "TestNames"}, {"internal/gone", "TestGone"}})
+	setTreeTests(t, []treeTest{{"internal/low", "TestLow"}, {"internal/low", "TestMore"}, {"internal/names", "TestNames"}, {"internal/gone", "TestGone"}})
 	both := []string{
 		"internal/low, TestLow: reads the whole tree",
+		"internal/low, TestMore: reads the whole tree",
 		"internal/names, TestNames: reads the whole tree",
 	}
-	bothCmd := "+ " + plainCmd + "-run ^(TestLow|TestNames)$ ./internal/low ./internal/names"
+	bothCmd := "+ " + plainCmd + "-run ^(TestLow|TestMore|TestNames)$ ./internal/low ./internal/names"
 	alone := []string{"cmd/mash: imports internal/alone", "internal/alone: changed: internal/alone/alone.go"}
 	aloneCmd := "+ " + plainCmd + "./cmd/mash ./internal/alone"
 	for _, c := range []struct {

@@ -78,11 +78,13 @@ var (
 	policyPackages = []string{mashctl, "internal/policycheck", "internal/features"}
 	// treeTests are the tests that read the source files of the whole tree. A
 	// new one is added here; main_test.go checks that each is there.
+	// TestWhatTheDoorOffers reads no source: it runs with the door's other test.
 	treeTests = []treeTest{
 		{"cmd/mash", "TestNoForeignToolInSource"},
 		{"internal/ctlkeys", "TestAccountWritersAreListed"},
 		{endpoint, "TestS5AT010_ImportBansAndConstructionCount"},
 		{"internal/mashdoor", "TestWhoImportsTheDoor"},
+		{"internal/mashdoor", "TestWhatTheDoorOffers"},
 		{"internal/natsfixture", "TestNoReleaseCodeImportsFixture"},
 		{"internal/portable", "TestPortableCode"},
 		{"internal/release", "TestAT018NoZoneTokensOutsideTheAllowList"},
@@ -304,7 +306,10 @@ func choose(base string) (plan, error) {
 			// A chosen package runs all its tests already.
 			if why[tt.pkg] == "" && pkgs[tt.pkg] != nil {
 				pl.lines = append(pl.lines, tt.pkg+", "+tt.test+": reads the whole tree")
-				names, dirs = append(names, tt.test), append(dirs, "./"+tt.pkg)
+				names = append(names, tt.test)
+				if !slices.Contains(dirs, "./"+tt.pkg) {
+					dirs = append(dirs, "./"+tt.pkg)
+				}
 			}
 		}
 		if len(dirs) > 0 {

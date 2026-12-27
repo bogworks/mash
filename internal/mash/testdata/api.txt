@@ -4,53 +4,15 @@ const Question Kind = "question"
 const Result Kind = "result"
 const Task Kind = "task"
 const TrustVerified Trust = "verified"
-field Mail.Forwarded *Origin
-field Mail.From string
-field Mail.InReplyTo uint64
-field Mail.Key string
-field Mail.Kind Kind
-field Mail.Number uint64
-field Mail.Signed Signed
-field Mail.Text string
-field Mail.Time time.Time
-field Mail.Trust Trust
-field Mail.Urgent bool
-field Options.Address string
-field Options.CA string
-field Options.Cert string
-field Options.Credentials string
-field Options.DangerouslySkipEncryption bool
-field Options.Key string
-field Options.Log *slog.Logger
-field Options.Servers []string
-field Origin.From string
-field Origin.Number uint64
-field Peer.Address string
-field Peer.Description string
-field Peer.Online bool
-field Prompt.From string
-field Prompt.Text string
-field Prompt.Trust Trust
-field SendOptions.Forwards uint64
-field SendOptions.InReplyTo uint64
-field SendOptions.Key string
-field SendOptions.Kind Kind
-field SendOptions.Urgent bool
-field Signed.Body []byte
-field Signed.Header string
-field Signed.Key string
-field Signed.Subject string
-field UncertainError.Err error
-field UncertainError.Key string
-func (*Endpoint) Ask(ctx context.Context, to, text string) (string, error)
+func (*Endpoint) Ask(ctx context.Context, to, text string) (answer string, err error)
 func (*Endpoint) Close() error
 func (*Endpoint) Confirm(ctx context.Context, m *Mail) error
-func (*Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error)
+func (*Endpoint) Fetch(ctx context.Context, max int) (m []*Mail, err error)
 func (*Endpoint) Hold(ctx context.Context) error
-func (*Endpoint) NextPrompt(ctx context.Context) (*Prompt, error)
-func (*Endpoint) Receive(ctx context.Context) (*Mail, error)
-func (*Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error)
-func (*Endpoint) Who(ctx context.Context) ([]Peer, error)
+func (*Endpoint) NextPrompt(ctx context.Context) (p *Prompt, err error)
+func (*Endpoint) Receive(ctx context.Context) (m *Mail, err error)
+func (*Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (n uint64, err error)
+func (*Endpoint) Who(ctx context.Context) (peers []Peer, err error)
 func (*Prompt) Answer(ctx context.Context, text string) error
 func (*UncertainError) Error() string
 func (*UncertainError) Unwrap() error
@@ -59,14 +21,52 @@ func OptionsFromEnv() (Options, error)
 type Endpoint struct
 type Kind string
 type Mail struct
+field Mail.Number uint64
+field Mail.Key string
+field Mail.From string
+field Mail.Trust Trust
+field Mail.Time time.Time
+field Mail.Kind Kind
+field Mail.Urgent bool
+field Mail.Text string
+field Mail.InReplyTo uint64
+field Mail.Forwarded *Origin
+field Mail.Signed Signed
 type Options struct
+field Options.Address string
+field Options.Servers []string
+field Options.Credentials string
+field Options.CA string
+field Options.Cert string
+field Options.Key string
+field Options.DangerouslySkipEncryption bool
+field Options.Log *slog.Logger
 type Origin struct
+field Origin.From string
+field Origin.Number uint64
 type Peer struct
+field Peer.Address string
+field Peer.Description string
+field Peer.Online bool
 type Prompt struct
+field Prompt.From string
+field Prompt.Trust Trust
+field Prompt.Text string
 type SendOptions struct
+field SendOptions.Kind Kind
+field SendOptions.Urgent bool
+field SendOptions.InReplyTo uint64
+field SendOptions.Forwards uint64
+field SendOptions.Key string
 type Signed struct
+field Signed.Subject string
+field Signed.Header string
+field Signed.Body []byte
+field Signed.PublicKey string
 type Trust string
 type UncertainError struct
+field UncertainError.Key string
+field UncertainError.Err error
 var ErrCredentials = errors.New("the credentials are not accepted")
 var ErrNameHeld = errors.New("another program holds this name")
 var ErrNoEndpoint = errors.New("no endpoint has this address")
