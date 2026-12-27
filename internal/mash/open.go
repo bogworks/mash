@@ -135,12 +135,12 @@ func serversError(err error) error {
 	return fmt.Errorf("mash: Options.Servers: %q is not an address with TLS: %s", address, fix)
 }
 
-// coreLog is o.Log as the logger the core writes to; with no Log it writes nowhere.
-func (o Options) coreLog() *log.Logger {
+// coreLog is o.Log as a logger the core writes to, at level; with no Log it writes nowhere.
+func (o Options) coreLog(level slog.Level) *log.Logger {
 	if o.Log == nil {
 		return log.New(io.Discard, "", 0)
 	}
-	return slog.NewLogLogger(o.Log.With("endpoint", o.Address).Handler(), slog.LevelWarn)
+	return slog.NewLogLogger(o.Log.With("endpoint", o.Address).Handler(), level)
 }
 
 func open(ctx context.Context, o Options) (*Endpoint, error) {
@@ -150,7 +150,7 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 	}
 	// Only now is o.Address, which each record carries, known to be an address and no secret.
 	for _, w := range o.configWarnings {
-		o.coreLog().Print(w)
+		o.coreLog(slog.LevelWarn).Print(w)
 	}
 	// The core reports every unusable creds file as text; reading it here first tells these failures from the others.
 	raw, err := config.ReadCredsFile(cfg.Creds)
@@ -173,7 +173,8 @@ func open(ctx context.Context, o Options) (*Endpoint, error) {
 		version, commit = moduleBuild(bi)
 	}
 	ep, err := endpoint.OpenClientWith(octx, cfg,
-		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog(), NoRecords: true,
+		endpoint.ClientOptions{IgnoreAuthErrorAbort: true, EndDiscoveryWithContext: true, Log: o.coreLog(slog.LevelWarn),
+			RoutineLog: o.coreLog(slog.LevelInfo), NoRecords: true,
 			// Always: Who and Ask count the answers that the mash command counts.
 			VerifyDiscovery: discovery.VerifyView, Version: version, Commit: commit})
 	if err != nil {

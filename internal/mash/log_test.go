@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -79,7 +82,11 @@ func TestLog(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatalf("%v: %q", err, line)
 		}
-		if r.Level != "WARN" || r.Endpoint != alice || strings.HasSuffix(r.Msg, "\n") {
+		level := "WARN"
+		if strings.HasPrefix(r.Msg, "trace relay: ") {
+			level = "INFO"
+		}
+		if r.Level != level || r.Endpoint != alice || strings.HasSuffix(r.Msg, "\n") {
 			t.Errorf("record %q", line)
 		}
 		for i, w := range want {
@@ -95,6 +102,49 @@ func TestLog(t *testing.T) {
 	}
 	if s := stderr(); s != "" {
 		t.Errorf("standard error: %q", s)
+	}
+}
+
+// A forwarded mail that a program receives is a routine report, a refused one is not.
+func TestLogLevels(t *testing.T) {
+	d := start(t, testenv.Options{})
+	a, _ := d.add(t, alice)
+	b, _ := d.add(t, peer)
+	var out lockedBuffer
+	a.Log = slog.New(slog.NewJSONHandler(&out, nil))
+	e, other := openOK(t, a), openOK(t, b)
+	holdOK(t, e)
+
+	raw := nats.NewMsg(address(t, alice).MailSubject())
+	raw.Data = []byte("unsigned")
+	if _, err := d.env.ConnAs(t, b.Credentials, address(t, peer).Flat()).RequestMsg(raw, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	n := sendOK(t, e, peer, "to forward", SendOptions{})
+	sendOK(t, other, alice, "forwarded", SendOptions{Forwards: n})
+	confirmOK(t, e, receiveOK(t, e))
+
+	want := map[string]string{"refused message ": "WARN", "trace relay: mail ": "INFO"}
+	got := map[string]int{}
+	for line := range strings.Lines(out.String()) {
+		var r struct{ Level, Msg, Endpoint string }
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("%v: %q", err, line)
+		}
+		for begins, level := range want {
+			if !strings.HasPrefix(r.Msg, begins) {
+				continue
+			}
+			got[begins]++
+			if r.Level != level || r.Endpoint != alice {
+				t.Errorf("record %q, want level %s", line, level)
+			}
+		}
+	}
+	for begins := range want {
+		if got[begins] != 1 {
+			t.Errorf("%d records begin with %q in %q", got[begins], begins, out.String())
+		}
 	}
 }
 
