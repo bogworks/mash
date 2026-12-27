@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -131,7 +132,7 @@ func TestHookSwitchOverShowsEachMessageOnce(t *testing.T) {
 	if len(w) != 1 || string(w[0].Body) != "after the hook" || w[0].From != tkey("b") || w[0].Trust != string(sap.TrustVerified) {
 		t.Fatalf("spool %+v", w)
 	}
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 1 {
 		t.Fatalf("unread %d before the hook drained, want 1 (spooled is not seen)", n)
 	}
@@ -149,11 +150,11 @@ func TestHookSwitchOverShowsEachMessageOnce(t *testing.T) {
 // a second only after the backoff (see TestHookReWakesWithBackoff), and the next idle spell wakes it again. Mail a hook shows within IdleWake
 // costs no wake at all.
 func TestHookIdleWake(t *testing.T) {
-	old := IdleWake
+	old := delivery.IdleWake
 	// Long enough that a slow runner (macOS CI) cannot let IdleWake pass between two sends or before a drain: the test
 	// asserts "no wake" windows measured against it.
-	IdleWake = time.Second
-	t.Cleanup(func() { IdleWake = old })
+	delivery.IdleWake = time.Second
+	t.Cleanup(func() { delivery.IdleWake = old })
 	f := newFixture(t, "a", "b")
 	_, ev, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil {
@@ -178,7 +179,7 @@ func TestHookIdleWake(t *testing.T) {
 	send("shown in time") // a busy session: the hook shows it before IdleWake
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	drain()
-	time.Sleep(2 * IdleWake)
+	time.Sleep(2 * delivery.IdleWake)
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("woke a session whose hook showed the mail: %q", got)
 	}
@@ -189,7 +190,7 @@ func TestHookIdleWake(t *testing.T) {
 		t.Fatalf("the wake %q", got)
 	}
 	send("three") // the same idle spell: no second wake within the first backoff (2x IdleWake)
-	time.Sleep(IdleWake / 4)
+	time.Sleep(delivery.IdleWake / 4)
 	if got := ev.all(); len(got) != 1 {
 		t.Fatalf("woke again within the backoff: %q", got)
 	}
@@ -228,9 +229,9 @@ func TestHookRedeliveryOfADrainedMessageIsAcked(t *testing.T) {
 
 // A full spool takes no more: the mail stays in NATS, unread (condition 4). Never dropped.
 func TestHookFullSpoolLeavesMailInTheInbox(t *testing.T) {
-	old := SpoolMaxBytes
-	SpoolMaxBytes = 4
-	t.Cleanup(func() { SpoolMaxBytes = old })
+	old := delivery.SpoolMaxBytes
+	delivery.SpoolMaxBytes = 4
+	t.Cleanup(func() { delivery.SpoolMaxBytes = old })
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil {
@@ -268,27 +269,27 @@ func (a *ackCounter) Term() error                      { a.terms++; return nil }
 func TestDedupeNeverAcksAHeldMessage(t *testing.T) {
 	e := &Endpoint{}
 	old := &ackCounter{}
-	h := &held{msgs: map[spool.Ref]pending{{Seq: 5}: {mail: render.Mail{Seq: 5, Body: []byte("abc")}, msg: old, key: "k1"}}, bytes: 3}
+	h := &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{{Seq: 5}: {Mail: render.Mail{Seq: 5, Body: []byte("abc")}, Msg: old, Key: "k1"}}, Bytes: 3}
 	seen := newSeenSet(0)
-	seen.mark(pending{mail: render.Mail{Seq: 5}, key: "k1"})
-	seen.mark(pending{mail: render.Mail{Seq: 6}, key: "k2"})
+	seen.Mark(delivery.Pending{Mail: render.Mail{Seq: 5}, Key: "k1"})
+	seen.Mark(delivery.Pending{Mail: render.Mail{Seq: 6}, Key: "k2"})
 
 	fresh := &ackCounter{}
-	got := e.dedupe([]pending{{mail: render.Mail{Seq: 5}, msg: fresh, key: "k1"}}, seen, h)
+	got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 5}, Msg: fresh, Key: "k1"}}, seen, h)
 	if len(got) != 0 || fresh.acks != 0 || old.acks != 0 {
 		t.Fatalf("held redelivery: got %d shown, acks new=%d old=%d", len(got), fresh.acks, old.acks)
 	}
-	if h.msgs[spool.Ref{Seq: 5}].msg != jetstream.Msg(fresh) || h.bytes != 3 || string(h.msgs[spool.Ref{Seq: 5}].mail.Body) != "abc" {
-		t.Fatalf("held entry not replaced in place: %+v bytes=%d", h.msgs[spool.Ref{Seq: 5}], h.bytes)
+	if h.Msgs[spool.Ref{Seq: 5}].Msg != jetstream.Msg(fresh) || h.Bytes != 3 || string(h.Msgs[spool.Ref{Seq: 5}].Mail.Body) != "abc" {
+		t.Fatalf("held entry not replaced in place: %+v bytes=%d", h.Msgs[spool.Ref{Seq: 5}], h.Bytes)
 	}
 
 	dup := &ackCounter{}
-	if got := e.dedupe([]pending{{mail: render.Mail{Seq: 6}, msg: dup, key: "k2"}}, seen, h); len(got) != 0 || dup.acks != 1 {
+	if got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 6}, Msg: dup, Key: "k2"}}, seen, h); len(got) != 0 || dup.acks != 1 {
 		t.Fatalf("shown duplicate: got %d shown, acks=%d", len(got), dup.acks)
 	}
 
 	nu := &ackCounter{}
-	if got := e.dedupe([]pending{{mail: render.Mail{Seq: 7}, msg: nu, key: "k3"}}, seen, h); len(got) != 1 || nu.acks != 0 {
+	if got := e.dedupe([]delivery.Pending{{Mail: render.Mail{Seq: 7}, Msg: nu, Key: "k3"}}, seen, h); len(got) != 1 || nu.acks != 0 {
 		t.Fatalf("new mail: got %d shown, acks=%d", len(got), nu.acks)
 	}
 }
@@ -299,14 +300,14 @@ func TestDedupeNeverAcksASecondDeliveryInTheBatch(t *testing.T) {
 	for _, key := range []string{"k1", ""} { // signed, unsigned
 		e := &Endpoint{}
 		first, second := &ackCounter{}, &ackCounter{}
-		got := e.dedupe([]pending{
-			{mail: render.Mail{Seq: 5}, msg: first, key: key},
-			{mail: render.Mail{Seq: 5}, msg: second, key: key},
-		}, newSeenSet(0), &held{msgs: map[spool.Ref]pending{}})
+		got := e.dedupe([]delivery.Pending{
+			{Mail: render.Mail{Seq: 5}, Msg: first, Key: key},
+			{Mail: render.Mail{Seq: 5}, Msg: second, Key: key},
+		}, newSeenSet(0), &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{}})
 		if first.acks != 0 || second.acks != 0 {
 			t.Fatalf("key %q: acked before it was shown: first %d, second %d", key, first.acks, second.acks)
 		}
-		if len(got) != 1 || got[0].msg != jetstream.Msg(second) {
+		if len(got) != 1 || got[0].Msg != jetstream.Msg(second) {
 			t.Fatalf("key %q: %d to show, want one with the newest handle", key, len(got))
 		}
 	}
@@ -318,13 +319,13 @@ func TestSeenSetWindowAndSequence(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	w := 2 * time.Minute
 	s := newSeenSet(w)
-	first := pending{key: "u\x00n", mail: render.Mail{Seq: 5, At: t0}}
+	first := delivery.Pending{Key: "u\x00n", Mail: render.Mail{Seq: 5, At: t0}}
 	if s.dup(first) {
 		t.Fatal("unseen is a dup")
 	}
-	s.mark(first)
-	at := func(seq uint64, d time.Duration) pending {
-		return pending{key: "u\x00n", mail: render.Mail{Seq: seq, At: t0.Add(d)}}
+	s.Mark(first)
+	at := func(seq uint64, d time.Duration) delivery.Pending {
+		return delivery.Pending{Key: "u\x00n", Mail: render.Mail{Seq: seq, At: t0.Add(d)}}
 	}
 	if !s.dup(at(5, 0)) {
 		t.Fatal("the same sequence and store time is a redelivery")
@@ -335,11 +336,11 @@ func TestSeenSetWindowAndSequence(t *testing.T) {
 	if s.dup(at(9, w)) {
 		t.Fatal("new sequence after the window is a new send")
 	}
-	if s.dup(pending{mail: render.Mail{Seq: 9, At: t0}}) {
+	if s.dup(delivery.Pending{Mail: render.Mail{Seq: 9, At: t0}}) {
 		t.Fatal("unsigned mail has no key and is never a dup")
 	}
 	for i := range 300 { // pruning keeps the set bounded
-		s.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(100 + i), At: t0.Add(time.Duration(i) * time.Minute)}})
+		s.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(100 + i), At: t0.Add(time.Duration(i) * time.Minute)}})
 	}
 	if len(s.m) > 100 {
 		t.Fatalf("set holds %d entries, want old ones pruned", len(s.m))
@@ -353,9 +354,9 @@ func TestSeenSetDropsReplayedCopyUntilSignatureIsNotFresh(t *testing.T) {
 	signed := t0.Format(time.RFC3339Nano)
 	resigned := t0.Add(3 * time.Minute).Format(time.RFC3339Nano)
 	s := newSeenSet(2 * time.Minute)
-	s.mark(pending{key: "u\x00n", ts: signed, mail: render.Mail{Seq: 5, At: t0}})
-	at := func(seq uint64, ts string, d time.Duration) pending {
-		return pending{key: "u\x00n", ts: ts, mail: render.Mail{Seq: seq, At: t0.Add(d)}}
+	s.Mark(delivery.Pending{Key: "u\x00n", Ts: signed, Mail: render.Mail{Seq: 5, At: t0}})
+	at := func(seq uint64, ts string, d time.Duration) delivery.Pending {
+		return delivery.Pending{Key: "u\x00n", Ts: ts, Mail: render.Mail{Seq: seq, At: t0.Add(d)}}
 	}
 	if !s.dup(at(9, signed, time.Minute)) {
 		t.Fatal("copy at +1m is a replay")
@@ -378,14 +379,14 @@ func TestSeenSetKeepsEveryShownTimestampUntilNotFresh(t *testing.T) {
 	a := t0.Format(time.RFC3339Nano)
 	b := t0.Add(150 * time.Second).Format(time.RFC3339Nano)
 	s := newSeenSet(2 * time.Minute)
-	at := func(seq uint64, ts string, d time.Duration) pending {
-		return pending{key: "u\x00n", ts: ts, mail: render.Mail{Seq: seq, At: t0.Add(d)}}
+	at := func(seq uint64, ts string, d time.Duration) delivery.Pending {
+		return delivery.Pending{Key: "u\x00n", Ts: ts, Mail: render.Mail{Seq: seq, At: t0.Add(d)}}
 	}
-	s.mark(at(5, a, 0))
+	s.Mark(at(5, a, 0))
 	if s.dup(at(7, b, 150*time.Second)) {
 		t.Fatal("re-send with a new timestamp is shown")
 	}
-	s.mark(at(7, b, 150*time.Second))
+	s.Mark(at(7, b, 150*time.Second))
 	if !s.dup(at(9, a, 285*time.Second)) { // past the re-send's window, within the original's signature age
 		t.Fatal("copy of the original after a re-send, still fresh, must be dropped")
 	}
@@ -456,7 +457,7 @@ func TestHookReprovisionDoesNotAckNewMailByAnOldTombstone(t *testing.T) {
 		t.Fatalf("send: seq %d, %v", seq, err)
 	}
 	until(t, "the message is spooled", func() bool { return len(waiting(t, sp)) == 1 })
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 1 {
 		t.Fatalf("unread %d, want 1: an old stream's tombstone acked unseen mail", n)
 	}
@@ -492,7 +493,7 @@ func TestHookUrgentWakesAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("normal mail woke the session before IdleWake: %q", got)
 	}
@@ -505,7 +506,7 @@ func TestHookUrgentWakesAtOnce(t *testing.T) {
 	if w := waiting(t, sp); len(w) != 2 || !w[1].Urgent || w[0].Urgent {
 		t.Fatalf("spool %+v", w)
 	}
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if got := ev.all(); len(got) != 1 {
 		t.Fatalf("the urgent message woke the session twice: %q", got)
 	}
@@ -531,7 +532,7 @@ func TestHookUrgentWakesAtOnce(t *testing.T) {
 	if w := waiting(t, sp); w[2].Urgent || w[2].Trust == string(sap.TrustVerified) {
 		t.Fatalf("an unverified urgent mark counted: %+v", w[2])
 	}
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if got := ev.all(); len(got) != 1 {
 		t.Fatalf("an unverified urgent mark woke the session: %q", got)
 	}

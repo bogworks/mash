@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
@@ -18,9 +19,9 @@ import (
 // listedKnobs shortens the idle wake and the spool check for a test, and puts them back.
 func listedKnobs(t *testing.T) {
 	t.Helper()
-	oi, oc := IdleWake, SpoolCheck
-	IdleWake, SpoolCheck = 300*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { IdleWake, SpoolCheck = oi, oc })
+	oi, oc := delivery.IdleWake, delivery.SpoolCheck
+	delivery.IdleWake, delivery.SpoolCheck = 300*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { delivery.IdleWake, delivery.SpoolCheck = oi, oc })
 }
 
 func sendQuestions(t *testing.T, f *fixture, n int) {
@@ -57,7 +58,7 @@ func TestListedStaysUnackedUntilRead(t *testing.T) {
 	sendQuestions(t, f, 2)
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 2 })
 	seqs := listAll(t, sp)
-	time.Sleep(5 * SpoolCheck)
+	time.Sleep(5 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 2 {
 		t.Fatalf("unread %d after a digest, want 2 (listed is not seen)", n)
 	}
@@ -68,7 +69,7 @@ func TestListedStaysUnackedUntilRead(t *testing.T) {
 		t.Fatal("MarkRead did not drain a listed message")
 	}
 	until(t, "the read message is acked", func() bool { return unread(t, a) == 1 })
-	time.Sleep(5 * SpoolCheck)
+	time.Sleep(5 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 1 {
 		t.Fatalf("unread %d, want 1: the other listed message is still unread", n)
 	}
@@ -113,7 +114,7 @@ func TestListedNeverWakes(t *testing.T) {
 	listAll(t, sp)
 	until(t, "waking_pending drops", func() bool { n, _ := a.waking.snapshot(); return n == 0 })
 	rung := len(ev.all())
-	time.Sleep(6 * IdleWake) // several idle wakes and backoffs
+	time.Sleep(6 * delivery.IdleWake) // several idle wakes and backoffs
 	if got := ev.all(); len(got) != rung {
 		t.Fatalf("woke for listed mail: %q", got)
 	}
@@ -131,7 +132,7 @@ func TestListedMailDoesNotHideOrRepeatInANewWake(t *testing.T) {
 	// The first wake of held mail comes IdleWake after it is spooled; the serve loop must notice the digest before it.
 	// The test waits for that notice (waking_pending drops) instead of sleeping past the wake, and IdleWake is a wide
 	// margin over the spool-to-notice gap on a loaded runner. Every wait below is a bounded poll.
-	IdleWake = 5 * time.Second
+	delivery.IdleWake = 5 * time.Second
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil {
@@ -169,7 +170,7 @@ func TestListedIsAckedWhenALaterHookShowsItInFull(t *testing.T) {
 	sendQuestions(t, f, 1)
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	seq := listAll(t, sp)[0]
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 1 {
 		t.Fatalf("unread %d, want 1", n)
 	}
@@ -188,7 +189,7 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 	// The respooled mail wakes IdleWake after it is spooled unless the serve loop has seen it listed by then. At 300 ms
 	// a loaded runner can take longer than that between the respool and the loop noticing the listing, so a first
 	// wake fires for mail already listed. A long idle wake gives the listing a wide margin; the waits are bounded by it.
-	IdleWake = 2 * time.Second
+	delivery.IdleWake = 2 * time.Second
 	f := newFixture(t, "a", "b")
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
 	open := func() (*Endpoint, *events, func()) {
@@ -229,8 +230,8 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 	_ = a1
 
 	var passes atomic.Int64 // settle passes begun: a pass runs its wake check after the seam, on the serve's one goroutine
-	testSettleSeam = func() { passes.Add(1) }
-	t.Cleanup(func() { testSettleSeam = nil }) // registered before the endpoint's stop, so it runs after the endpoint stops
+	delivery.TestSettleSeam = func() { passes.Add(1) }
+	t.Cleanup(func() { delivery.TestSettleSeam = nil }) // registered before the endpoint's stop, so it runs after the endpoint stops
 	a2, ev2, _ := open()
 	until(t, "respooled", func() bool { return len(waiting(t, sp)) == 3 })
 	for _, e := range waiting(t, sp) {
@@ -248,7 +249,7 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 	begun := passes.Load()
 	until(t, "a settle pass after the list", func() bool { return passes.Load() >= begun+2 })
 	rung := len(ev2.all())
-	time.Sleep(IdleWake + IdleWake/2) // past the first wake it would have rung, were the mail not listed
+	time.Sleep(delivery.IdleWake + delivery.IdleWake/2) // past the first wake it would have rung, were the mail not listed
 	if got := ev2.all(); len(got) != rung {
 		t.Fatalf("a wake loop after the rebind: %q", got)
 	}

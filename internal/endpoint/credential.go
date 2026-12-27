@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/credswap"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -172,7 +173,7 @@ func (e *Endpoint) LastCredentialLine() (line string, ok bool) {
 // is not handled twice, and after a swap reconnects the live connection so it signs in with the new creds file. Without the lease it does
 // nothing but release the message to the holder.
 func (e *Endpoint) handleCredential(m jetstream.Msg) {
-	if !e.mayAck(pending{}) {
+	if !e.mayAck(delivery.Pending{}) {
 		_ = m.Nak()
 		return
 	}
@@ -207,7 +208,7 @@ func (e *Endpoint) settleCredential(taken bool, report string, terr error, retry
 	afterTakeCredential()
 	// The lease may be lost during the swap: the new holder would redo it. Neither ack, notify nor reconnect; release the
 	// message so the holder is redelivered it, and a delivery whose JWT is already in the file is then taken as installed.
-	if !e.mayAck(pending{}) {
+	if !e.mayAck(delivery.Pending{}) {
 		e.log.Printf("the lease was lost while a credential delivery was handled; it is released to the holder, not acknowledged")
 		return credentialLost
 	}

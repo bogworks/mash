@@ -27,7 +27,6 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
-	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
 )
@@ -64,7 +63,7 @@ type Endpoint struct {
 	trafficSnap atomic.Pointer[delivery.Traffic]
 
 	// delivery is how held mail reaches the session: the spool, the wakes and the hook state (ADR 0302).
-	delivery deliveryState
+	delivery delivery.DeliveryState
 
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker
@@ -223,54 +222,6 @@ type Endpoint struct {
 	failBeforeAck func(seq uint64)
 	plainLog      *log.Logger // ClientOptions.PlainLog; never nil on an opened endpoint
 	s5            *s5Hooks    // ClientOptions.VerifyDiscovery; set at open and not changed
-}
-
-// deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. With holding
-// (holding.go), which works on it, it is the part that is to move to internal/delivery (ADR 0302). Its zero value is
-// ready but for spoolReq, which OpenClientWith makes, and rec, which it inits. It holds mutexes and atomics: never copy
-// it.
-type deliveryState struct {
-	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
-	// session switches delivery to the spool.
-	spool *spool.Spool
-	since time.Time
-	// onSpoolBound runs inside SetSpoolContext, under the spool lock, once the spool is bound to this session.
-	onSpoolBound func()
-	// fromStart: the session counts as hooked from the start (SpoolFromStart).
-	fromStart bool
-	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
-	noChannel bool
-	// fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
-	fault    delivery.SpoolFault
-	faultOn  bool
-	spoolReq chan spoolBind
-
-	// hl is the hookless detector's state (delivery/hookless.go), guarded by its own mutex: tool calls and the read tool reach
-	// it from other goroutines than Run's.
-	hl delivery.HooklessDetector
-	// rec writes the session record and counts the mail wakes (delivery/recorder.go).
-	rec delivery.Recorder
-
-	// wakeStart is when serve took the spool; lastWake when any wake (idle, urgent or backlog) last woke the session (zero: never). Neither
-	// survives a restart (hook.go, wakeBacklog).
-	wakeStart, lastWake time.Time
-	// wakeNoAt is when the inbox count last found no backlog for the backlog wake (hook.go, wakeBacklog).
-	wakeNoAt time.Time
-	// wakeNo is the no kept for a held set while it stands (hook.go, wakeBacklog).
-	wakeNo wakeNo
-	// wakeMu guards the wake's cached reading of the inbox and its one in-flight read (hook.go, wakeReading).
-	wakeMu       sync.Mutex
-	wakeCached   wakeResult
-	wakeInFlight bool
-	wakeCtx      context.Context // cancelled by Close (wakeContext)
-	wakeCancel   context.CancelFunc
-	// wakeRead replaces the wake's read of the inbox (tests that stall or fake it); nil is the real read, waitingNow.
-	wakeRead func(now time.Time) (waitingReading, bool)
-
-	heldN  atomic.Int32 // held count as of the last settle pass; read by tests
-	headMu sync.Mutex   // guards the stream-headroom cache (streamHasHeadroom)
-	headAt time.Time
-	headOK bool
 }
 
 // LeaseHeldError reports that another live session holds this endpoint name.
@@ -644,9 +595,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down, ended: ended,
 		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
-		delivery: deliveryState{spoolReq: make(chan spoolBind)},
+		delivery: delivery.DeliveryState{SpoolReq: make(chan delivery.SpoolBind)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
-	e.delivery.rec.Init()
+	e.delivery.Rec.Init()
 	if opts.Presence {
 		// Asked before anything else, so the answers arrive while the rest of the open is under way.
 		e.pre.probe = e.startPresence()
@@ -1373,7 +1324,7 @@ func (e *Endpoint) Disconnected() error {
 
 // Close releases the lease and closes the connection.
 func (e *Endpoint) Close() {
-	e.delivery.stopWake()
+	e.delivery.StopWake()
 	e.StopService()
 	e.stopLease()
 	if e.ended != nil {

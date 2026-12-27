@@ -5,15 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 )
 
 // v0.2.7: a session that has run no hook yet has nothing to idle on, so under SpoolFromStart mail that wakes wakes at
 // once, each message once; fyi and result still wait. After the first hook the idle wake rules apply as before.
 func TestSpoolFromStartWakesAtOnceBeforeTheFirstHook(t *testing.T) {
-	oi := IdleWake
-	IdleWake = time.Hour // any wake inside the test is not the idle wake
-	t.Cleanup(func() { IdleWake = oi })
+	oi := delivery.IdleWake
+	delivery.IdleWake = time.Hour // any wake inside the test is not the idle wake
+	t.Cleanup(func() { delivery.IdleWake = oi })
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a") // sp.Touch is never called
 	b := f.client(t, "b")
@@ -34,7 +35,7 @@ func TestSpoolFromStartWakesAtOnceBeforeTheFirstHook(t *testing.T) {
 	if got[1] != "2 messages from "+tdot("b")+" (task)" {
 		t.Fatalf("the second wake %q", got[1])
 	}
-	time.Sleep(4 * SpoolCheck)
+	time.Sleep(4 * delivery.SpoolCheck)
 	if got := ev.all(); len(got) != 2 {
 		t.Fatalf("%d wakes, want 2 (each message rings once): %q", len(got), got)
 	}
@@ -44,9 +45,9 @@ func TestSpoolFromStartWakesAtOnceBeforeTheFirstHook(t *testing.T) {
 }
 
 func TestSpoolFromStartFyiAndResultDoNotWakeBeforeTheFirstHook(t *testing.T) {
-	oi := IdleWake
-	IdleWake = time.Hour
-	t.Cleanup(func() { IdleWake = oi })
+	oi := delivery.IdleWake
+	delivery.IdleWake = time.Hour
+	t.Cleanup(func() { delivery.IdleWake = oi })
 	f := newFixture(t, "a", "b")
 	_, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	b := f.client(t, "b")
@@ -56,7 +57,7 @@ func TestSpoolFromStartFyiAndResultDoNotWakeBeforeTheFirstHook(t *testing.T) {
 		}
 	}
 	until(t, "both spooled", func() bool { return len(waiting(t, sp)) == 2 })
-	time.Sleep(8 * SpoolCheck)
+	time.Sleep(8 * delivery.SpoolCheck)
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("fyi or result woke the session before any hook: %q", got)
 	}

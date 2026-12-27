@@ -191,9 +191,9 @@ func TestSendWithSetsTheKindHeader(t *testing.T) {
 // Mail that never wakes still wakes the session once it is a backlog near the consumer's limit, so waking mail behind it
 // can arrive (codex H1 on #75): 4 held fyi do not wake with SpoolWakeCount 5, 5 do.
 func TestFyiBacklogAtTheCountWakes(t *testing.T) {
-	old := SpoolWakeCount
-	SpoolWakeCount = 5
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	f, ev, sp, b := kindFixtureSpool(t)
 	ctx := context.Background()
 	for i := 0; i < 4; i++ {
@@ -219,9 +219,9 @@ func TestFyiBacklogAtTheCountWakes(t *testing.T) {
 
 // The same by held bytes: SpoolWakeBytes wakes.
 func TestFyiBacklogAtTheWakeBytesWakes(t *testing.T) {
-	old := SpoolWakeBytes
-	SpoolWakeBytes = 30000
-	t.Cleanup(func() { SpoolWakeBytes = old })
+	old := delivery.SpoolWakeBytes
+	delivery.SpoolWakeBytes = 30000
+	t.Cleanup(func() { delivery.SpoolWakeBytes = old })
 	f, ev, sp, b := kindFixtureSpool(t)
 	ctx := context.Background()
 	if _, err := b.SendWith(ctx, tdot("a"), strings.Repeat("x", 20000), SendOptions{Kind: kind.FYI}); err != nil {
@@ -240,9 +240,9 @@ func TestFyiBacklogAtTheWakeBytesWakes(t *testing.T) {
 
 // A waking message the spool's byte cap turned away still wakes the session to drain what is held.
 func TestSpoolFullWakes(t *testing.T) {
-	old := SpoolMaxBytes
-	SpoolMaxBytes = 20
-	t.Cleanup(func() { SpoolMaxBytes = old })
+	old := delivery.SpoolMaxBytes
+	delivery.SpoolMaxBytes = 20
+	t.Cleanup(func() { delivery.SpoolMaxBytes = old })
 	f, ev, sp, b := kindFixtureSpool(t)
 	ctx := context.Background()
 	if _, err := b.SendWith(ctx, tdot("a"), "123456", SendOptions{Kind: kind.FYI}); err != nil {
@@ -258,16 +258,16 @@ func TestSpoolFullWakes(t *testing.T) {
 
 // The byte wake comes well before the inbox stream discards old (unacked) messages: its limit counts headers too.
 func TestSpoolWakeBytesIsWellBelowTheInboxLimit(t *testing.T) {
-	if SpoolWakeBytes > store.InboxMaxBytes/4 {
-		t.Fatalf("SpoolWakeBytes %d is above a quarter of the inbox stream's %d", SpoolWakeBytes, store.InboxMaxBytes)
+	if delivery.SpoolWakeBytes > store.InboxMaxBytes/4 {
+		t.Fatalf("SpoolWakeBytes %d is above a quarter of the inbox stream's %d", delivery.SpoolWakeBytes, store.InboxMaxBytes)
 	}
 }
 
 // Large headers on a tiny body count toward the byte backlog wake, as they count toward the inbox stream's limit.
 func TestFyiBacklogCountsHeaders(t *testing.T) {
-	old := SpoolWakeBytes
-	SpoolWakeBytes = 2000
-	t.Cleanup(func() { SpoolWakeBytes = old })
+	old := delivery.SpoolWakeBytes
+	delivery.SpoolWakeBytes = 2000
+	t.Cleanup(func() { delivery.SpoolWakeBytes = old })
 	f, ev, sp, _ := kindFixtureSpool(t)
 	nc := f.e.ConnAs(t, f.creds["b"], tkey("b"))
 	id := identity(t, f.creds["b"])

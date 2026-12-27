@@ -13,22 +13,23 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/msgref"
 	"github.com/bogworks/mash/internal/render"
 )
 
 // leaveMail is mail of one key: signed as ts, stored d after a fixed time.
-func leaveMail(seq uint64, ts string, d time.Duration) pending {
-	return pending{key: "u\x00n", ts: ts, mail: render.Mail{Seq: seq, At: time.Unix(100000, 0).Add(d)}}
+func leaveMail(seq uint64, ts string, d time.Duration) delivery.Pending {
+	return delivery.Pending{Key: "u\x00n", Ts: ts, Mail: render.Mail{Seq: seq, At: time.Unix(100000, 0).Add(d)}}
 }
 
 // takeOne is what dedupe and Receiver.take do with one delivery: true when it is shown.
-func (s *seenSet) takeOne(p pending) bool {
+func (s *seenSet) takeOne(p delivery.Pending) bool {
 	if s.dup(p) {
 		s.leave(p)
 		return false
 	}
-	s.mark(p)
+	s.Mark(p)
 	return true
 }
 
@@ -47,23 +48,23 @@ func TestSeenCopyOfADroppedRepeat(t *testing.T) {
 	for _, sameBatch := range []bool{false, true} {
 		e, _ := droppedEndpoint(t, &strings.Builder{})
 		e.duplicateWindow = 2 * time.Minute
-		h := &held{msgs: map[msgref.Ref]pending{}}
+		h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}}
 		seen := newSeenSet(e.dupWindow())
 		a, b := leaveMail(1, "a", 0), leaveMail(2, "b", time.Minute)
-		b.msg = &ackCounter{}
-		batches := [][]pending{{a}, {b}}
+		b.Msg = &ackCounter{}
+		batches := [][]delivery.Pending{{a}, {b}}
 		if sameBatch {
-			batches = [][]pending{{a, b}}
+			batches = [][]delivery.Pending{{a, b}}
 		}
 		for _, batch := range batches {
 			show := e.dedupe(batch, seen, h)
 			if sameBatch {
 				for i := range 300 { // the sweep of a large set, before the first is marked
-					seen.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(100 + i), At: a.mail.At}})
+					seen.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(100 + i), At: a.Mail.At}})
 				}
 			}
 			for _, p := range show {
-				seen.mark(p)
+				seen.Mark(p)
 			}
 			for i := range 300 { // gone again: the later re-send is not to sweep this key
 				delete(seen.m, fmt.Sprint("k", i))
@@ -93,7 +94,7 @@ func TestSeenDroppedRepeat(t *testing.T) {
 		if other {
 			s.takeOne(leaveMail(4, "c", 10*time.Minute))
 		}
-		s.forget(a)
+		s.Forget(a)
 		if !s.takeOne(a) {
 			t.Fatalf("another shown %v: the redelivery of a forgotten mail is dropped", other)
 		}
@@ -115,31 +116,31 @@ type mainSeen struct {
 	seqs map[msgref.Ref]bool
 }
 
-func (s *mainSeen) dup(p pending, window time.Duration) bool {
-	if s.seqs[refOf(p.mail)] {
+func (s *mainSeen) dup(p delivery.Pending, window time.Duration) bool {
+	if s.seqs[refOf(p.Mail)] {
 		return true
 	}
-	en, ok := s.m[p.key]
+	en, ok := s.m[p.Key]
 	if !ok {
 		return false
 	}
-	if en.ref == refOf(p.mail) || p.mail.At.Sub(en.at) < window {
+	if en.ref == refOf(p.Mail) || p.Mail.At.Sub(en.at) < window {
 		return true
 	}
-	_, copied := en.tss[p.ts]
-	return p.ts != "" && copied
+	_, copied := en.tss[p.Ts]
+	return p.Ts != "" && copied
 }
 
-func (s *mainSeen) mark(p pending, retention time.Duration) {
+func (s *mainSeen) mark(p delivery.Pending, retention time.Duration) {
 	tss := map[string]time.Time{}
-	for ts, at := range s.m[p.key].tss {
-		if p.mail.At.Sub(at) < retention {
+	for ts, at := range s.m[p.Key].tss {
+		if p.Mail.At.Sub(at) < retention {
 			tss[ts] = at
 		}
 	}
-	tss[p.ts] = p.mail.At
-	s.m[p.key] = seenEntry{ref: refOf(p.mail), at: p.mail.At, tss: tss}
-	s.seqs[refOf(p.mail)] = true
+	tss[p.Ts] = p.Mail.At
+	s.m[p.Key] = seenEntry{ref: refOf(p.Mail), at: p.Mail.At, tss: tss}
+	s.seqs[refOf(p.Mail)] = true
 }
 
 // Every history of 2 to 4 deliveries of one key, in every order. A mail is a copy when its signed timestamp was shown
@@ -147,23 +148,23 @@ func (s *mainSeen) mark(p pending, retention time.Duration) {
 // every delivery shown: we show the genuine ones, and only those.
 func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 	const w = 2 * time.Minute
-	var all []pending
+	var all []delivery.Pending
 	for _, ts := range []string{"a", "b", "c", "d"} {
 		for _, m := range []float64{0, 1, 2.5, 3, 5, 10} {
 			all = append(all, leaveMail(0, ts, time.Duration(m*float64(time.Minute))))
 		}
 	}
 	classes := map[string]int{}
-	var walk func(hist []pending)
-	walk = func(hist []pending) {
+	var walk func(hist []delivery.Pending)
+	walk = func(hist []delivery.Pending) {
 		if len(hist) >= 2 {
 			ours, old := newSeenSet(w), &mainSeen{m: map[string]seenEntry{}, seqs: map[msgref.Ref]bool{}}
-			var shown, dropped []pending
+			var shown, dropped []delivery.Pending
 			for i, p := range hist {
-				p.mail.Seq = uint64(i + 1)
-				wasShown := slices.ContainsFunc(shown, func(q pending) bool { return q.ts == p.ts })
-				after := slices.ContainsFunc(dropped, func(q pending) bool { return q.ts == p.ts && p.mail.At.After(q.mail.At) })
-				near := slices.ContainsFunc(shown, func(q pending) bool { return p.mail.At.Sub(q.mail.At).Abs() < w })
+				p.Mail.Seq = uint64(i + 1)
+				wasShown := slices.ContainsFunc(shown, func(q delivery.Pending) bool { return q.Ts == p.Ts })
+				after := slices.ContainsFunc(dropped, func(q delivery.Pending) bool { return q.Ts == p.Ts && p.Mail.At.After(q.Mail.At) })
+				near := slices.ContainsFunc(shown, func(q delivery.Pending) bool { return p.Mail.At.Sub(q.Mail.At).Abs() < w })
 				genuine := !wasShown && !after && !near
 				we := ours.takeOne(p)
 				was := !old.dup(p, w)
@@ -202,14 +203,14 @@ func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 			walk(append(hist, p))
 		}
 	}
-	walk(make([]pending, 0, 4))
+	walk(make([]delivery.Pending, 0, 4))
 	t.Logf("histories by class of difference in the last delivery: %v", classes)
 }
 
-func leaveText(hist []pending) string {
+func leaveText(hist []delivery.Pending) string {
 	var b strings.Builder
 	for _, p := range hist {
-		fmt.Fprintf(&b, " (%s, %v)", p.ts, p.mail.At.Sub(time.Unix(100000, 0)))
+		fmt.Fprintf(&b, " (%s, %v)", p.Ts, p.Mail.At.Sub(time.Unix(100000, 0)))
 	}
 	return b.String()
 }
@@ -218,11 +219,11 @@ func leaveText(hist []pending) string {
 func TestSeenCopyInTheBatchOfAFailedDelivery(t *testing.T) {
 	e, _ := droppedEndpoint(t, &strings.Builder{})
 	e.duplicateWindow = 2 * time.Minute
-	h := &held{msgs: map[msgref.Ref]pending{}}
+	h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}}
 	seen := newSeenSet(e.dupWindow())
-	of := func(seq uint64, d time.Duration) pending {
+	of := func(seq uint64, d time.Duration) delivery.Pending {
 		p := leaveMail(seq, "a", d)
-		p.msg = &ackCounter{}
+		p.Msg = &ackCounter{}
 		return p
 	}
 	var shown int
@@ -235,7 +236,7 @@ func TestSeenCopyInTheBatchOfAFailedDelivery(t *testing.T) {
 		shown++
 		return nil
 	}
-	for _, batch := range [][]pending{{of(1, 0), of(2, 0)}, {of(1, 0)}, {of(3, 3*time.Minute)}} {
+	for _, batch := range [][]delivery.Pending{{of(1, 0), of(2, 0)}, {of(1, 0)}, {of(3, 3*time.Minute)}} {
 		if show := e.dedupe(batch, seen, h); len(show) > 0 {
 			e.deliverBatch(deliver, show, seen)
 		}
@@ -246,12 +247,12 @@ func TestSeenCopyInTheBatchOfAFailedDelivery(t *testing.T) {
 }
 
 // keyRig runs batches of one key through dedupe and delivery, and says how many mails of a batch were written.
-func keyRig(t *testing.T) (e *Endpoint, run func(fail bool, batch ...pending) int) {
+func keyRig(t *testing.T) (e *Endpoint, run func(fail bool, batch ...delivery.Pending) int) {
 	e, _ = droppedEndpoint(t, &strings.Builder{})
 	e.duplicateWindow = 2 * time.Minute
-	h := &held{msgs: map[msgref.Ref]pending{}}
+	h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}}
 	seen := newSeenSet(e.dupWindow())
-	return e, func(fail bool, batch ...pending) int {
+	return e, func(fail bool, batch ...delivery.Pending) int {
 		var written int
 		if show := e.dedupe(batch, seen, h); len(show) > 0 {
 			e.deliverBatch(func(string, map[string]string) error {
@@ -266,9 +267,9 @@ func keyRig(t *testing.T) (e *Endpoint, run func(fail bool, batch ...pending) in
 	}
 }
 
-func keyMail(seq uint64, ts string, d time.Duration) pending {
+func keyMail(seq uint64, ts string, d time.Duration) delivery.Pending {
 	p := leaveMail(seq, ts, d)
-	p.msg = &ackCounter{}
+	p.Msg = &ackCounter{}
 	return p
 }
 
@@ -303,7 +304,7 @@ func TestSeenRedeliveryOfAnUnackedRepeat(t *testing.T) {
 	a, b := keyMail(1, "a", 0), keyMail(2, "b", time.Minute)
 	run(true, a, b)
 	e.cfg.StateDir = dir
-	if n := b.msg.(*ackCounter).acks; n != 0 {
+	if n := b.Msg.(*ackCounter).acks; n != 0 {
 		t.Fatalf("the repeat is acknowledged %d times", n)
 	}
 	if run(false, b) != 1 {
@@ -322,7 +323,7 @@ func TestSeenSweepKeepsTheKeyOfTheMail(t *testing.T) {
 	s := newSeenSet(2 * time.Minute)
 	s.takeOne(leaveMail(1, "a", 0))
 	for i := range 300 {
-		s.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(100 + i), At: leaveMail(0, "", 0).mail.At}})
+		s.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(100 + i), At: leaveMail(0, "", 0).Mail.At}})
 	}
 	if !s.takeOne(leaveMail(3, "b", 10*time.Minute)) {
 		t.Fatal("the re-send is not shown")
@@ -340,7 +341,7 @@ func TestSeenForgetKeepsTheDroppedRepeat(t *testing.T) {
 	if s.takeOne(leaveMail(2, "b", time.Minute)) {
 		t.Fatal("the repeat is shown")
 	}
-	s.forget(a)
+	s.Forget(a)
 	if !s.takeOne(a) {
 		t.Fatal("the redelivery of the forgotten mail is dropped")
 	}
@@ -353,8 +354,8 @@ func TestSeenForgetKeepsTheDroppedRepeat(t *testing.T) {
 func TestSeenSweepKeepsARecentDroppedRepeat(t *testing.T) {
 	s := newSeenSet(2 * time.Minute)
 	other := func(n int, d time.Duration) {
-		at := leaveMail(0, "", d).mail.At
-		s.mark(pending{key: fmt.Sprint("k", n), mail: render.Mail{Seq: uint64(100 + n), At: at}})
+		at := leaveMail(0, "", d).Mail.At
+		s.Mark(delivery.Pending{Key: fmt.Sprint("k", n), Mail: render.Mail{Seq: uint64(100 + n), At: at}})
 	}
 	for i := range 300 {
 		other(i, 0)
@@ -364,10 +365,10 @@ func TestSeenSweepKeepsARecentDroppedRepeat(t *testing.T) {
 		t.Fatal("the repeat is shown")
 	}
 	only := leaveMail(3, "c", 110*time.Second) // a key that has only left
-	only.key = "u\x00only"
+	only.Key = "u\x00only"
 	s.leave(only)
 	other(1000, s.retention())
-	if _, ok := s.m[only.key]; !ok {
+	if _, ok := s.m[only.Key]; !ok {
 		t.Fatal("the key with a recent dropped repeat only is gone")
 	}
 	if s.takeOne(leaveMail(4, "b", 6*time.Minute)) {
@@ -377,7 +378,7 @@ func TestSeenSweepKeepsARecentDroppedRepeat(t *testing.T) {
 		other(2000+i, s.retention())
 	}
 	other(1001, 30*time.Minute)
-	for _, k := range []string{"u\x00n", only.key} {
+	for _, k := range []string{"u\x00n", only.Key} {
 		if en, ok := s.m[k]; ok {
 			t.Fatalf("%q is kept with everything old: %+v", k, en)
 		}

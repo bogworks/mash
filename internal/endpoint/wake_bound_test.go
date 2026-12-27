@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -42,7 +43,7 @@ func boundFixtureE(t *testing.T, idle time.Duration) (*Endpoint, *events, spool.
 // mail as held only after the spool Put, so a drain taken on the spool count can land before the last arrival is held.
 func waitHeld(t *testing.T, e *Endpoint, n int) {
 	t.Helper()
-	until(t, fmt.Sprintf("%d held by the endpoint", n), func() bool { return e.delivery.heldN.Load() == int32(n) })
+	until(t, fmt.Sprintf("%d held by the endpoint", n), func() bool { return e.delivery.HeldN.Load() == int32(n) })
 }
 
 // noWakeBefore fails if the session was woken again (beyond the already wakes seen) before d has passed since start; it
@@ -114,9 +115,9 @@ func TestIdleSpellRunsFromTheLastDrain(t *testing.T) {
 
 // A crowded backlog that nobody drains wakes at once, long before the idle wake.
 func TestCrowdedBacklogWithoutDrainWakesAtOnce(t *testing.T) {
-	old := SpoolWakeCount
-	SpoolWakeCount = 5
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	const idle = 20 * time.Second
 	ev, _, b := boundFixture(t, idle)
 	ctx := context.Background()
@@ -135,9 +136,9 @@ func TestCrowdedBacklogWithoutDrainWakesAtOnce(t *testing.T) {
 // A crowded backlog behind a hook drain waits for the idle wake after the drain while it is shrinking: no wake before
 // it, then a wake.
 func TestCrowdedBacklogAfterADrainWaitsForTheIdleSpell(t *testing.T) {
-	old := SpoolWakeCount
-	SpoolWakeCount = 5
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	ep, ev, sp, b := boundFixtureE(t, boundIdle)
 	for i := 0; i < 6; i++ {
 		sendFYI(t, b, "fyi")
@@ -168,9 +169,9 @@ func sendFYI(t *testing.T, b *Endpoint, body string) {
 // A drain does not hold back the wake once new mail makes the crowded backlog grow: the wake comes long before the
 // idle wake.
 func TestCrowdedBacklogGrowingAfterADrainWakesAtOnce(t *testing.T) {
-	old := SpoolWakeCount
-	SpoolWakeCount = 5
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	const idle = 20 * time.Second
 	ep, ev, sp, b := boundFixtureE(t, idle)
 	for i := 0; i < 6; i++ {
@@ -193,9 +194,9 @@ func TestCrowdedBacklogGrowingAfterADrainWakesAtOnce(t *testing.T) {
 // A held count past 3/2 of SpoolWakeCount wakes at once right after a drain even though the backlog shrinks: growth
 // detection is best effort, so the count has a hard line of its own.
 func TestCrowdedCountPastTheHardLineWakesAfterADrain(t *testing.T) {
-	old := SpoolWakeCount
-	SpoolWakeCount = 5 // hard line 7
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5 // hard line 7
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	const idle = 20 * time.Second
 	ep, ev, sp, b := boundFixtureE(t, idle)
 	for i := 0; i < 12; i++ {
@@ -215,9 +216,9 @@ func TestCrowdedCountPastTheHardLineWakesAfterADrain(t *testing.T) {
 // Held bytes past half the inbox limit (twice SpoolWakeBytes) wake at once even right after a drain and a shrinking
 // backlog.
 func TestCrowdedBytesPastTheHardLineWakeAfterADrain(t *testing.T) {
-	oldB, oldC := SpoolWakeBytes, SpoolWakeCount
-	SpoolWakeBytes = 2 << 10
-	t.Cleanup(func() { SpoolWakeBytes, SpoolWakeCount = oldB, oldC })
+	oldB, oldC := delivery.SpoolWakeBytes, delivery.SpoolWakeCount
+	delivery.SpoolWakeBytes = 2 << 10
+	t.Cleanup(func() { delivery.SpoolWakeBytes, delivery.SpoolWakeCount = oldB, oldC })
 	const idle = 20 * time.Second
 	ep, ev, sp, b := boundFixtureE(t, idle)
 	body := strings.Repeat("x", 1<<10)
@@ -253,9 +254,9 @@ func fakeStreamBytes(t *testing.T, bytes, max uint64, err error) *atomic.Int32 {
 // and wake the backlog at once without reading the stream.
 func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
 	t.Helper()
-	old := SpoolWakeCount
-	SpoolWakeCount = 5
-	t.Cleanup(func() { SpoolWakeCount = old })
+	old := delivery.SpoolWakeCount
+	delivery.SpoolWakeCount = 5
+	t.Cleanup(func() { delivery.SpoolWakeCount = old })
 	ep, ev, sp, b := boundFixtureE(t, 20*time.Second)
 	for i := 0; i < 6; i++ {
 		sendFYI(t, b, "fyi")
@@ -263,7 +264,7 @@ func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
 	// Serve reads its lease before it spools: when that read times out on a slow host, the mail is handed back and comes
 	// again a second later, so a few slow reads can use up 5 s (#2256). 20 s is the idle wake of these tests.
 	untilWithin(t, 20*time.Second, "6 spooled", func() bool { return len(waiting(t, sp)) == 6 }, func() string {
-		return fmt.Sprintf("%d spooled, %d held, %d wakes, lease gone %v, lease confirmed %v", len(waiting(t, sp)), ep.delivery.heldN.Load(),
+		return fmt.Sprintf("%d spooled, %d held, %d wakes, lease gone %v, lease confirmed %v", len(waiting(t, sp)), ep.delivery.HeldN.Load(),
 			len(ev.all()), ep.leaseGone.Load(), ep.verdict() == verdictHeld)
 	})
 	waitHeld(t, ep, 6)
@@ -298,7 +299,7 @@ func TestStreamHeadroomIsCached(t *testing.T) {
 	calls := fakeStreamBytes(t, 1, 100, nil)
 	e := &Endpoint{}
 	for i := 0; i < 50; i++ {
-		if !e.streamHasHeadroom(context.Background()) {
+		if !e.holding().StreamHasHeadroom(context.Background()) {
 			t.Fatal("no headroom at 1% of the limit")
 		}
 	}

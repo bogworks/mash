@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -1078,7 +1079,7 @@ func TestReceiveAckFloorIsRemembered(t *testing.T) {
 			t.Errorf("floor %d, known %v; want 5", floor, ok)
 		}
 		p.r.seen.pruneAt, p.r.seen.pruneEvery = 2, 0
-		p.r.seen.mark(pending{key: "k", mail: render.Mail{Seq: 6, At: time.Now()}})
+		p.r.seen.Mark(delivery.Pending{Key: "k", Mail: render.Mail{Seq: 6, At: time.Now()}})
 		if n := len(p.r.seen.seqs); n != 1 {
 			t.Errorf("%d in the set, want 1", n)
 		}
@@ -1126,8 +1127,8 @@ func TestReceiveDoneHoldsNoMessage(t *testing.T) {
 		t.Fatalf("%d on the list", len(p.r.list))
 	}
 	for seq, en := range p.r.list {
-		if !en.done || en.msg != nil || en.p.msg != nil || len(en.p.mail.Body) != 0 {
-			t.Errorf("#%d is kept: done %v, message %v", seq, en.done, en.msg != nil || en.p.msg != nil)
+		if !en.done || en.msg != nil || en.p.Msg != nil || len(en.p.Mail.Body) != 0 {
+			t.Errorf("#%d is kept: done %v, message %v", seq, en.done, en.msg != nil || en.p.Msg != nil)
 		}
 	}
 }
@@ -1365,7 +1366,7 @@ func noAckAfterDropName(t *testing.T, again bool) {
 	}, nil)
 	var acks atomic.Int32
 	p.r.mu.Lock()
-	p.r.waiting[1].p.msg = ackSpy{p.r.waiting[1].msg, &acks}
+	p.r.waiting[1].p.Msg = ackSpy{p.r.waiting[1].msg, &acks}
 	p.r.mu.Unlock()
 	g.next(p, 1)
 	l.blocked.Store(true)
@@ -1386,7 +1387,7 @@ func noAckAfterDropName(t *testing.T, again bool) {
 	if n := acks.Load(); n != 0 {
 		t.Errorf("%d acknowledgements after DropName", n)
 	}
-	if got := p.ep.mayAck(pending{}); got != again {
+	if got := p.ep.mayAck(delivery.Pending{}); got != again {
 		t.Errorf("mayAck = %v, want %v", got, again)
 	}
 }

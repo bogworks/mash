@@ -161,8 +161,8 @@ func (w *wakingTracker) add(seq msgref.Ref, wakes bool) {
 	}
 }
 
-// promote counts an unread message that was added as one that does not wake and is now known to.
-func (w *wakingTracker) promote(seq msgref.Ref) {
+// Promote counts an unread message that was added as one that does not wake and is now known to.
+func (w *wakingTracker) Promote(seq msgref.Ref) {
 	if w == nil {
 		return
 	}
@@ -178,8 +178,8 @@ func (w *wakingTracker) promote(seq msgref.Ref) {
 	}
 }
 
-// counted reports whether an unread message counts as one that wakes.
-func (w *wakingTracker) counted(seq msgref.Ref) bool {
+// Counted reports whether an unread message counts as one that wakes.
+func (w *wakingTracker) Counted(seq msgref.Ref) bool {
 	if w == nil {
 		return false
 	}
@@ -188,10 +188,10 @@ func (w *wakingTracker) counted(seq msgref.Ref) bool {
 	return w.unread[seq]
 }
 
-// listed stops counting a message a hook has listed in a digest: the model was told of it and to read it, so it is not
+// Listed stops counting a message a hook has listed in a digest: the model was told of it and to read it, so it is not
 // mail that should wake it. It stays unread (unacked) and is forgotten by done when acked; a redelivery's add changes
 // nothing.
-func (w *wakingTracker) listed(seq msgref.Ref) {
+func (w *wakingTracker) Listed(seq msgref.Ref) {
 	if w == nil {
 		return
 	}
@@ -207,8 +207,8 @@ func (w *wakingTracker) listed(seq msgref.Ref) {
 	}
 }
 
-// done forgets a message that has been shown (acked).
-func (w *wakingTracker) done(seq msgref.Ref) {
+// Done forgets a message that has been shown (acked).
+func (w *wakingTracker) Done(seq msgref.Ref) {
 	if w == nil {
 		return
 	}

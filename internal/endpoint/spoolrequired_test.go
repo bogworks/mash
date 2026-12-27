@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -26,9 +27,9 @@ func (r *reports) all() []string {
 // quickHold shortens the redelivery delay of held mail for a test.
 func quickHold(t *testing.T) {
 	t.Helper()
-	od := spoolFullDelay
-	spoolFullDelay = time.Second
-	t.Cleanup(func() { spoolFullDelay = od })
+	od := delivery.SpoolFullDelay
+	delivery.SpoolFullDelay = time.Second
+	t.Cleanup(func() { delivery.SpoolFullDelay = od })
 }
 
 func noBody(t *testing.T, ev *events, body string) {
