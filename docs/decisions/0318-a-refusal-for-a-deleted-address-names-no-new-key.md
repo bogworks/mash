@@ -41,6 +41,8 @@ Chosen: A.
 4. Where the directory cannot be read, mash cannot know that the address was deleted, and the hint may stay as it is for
    any other address.
 
+Other refusals are not covered: a file that is already there, creds that do not match, or a clock that is behind.
+
 The rest of ADR 0297 and ADR 0314 stays.
 
 ### Consequences
