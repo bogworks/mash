@@ -398,7 +398,8 @@ func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
 }
 
 // refusedAnswerer is a, which the server does not let publish to b, with a prompt from b to answer.
-func refusedAnswerer(t *testing.T) (context.Context, *Endpoint, PromptEvent) {
+// Each before is called with a while nothing can be refused yet.
+func refusedAnswerer(t *testing.T, before ...func(*Endpoint)) (context.Context, *Endpoint, PromptEvent) {
 	t.Helper()
 	f := newFixture(t, "b")
 	perms := *admin.Permissions(taddr("a"))
@@ -413,6 +414,9 @@ func refusedAnswerer(t *testing.T) (context.Context, *Endpoint, PromptEvent) {
 	t.Cleanup(cancel)
 	if err := a.LoadDirectory(ctx); err != nil {
 		t.Fatal(err)
+	}
+	for _, set := range before {
+		set(a)
 	}
 	got := make(chan PromptEvent, 1)
 	a.TakePrompts(func(p PromptEvent) { got <- p })
@@ -451,12 +455,13 @@ func TestPromptAnswerRefusedBeforeAReconnect(t *testing.T) {
 
 // The error handler is stuck on the refusal, so the sentinel does not come back and a quiet connection shows nothing.
 func TestPromptAnswerRefusedWhileTheErrorHandlerIsStuck(t *testing.T) {
-	ctx, a, p := refusedAnswerer(t)
-	free := make(chan struct{})
-	t.Cleanup(func() { close(free) })
-	parse := a.refusals.parse
-	a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
-	a.refusals.sentinelWait = 100 * time.Millisecond
+	ctx, a, p := refusedAnswerer(t, func(a *Endpoint) {
+		free := make(chan struct{})
+		t.Cleanup(func() { close(free) }) // before a.Close
+		parse := a.refusals.parse
+		a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
+		a.refusals.sentinelWait = 100 * time.Millisecond
+	})
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, ErrAnswerUnknown) {
 		t.Fatalf("got %v", err)
 	}
