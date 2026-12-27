@@ -488,7 +488,8 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 	mail, err := e.checkDelivered(ctx, m, ref.Seq)
 	if err != nil {
 		// Not known, so neither delivered nor refused: tried again.
-		if ctx.Err() == nil {
+		// Silent only when called off: a Receiver's try has a deadline, and one that runs out is told of.
+		if !errors.Is(ctx.Err(), context.Canceled) {
 			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
 		}
 		_ = m.NakWithDelay(time.Second)

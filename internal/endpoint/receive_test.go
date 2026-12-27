@@ -1233,3 +1233,35 @@ func TestReceiveNameLetGoDuringRefresh(t *testing.T) {
 	_, err := p.r.Next(ctxFor(t, 5*time.Second))
 	wantLost(t, "Next", err)
 }
+
+// uncheckable is a delivery of mail that judge has to read again.
+type uncheckable struct {
+	jetstream.Msg
+	subject string
+}
+
+func (u uncheckable) Metadata() (*jetstream.MsgMetadata, error) {
+	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 7, Consumer: 1}, NumDelivered: 1}, nil
+}
+func (u uncheckable) Subject() string                  { return u.subject }
+func (u uncheckable) Headers() nats.Header             { return nil }
+func (u uncheckable) NakWithDelay(time.Duration) error { return nil }
+
+// A check that ran out of its own time is told of; one that was called off is not.
+func TestReceiveCheckTimedOutIsTold(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.open(g.line.url())
+	m := uncheckable{subject: taddr("a").MailSubject()}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.ep.judge(cancelled, m)
+	if s := p.log.String(); strings.Contains(s, "not checked") {
+		t.Fatalf("told of a check that was called off:\n%s", s)
+	}
+	late, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	p.ep.judge(late, m)
+	if s := p.log.String(); !strings.Contains(s, "not checked, tried again") {
+		t.Fatalf("nothing about the check that timed out:\n%s", s)
+	}
+}
