@@ -36,6 +36,10 @@ Chosen: A. Three statements of ADR 0313 now read:
 * **Judged** means that serve verified the message, or took it because `accept_unverified` was on. When serve has seen
   the message's key before, it may be a copy. It then counts as judged only once serve has found that it is not one, or
   has written down that it dropped it. Until then it keeps `<to>` below it, as a message that serve could not judge does.
+  A dropped copy can still count as judged without its drop being written, in two cases. Serve verified the message and
+  could not deliver it, and before it tried again it delivered the other copy: what a stretch covers is not taken back.
+  Or serve has forgotten the key, which it keeps for a limited time once it has seen many. If the write of the drop then
+  fails and somebody else acknowledges the copy, `mash read` shows the mail twice once its sender has left.
 * **After somebody else received mail** while serve ran, `<to>` stays where it is until a message above all known numbers
   is delivered for the first time and counts as judged before the next one arrives. A message that may be a copy can be
   decided too late for that. Then a later message ends the wait.
@@ -46,7 +50,7 @@ Chosen: A. Three statements of ADR 0313 now read:
 
 ### Consequences
 
-* Good, because a copy that serve dropped is not shown when its drop could not be written.
+* Good, because a copy that serve dropped is not shown when its drop could not be written, but for the two cases above.
 * Bad, because serve keeps the keys of recent mail a second time, in memory.
 * Bad, because a drop that cannot be written holds `<to>` back, so a restart then hides more mail whose sender has left.
 
@@ -59,7 +63,7 @@ Chosen: A. Three statements of ADR 0313 now read:
 
 ### A. Count it once it is decided
 
-* Good, because a failure hides and never shows.
+* Good, because a failure hides, and shows a copy only in the two cases above.
 * Bad, because `<to>` can stay lower for a while.
 
 ### B. Write the drop before the next message is verified

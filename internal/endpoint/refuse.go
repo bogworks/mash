@@ -102,8 +102,8 @@ type judging struct {
 	keys map[string]time.Time
 }
 
-// judgedKeysPrune is the size from which old keys are forgotten: larger, and after longer, than in seenSet, so a key
-// that seenSet knows is still known here.
+// judgedKeysPrune is the size from which old keys are forgotten: larger, and after longer, than in seenSet. seenSet can
+// still know an old key that is forgotten here, as it forgets only while it grows (ADR 0320).
 const judgedKeysPrune = 1024
 
 // noteKey records the key of mail judge hands on and reports whether it was known: the mail may then be a copy.
