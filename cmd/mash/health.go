@@ -286,8 +286,12 @@ func statusNotes(n endpoint.Notes, now time.Time) (out []cmds.Note) {
 	}
 	if n.Refused.Total > 0 {
 		nv := n.Refused.ByClass[endpoint.ClassNotVerified]
-		out = append(out, cmds.Note{Note: cmds.NoteRefused, Count: n.Refused.Total, NotVerified: nv, Malformed: n.Refused.Total - nv,
-			NewestSeconds: age(n.Newest), ByClass: n.Refused.ByClass})
+		note := cmds.Note{Note: cmds.NoteRefused, Count: n.Refused.Total, NotVerified: nv, Malformed: n.Refused.Total - nv,
+			ByClass: n.Refused.ByClass}
+		if !n.Newest.IsZero() {
+			note.NewestSeconds = age(n.Newest)
+		}
+		out = append(out, note)
 	}
 	if n.Waiting > 0 {
 		note := cmds.Note{Note: cmds.NoteWaiting, Count: n.Waiting}

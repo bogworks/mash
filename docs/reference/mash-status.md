@@ -346,7 +346,8 @@ usual one. The values are an example.
 
 ## Notes
 
-The usual answer is one line, and --json is the same four things as an object.
+The usual answer is one line, and --json is the same four things as an object;
+either has more only when there is something to say (`notes`, ADR 0319).
 --detail gives the fuller answer, for a person who wants it and for a program
 that watches a session; with --json it adds starting (true while the session
 is coming up and will be online by itself, when online is false), reason_code

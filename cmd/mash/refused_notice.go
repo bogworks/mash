@@ -20,9 +20,17 @@ func refusedNotice(r endpoint.NewRefusals) string {
 		head = "mash: 1 message was refused and is not shown: the sender could not be verified."
 	}
 	lines := []string{head}
+	ask := "If you expected mail, ask its sender to send it again."
 	if len(r.Names) > 0 {
+		ask = "If you expected mail from them, ask them to send it again."
 		shown := r.Names[:min(len(r.Names), noticeNames)]
 		parts := make([]string, len(shown))
+		// some messages claim no address, or the senders file no longer holds them all: the list says it is partial
+		named := 0
+		for _, n := range r.Names {
+			named += n.N
+		}
+		partial := !r.Complete || named < r.Count
 		for i, n := range shown {
 			parts[i] = n.Name
 			// one message needs no number, and numbers that miss some messages would mislead
@@ -31,13 +39,16 @@ func refusedNotice(r endpoint.NewRefusals) string {
 			}
 		}
 		switch others := len(r.Names) - len(shown); {
+		case partial:
 		case others == 1:
 			parts = append(parts, "1 other")
 		case others > 1:
 			parts = append(parts, strconv.Itoa(others)+" others")
 		}
-		list := parts[0]
-		if last := len(parts) - 1; last > 0 {
+		list := strings.Join(parts, ", ")
+		if last := len(parts) - 1; partial {
+			list += ", among others"
+		} else if last > 0 {
 			list = strings.Join(parts[:last], ", ") + " and " + parts[last]
 		}
 		lead := "They say they are from "
@@ -46,5 +57,5 @@ func refusedNotice(r endpoint.NewRefusals) string {
 		}
 		lines = append(lines, lead+list+"; nothing proves it.")
 	}
-	return strings.Join(append(lines, "If you expected mail from them, ask them to send it again."), "\n")
+	return strings.Join(append(lines, ask), "\n")
 }

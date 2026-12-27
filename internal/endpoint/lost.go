@@ -26,7 +26,7 @@ const LostTold = 7 * 24 * time.Hour
 // lostEvery is how often a running serve looks at the number.
 const lostEvery = time.Hour
 
-// LostClock is the time serve dates lost mail by; a test sets it.
+// LostClock is the time serve dates lost mail and old refused mail by; a test sets it.
 var LostClock = time.Now
 
 type lostRecord struct {
@@ -97,6 +97,12 @@ func (e *Endpoint) recordLost(ctx context.Context) bool {
 	}
 	if n < r.base { // a redelivery counts as a delivery, so the number can fall
 		r = lostRecord{base: n, count: n}
+	}
+	if n < r.count { // fell, not below the told number: a later rise from here is new loss, dated anew
+		r.count = n
+		if n == r.base {
+			r.since = time.Time{}
+		}
 	}
 	if n > r.count {
 		r.count, r.since = n, now

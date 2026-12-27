@@ -471,6 +471,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	if err := e.scanStored(ctx); err != nil {
 		return nil, fmt.Errorf("mash: stored mail not checked: %w", err)
 	}
+	e.markOldRefusalsTold(ctx) // before the first new refusal of this run
 	cons, err := e.js.Consumer(ctx, stream, store.Consumer)
 	if err != nil {
 		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
@@ -1472,7 +1473,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 				}
 				if class, isRefused := classes[n]; isRefused { // listed, never delivered, never new
 					if listed[n] && !q.OnlyNew { // a refused message is never new, so --new does not list it
-						mails[n] = refusedMail(n, raws[i], class)
+						mails[n] = e.refusedMail(n, raws[i], class)
 					}
 					continue
 				}
@@ -1802,7 +1803,7 @@ func (e *Endpoint) collectFloor(ctx context.Context, get getMsg, seqs seqRange, 
 			}
 			if class, isRefused := classes[seq]; isRefused {
 				if !skipRefused { // a refused message is never new: --new passes skipRefused
-					out = append(out, refusedMail(seq, raws[i], class))
+					out = append(out, e.refusedMail(seq, raws[i], class))
 				}
 			} else if hidden {
 				dropped = append(dropped, seq)

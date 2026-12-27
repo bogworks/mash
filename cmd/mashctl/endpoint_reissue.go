@@ -500,16 +500,8 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if run.noKey {
 			fmt.Fprintln(stderr, cliframe.Fold("warning: the servers and the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
 		}
-		// The line about unread mail is for a key that changes: not for one the directory already names, unless a
-		// stopped rotation to it is being finished.
-		rotated := true
-		if !t.makeKey {
-			if cur, _, err := adm.UserOf(ctx, addr); err == nil && cur == pub {
-				ok, restore := epMarkerMatches(outPath, pub, addr)
-				rotated = ok && !restore
-			}
-		}
-		return t, epResult{planned: true, rotated: rotated, cancelledAgain: again}, nil
+		// The line about unread mail is for a key that changes: look set restored where the real run cancels none.
+		return t, epResult{planned: true, rotated: !*restored, cancelledAgain: again}, nil
 	}
 
 	userPub, acked, pol, f := run.reissue(addr, t.makeKey, pub, outPath, resume, cutoff)
