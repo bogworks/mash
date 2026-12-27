@@ -65,6 +65,17 @@ NUMBER  FROM           SENT     STATE    URGENT  KIND  MESSAGE
 3       ?              1h ago   refused  -       -     control character in na…
 ```
 
+### A refused message that says who it is from
+
+Stream: stdout. Exit code: 0.
+
+```text
+1 message for acme.demo.alice, 0 new, 0 urgent, 1 refused.
+
+NUMBER  FROM                 SENT    STATE    URGENT  KIND  MESSAGE
+1       says: acme.demo.bob  1h ago  refused  -       -     not verified
+```
+
 ### Every kind side by side
 
 Stream: stdout. Exit code: 0.
@@ -408,9 +419,10 @@ as the full text; it is not quoted because the column already marks it. It
 shows the first line of the text, cut to fit 80 columns and ending in … when
 there is more; mash read shows all of it. The JSON carries the same cut text
 as 'preview'. A message mash refused is listed too, with the state `refused`,
-FROM `?` and its class as MESSAGE and as `reason`: never its body, its preview
-or its sender. It stays in the list, and in the count, until it ages out of
-the stream.
+FROM `?` (or `says: ADDRESS`, the unproven address a message that was not
+verified gives as its sender; --json: `claimed_from`) and its class as MESSAGE
+and as `reason`: never its body, its preview or its sender. It stays in the
+list, and in the count, until it ages out of the stream.
 
 ## What it replaces
 

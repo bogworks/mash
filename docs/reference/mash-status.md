@@ -135,6 +135,30 @@ session:        none
 refused:        none
 ```
 
+### With more to say
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, offline
+  refused: 3 messages: 2 not verified, 1 time not in UTC, newest 2h ago (mash inbox)
+  waiting: 22 messages, the oldest for 2h (mash inbox)
+  inbox: 94% full; the oldest mail is removed at 100%
+```
+
+### With --detail, more to say
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, offline
+session:        none
+refused:        1 message: not verified
+note:           forged mail is dropped and is not in the refused count
+waiting:        22 messages, the oldest for 2h
+lost:           at least 4 unread messages were removed to make room; when is not known
+```
+
 ### With --detail, one class refused
 
 Stream: stdout. Exit code: 0.
@@ -146,6 +170,7 @@ hooks:          ran
 storage:        ok
 channel wakes sent: none since this session started
 refused:        1 message: time not in UTC
+note:           forged mail is dropped and is not in the refused count
 ```
 
 ### With --detail, several classes refused
@@ -162,6 +187,7 @@ refused:        4 messages
                 2 not verified
                 1 time not in UTC
                 1 two sender headers
+note:           forged mail is dropped and is not in the refused count
 ```
 
 ### With --detail, while the stored-mail check is skipped

@@ -2,7 +2,8 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 # mashctl endpoint reissue
 
-Give an endpoint new credentials and cancel the old ones.
+Give an endpoint new credentials and cancel the old ones. Mail it sent that is
+not read yet will be refused: let the receivers read it first.
 
 Release: 0.6.7. Group: Endpoints.
 
@@ -53,6 +54,7 @@ Stream: stdout. Exit code: 0.
 Reissued credentials for acme.demo.bob
 The old credentials no longer work. Run mash join acme.demo.bob.join --replace
   on the machine that uses acme.demo.bob and restart its sessions.
+Mail it sent that is not read yet will be refused: send that once more.
 Join file: acme.demo.bob.join
 ```
 
@@ -63,6 +65,7 @@ Stream: stdout. Exit code: 0.
 ```text
 Reissued credentials for acme.demo.bob
 The old credentials no longer work. Restart any session using acme.demo.bob now.
+Mail it sent that is not read yet will be refused: send that once more.
 ```
 
 ### With --detail
@@ -73,6 +76,7 @@ Stream: stdout. Exit code: 0.
 Reissued credentials for acme.demo.bob
 The old credentials no longer work. Run mash join acme.demo.bob.join --replace
   on the machine that uses acme.demo.bob and restart its sessions.
+Mail it sent that is not read yet will be refused: send that once more.
 Join file:            acme.demo.bob.join
 servers acknowledged: 2
 ```
@@ -85,6 +89,7 @@ Stream: stdout. Exit code: 0.
 Reissued credentials for acme.demo.bob
 The old credentials no longer work. Run mash join acme.demo.bob.join --replace
   on the machine that uses acme.demo.bob and restart its sessions.
+Mail it sent that is not read yet will be refused: send that once more.
 Join file:                acme.demo.bob.join
 servers acknowledged:     2
 proved by applied record: nats-1, nats-2
@@ -156,6 +161,7 @@ Stream: stdout. Exit code: 0.
 Reissued credentials for acme.demo.bob
 The old credentials no longer work. Run mash join acme.demo.bob.join --replace
   on the machine that uses acme.demo.bob and restart its sessions.
+Mail it sent that is not read yet will be refused: send that once more.
 Join file: acme.demo.bob.join
 Cancelled an earlier key of acme.demo.bob again: a server still accepted it
 ```

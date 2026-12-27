@@ -70,7 +70,8 @@ from the spec.
     - [`mashctl endpoint resume`](mashctl-endpoint-resume.md): Take new mail
       again, undoing suspend.
     - [`mashctl endpoint reissue`](mashctl-endpoint-reissue.md): Give an
-      endpoint new credentials and cancel the old ones.
+      endpoint new credentials and cancel the old ones. Mail it sent that is
+      not read yet will be refused: let the receivers read it first.
     - [`mashctl endpoint renew`](mashctl-endpoint-renew.md): Give an endpoint
       a new credential for the key it has, and cancel the old one once it is
       in use.

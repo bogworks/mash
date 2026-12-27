@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/proc"
@@ -70,7 +71,7 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 	}
 	// Told at most once per waitNoticeEvery while this session's serve waits for the lease, in a run that would print
 	// nothing else: two documents on stdout are not one hook output.
-	noteWait := func() { waitNotice(sp, cfg, trig.Event, id, stdout, stderr) }
+	noteWait := func() bool { return waitNotice(sp, cfg, trig.Event, id, stdout, stderr) }
 	ok, why := adapter.Match(sp.Owner(), id)
 	if getenv(env, "MASH_HOOK_TRACE") == "1" {
 		fmt.Fprintf(stderr, "mash hook: trace pid=%d ancestors=%v hook-session=%q match=%v (%s)\n",
@@ -121,9 +122,33 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 	if err := sp.Touch(); err != nil {
 		return 0 // no spool: serve is not spooling for this endpoint
 	}
+	// Refused mail the session has not been told of, from the files alone. It is said with the mail of this run, or by
+	// itself when there is none; serve does not wake the session for it.
+	refusals, untold := endpoint.UntoldRefusals(cfg, time.Now())
+	notice := ""
+	if untold {
+		notice = refusedNotice(refusals)
+	}
+	told := func() {
+		if notice == "" {
+			return
+		}
+		if err := endpoint.MarkRefusalsTold(cfg, refusals, time.Now()); err != nil {
+			fmt.Fprintf(stderr, "mash hook: recording the notice of refused mail: %v\n", err)
+		}
+	}
+	// noMail is a run with no mail to show: the one document it may print is the lease-wait notice, else the refusals.
+	noMail := func() {
+		if noteWait() || notice == "" {
+			return
+		}
+		if _, err := stdout.Write(host.Notice(trig.Event, notice)); err == nil {
+			told()
+		}
+	}
 	waiting, err := sp.Waiting()
 	if err != nil || len(waiting) == 0 {
-		noteWait()
+		noMail()
 		return 0
 	}
 	// A message an earlier digest listed is not shown again in a digest (the model was told to read it, and a repeat on
@@ -138,10 +163,10 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 		}
 	}
 	if len(fresh) == 0 {
-		noteWait()
+		noMail()
 		return 0
 	}
-	pres := host.Presentation{Name: cfg.DisplayName(), Owner: cfg.Owner, Event: trig.Event, BatchMsgs: cfg.BatchMsgs, BatchBytes: cfg.BatchBytes}
+	pres := host.Presentation{Name: cfg.DisplayName(), Owner: cfg.Owner, Event: trig.Event, BatchMsgs: cfg.BatchMsgs, BatchBytes: cfg.BatchBytes, Notice: notice}
 	out, shown := adapter.Present(pres, slices.Clone(fresh))
 	if len(listed) > 0 && !anyListed(shown) {
 		// New mail fits in full: see whether the listed mail fits with it. Only a batch with no digest line is taken.
@@ -163,6 +188,7 @@ func hook(cfg config.Config, cfgErr error, adapter host.Adapter, env func(string
 		return 0 // not shown: left spooled
 	}
 	failpoint(env, stderr, "after-print")
+	told()
 	for i, e := range shown {
 		if e.Listed {
 			// Listed in a digest, not read: waiting and unacked until the model reads it (ADR 0046).
@@ -186,14 +212,14 @@ const waitNoticeEvery = 10 * time.Minute
 // lease-wait state, ADR 0092): once on the first run after the state appears, then at most every waitNoticeEvery. It is
 // for the session of the waiting serve only: the hook's session id is the serve's, or the serve's parent is among the
 // hook's ancestors; the hook of the session that holds the lease is told nothing. A missing state, or one whose serve is
-// gone, prints nothing (and a stale one is removed). Call it under the spool lock.
-func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIdentity, stdout, stderr io.Writer) {
+// gone, prints nothing (and a stale one is removed). It reports whether it printed. Call it under the spool lock.
+func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIdentity, stdout, stderr io.Writer) bool {
 	ws, ok := sp.LiveWaitState()
 	if !ok {
 		if err := sp.ClearStaleWaitState(); err != nil {
 			fmt.Fprintf(stderr, "mash hook: clearing a stale lease-wait state: %v\n", err)
 		}
-		return
+		return false
 	}
 	mine := ws.Session != "" && ws.Session == id.SessionID
 	if !mine && ws.ParentPID > 1 {
@@ -206,16 +232,17 @@ func waitNotice(sp spool.Spool, cfg config.Config, event string, id host.HookIde
 	}
 	now := time.Now()
 	if !mine || !sp.WaitNoticeDue(now, waitNoticeEvery) {
-		return
+		return false
 	}
 	text := fmt.Sprintf("mash: this session does not hold endpoint %s (held by pid %s on %s); mail is off until it recovers",
 		cfg.DisplayName(), ws.HolderPID, ws.HolderHost)
 	if _, err := stdout.Write(host.Notice(event, text)); err != nil {
-		return
+		return false
 	}
 	if err := sp.NoteWaitNotice(now); err != nil {
 		fmt.Fprintf(stderr, "mash hook: recording the notice: %v\n", err)
 	}
+	return true
 }
 
 // anyListed reports whether any entry was rendered as a digest line.

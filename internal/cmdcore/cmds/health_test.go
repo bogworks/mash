@@ -210,6 +210,21 @@ func TestStatusMatchesSpec(t *testing.T) {
 				f.rep.Refused = cmds.RefusedCounts{Total: 4, ByClass: map[string]int{"two sender headers": 1, "not verified": 2, "time not in UTC": 1}}
 			}
 			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
+		case "With more to say":
+			f := report("acme.demo.bob", false, ok("config", ""), ok("sign-in", ""))
+			age := int64(7200)
+			f.rep.Notes = []cmds.Note{
+				{Note: cmds.NoteRefused, Count: 3, NotVerified: 2, Malformed: 1, NewestSeconds: &age, ByClass: map[string]int{"not verified": 2, "time not in UTC": 1}},
+				{Note: cmds.NoteWaiting, Count: 22, OldestSeconds: &age},
+				{Note: cmds.NoteInboxFull, Percent: 94},
+			}
+			code, out, errs = runStatus(f, cliframe.Global{})
+		case "With --detail, more to say":
+			f := report("acme.demo.bob", false, ok("config", ""), ok("sign-in", ""))
+			age := int64(7200)
+			f.rep.Refused = cmds.RefusedCounts{Total: 1, ByClass: map[string]int{"not verified": 1}}
+			f.rep.Notes = []cmds.Note{{Note: cmds.NoteWaiting, Count: 22, OldestSeconds: &age}, {Note: cmds.NoteLost, AtLeast: 4}}
+			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
 		case "With --detail, while the stored-mail check is skipped":
 			f := inSession()
 			f.rep.StoredSkipDir = "~/.local/state/mash/acme.demo.bob"

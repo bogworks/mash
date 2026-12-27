@@ -30,10 +30,12 @@ type MailItem struct {
 	// Refused is the class of a refused entry (REQ-017); empty on every other message. A refused entry has no sender,
 	// no body and no marks.
 	Refused string
-	Size    int // bytes of the body
-	ReplyTo int
-	Relay   string
-	Body    string
+	// ClaimedFrom is the address a refused entry says it is from, "" when it says none; nothing proves it.
+	ClaimedFrom string
+	Size        int // bytes of the body
+	ReplyTo     int
+	Relay       string
+	Body        string
 	// Credential is set on a credential delivery (ADR 0218), whose Body is then mash's one-line status and never the
 	// delivered JWT.
 	Credential *CredentialNote
@@ -121,14 +123,16 @@ type InboxParams struct {
 // InboxMessage is one message of the listing, always with every field, whatever --wide or the tool's wide says (that
 // changes only the text). From is the full address; Preview is the first line of the text cut to fit an 80-column table.
 type InboxMessage struct {
-	Number  int    `json:"number"`
-	From    string `json:"from"`
-	Sent    string `json:"sent"` // RFC3339, UTC; "" for a refused message whose time is not known
-	State   string `json:"state"`
-	Urgent  bool   `json:"urgent"`
-	Kind    string `json:"kind"`
-	Trust   string `json:"trust"`
-	Preview string `json:"preview"`
+	Number int    `json:"number"`
+	From   string `json:"from"`
+	// ClaimedFrom is the address a refused entry says it is from, beside a From of "?" only. It is not proven.
+	ClaimedFrom string `json:"claimed_from,omitempty"`
+	Sent        string `json:"sent"` // RFC3339, UTC; "" for a refused message whose time is not known
+	State       string `json:"state"`
+	Urgent      bool   `json:"urgent"`
+	Kind        string `json:"kind"`
+	Trust       string `json:"trust"`
+	Preview     string `json:"preview"`
 	// Reason is the class of a refused entry (one of the frozen class strings); present on refused entries only.
 	Reason string `json:"reason,omitempty"`
 	// Credential is present on a credential delivery only (ADR 0218): the entry is then mash's own, From is "mash",
@@ -162,6 +166,7 @@ type InboxResult struct {
 type inboxRow struct {
 	number, from, when, state, urgent, kind, trust, size, line string
 	refused                                                    string // the class, on a refused entry
+	claimed                                                    string // who a refused entry says it is from
 }
 
 // previewCols is the width the preview is cut for: a table of 80 columns whose lines stop at 79, so that no line fills
@@ -300,7 +305,11 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 		}
 		for _, m := range v.Messages {
 			if m.Refused != "" { // no sender, no body, no preview: the class is the whole row (TO-1)
-				r.rows = append(r.rows, inboxRow{number: strconv.Itoa(m.Number), from: "?", when: refusedWhen(at, m.Sent), state: "refused",
+				from := "?"
+				if m.ClaimedFrom != "" {
+					from = "says: " + m.ClaimedFrom
+				}
+				r.rows = append(r.rows, inboxRow{number: strconv.Itoa(m.Number), from: from, claimed: m.ClaimedFrom, when: refusedWhen(at, m.Sent), state: "refused",
 					urgent: "-", kind: "-", trust: "refused", size: "-", line: m.Refused, refused: m.Refused})
 				continue
 			}
@@ -315,7 +324,7 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 		for i, m := range v.Messages {
 			x := r.rows[i]
 			if x.refused != "" {
-				r.Messages = append(r.Messages, InboxMessage{Number: m.Number, From: "?", Sent: refusedSent(m.Sent), State: "refused",
+				r.Messages = append(r.Messages, InboxMessage{Number: m.Number, From: "?", ClaimedFrom: x.claimed, Sent: refusedSent(m.Sent), State: "refused",
 					Trust: "refused", Reason: x.refused})
 				continue
 			}

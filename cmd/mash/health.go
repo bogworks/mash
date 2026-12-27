@@ -214,7 +214,7 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 // verifies, as who counts it (#1794). That last test sends a presence probe, so it is made for status only (ctx marked by
 // cmds.WithPresenceProbe), at a shell: doctor does not use online and sends no probe, and a session's status keeps
 // the lease alone, as before.
-func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online, starting bool, refused *endpoint.RefusedCounts) {
+func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online, starting bool, refused *endpoint.RefusedCounts, notes *endpoint.Notes) {
 	c = cmds.HealthCheck{Name: cmds.CheckSignIn, State: cmds.CheckFail}
 	octx, cancel := context.WithTimeout(ctx, openFor(h.cfg))
 	ep, err := endpoint.OpenClientWith(octx, h.cfg, commandOptions(h.cfg, endpoint.ClientOptions{Lease: true}))
@@ -241,7 +241,7 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		if c.Reason == "" {
 			c.Reason = c.Detail
 		}
-		return c, false, false, nil
+		return c, false, false, nil, nil
 	}
 	defer ep.Close()
 	lctx, lcancel := context.WithTimeout(ctx, callFor(h.cfg))
@@ -264,8 +264,45 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		refused = &rc
 	}
 	rcancel()
+	if cmds.PresenceProbeAsked(ctx) { // status only
+		nctx, ncancel := context.WithTimeout(ctx, noteTimeout)
+		n := ep.StatusNotes(nctx, time.Now())
+		ncancel()
+		notes = &n
+	}
 	c.State = cmds.CheckOK
-	return c, online, starting, refused
+	return c, online, starting, refused, notes
+}
+
+// noteTimeout bounds the reads behind what status says beside its line: status must not wait on a slow server for
+// advice.
+const noteTimeout = 2 * time.Second
+
+// statusNotes is n as status says it.
+func statusNotes(n endpoint.Notes, now time.Time) (out []cmds.Note) {
+	age := func(at time.Time) *int64 {
+		s := max(int64(now.Sub(at)/time.Second), 0)
+		return &s
+	}
+	if n.Refused.Total > 0 {
+		nv := n.Refused.ByClass[endpoint.ClassNotVerified]
+		out = append(out, cmds.Note{Note: cmds.NoteRefused, Count: n.Refused.Total, NotVerified: nv, Malformed: n.Refused.Total - nv,
+			NewestSeconds: age(n.Newest), ByClass: n.Refused.ByClass})
+	}
+	if n.Waiting > 0 {
+		note := cmds.Note{Note: cmds.NoteWaiting, Count: n.Waiting}
+		if !n.Oldest.IsZero() {
+			note.OldestSeconds = age(n.Oldest)
+		}
+		out = append(out, note)
+	}
+	if n.FullPercent > 0 {
+		out = append(out, cmds.Note{Note: cmds.NoteInboxFull, Percent: n.FullPercent})
+	}
+	if n.Lost > 0 {
+		out = append(out, cmds.Note{Note: cmds.NoteLost, AtLeast: n.Lost})
+	}
+	return out
 }
 
 // refusedCounts is what the refused row and status --detail count: the refused messages the stream still holds when it
@@ -388,8 +425,11 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	case server.State == cmds.CheckFail:
 		rep.Checks = append(rep.Checks, skipped(cmds.CheckSignIn, "server"))
 	default:
-		sign, online, starting, rc := h.signInCheck(ctx)
+		sign, online, starting, rc, notes := h.signInCheck(ctx)
 		stored = rc
+		if notes != nil {
+			rep.Notes = statusNotes(*notes, time.Now())
+		}
 		rep.Checks = append(rep.Checks, sign)
 		rep.Online, rep.Starting = online, starting
 		signedIn = sign.State == cmds.CheckOK

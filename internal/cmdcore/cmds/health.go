@@ -365,6 +365,8 @@ type HealthReport struct {
 	// (LeaseCause says why, for the last). A session that does not hold its endpoint is not online and not ready.
 	Lease      string
 	LeaseCause string
+	// Notes is what status says beside its line; only status asks for them.
+	Notes []Note
 	// Session is what a session says about itself for status's detail; nil at a shell.
 	Session *SessionState
 	// Features is the experimental features that are on, with where each was set.
@@ -500,6 +502,8 @@ type StatusResult struct {
 	Reason   *string `json:"reason"`
 	// Features is the experimental features that are on, with where each was set; [] when none.
 	Features []features.On `json:"features"`
+	// Notes is what else there is to say (ADR 0319), only when there is something. Lost mail is in --detail only.
+	Notes []Note `json:"notes,omitempty"`
 
 	// The fuller answer (DetailValue): not part of the usual object.
 	reasonCode string
@@ -507,6 +511,7 @@ type StatusResult struct {
 	session    *SessionState
 	refused    RefusedCounts
 	storedSkip string
+	notes      []Note // all of them, for --detail
 }
 
 // StatusDetail is status's fuller object: the usual four things, then reason_code and session. reason_code is a fixed
@@ -525,6 +530,8 @@ type StatusDetail struct {
 	// when none): always present with --detail (TO-4).
 	Refused        int            `json:"refused"`
 	RefusedByClass map[string]int `json:"refused_by_class"`
+	// Notes is as in the usual object, with the lost mail too.
+	Notes []Note `json:"notes,omitempty"`
 	// StoredMail is null unless the scan of the stored mail is skipped for want of a writable state directory.
 	StoredMail *StoredMail `json:"stored_mail"`
 }
@@ -535,16 +542,16 @@ func (r StatusResult) DetailValue() any {
 	if r.storedSkip != "" {
 		sm = &StoredMail{Dir: r.storedSkip, Reason: StoredMailReason}
 	}
-	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.starting, r.Reason, r.Features, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
+	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.starting, r.Reason, r.Features, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), r.notes, sm}
 }
 
 // DetailText is the session's state as 'label: value' lines, or "session: none" at a shell.
 func (r StatusResult) DetailText(cmdcore.Opts) string {
 	if r.session == nil {
-		return "session:        none\n" + r.refused.statusLines() + storedMailLine(r.storedSkip)
+		return "session:        none\n" + r.refused.statusLines() + detailNoteLines(r.notes, r.refused.Total) + storedMailLine(r.storedSkip)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
-	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.session.ChannelWakesLine(), r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
+	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.session.ChannelWakesLine(), r.refused.statusLines()+detailNoteLines(r.notes, r.refused.Total)+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
 }
 
 // noSessionEndpoint is the answer of a session that names no endpoint.
@@ -560,6 +567,9 @@ func (r StatusResult) Text(o cmdcore.Opts) string {
 	t := r.line()
 	if l := r.mailLine(); l != "" {
 		t += "\n" + l
+	}
+	if !o.Detail { // --detail says each of them on a row of its own
+		t += noteLines(r.notes)
 	}
 	if l := features.Text(r.Features); l != "" {
 		t += "\n" + l
@@ -660,7 +670,12 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 		if err != nil {
 			return StatusResult{}, err
 		}
-		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, Features: nonNil(rep.Features), session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir}
+		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, Features: nonNil(rep.Features), session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir, notes: rep.Notes}
+		for _, n := range rep.Notes {
+			if n.Note != NoteLost {
+				r.Notes = append(r.Notes, n)
+			}
+		}
 		for _, c := range rep.Checks {
 			if c.State == CheckFail && statusChecks(c.Name) {
 				reason := c.Reason
