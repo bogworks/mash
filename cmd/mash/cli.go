@@ -78,7 +78,11 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 		if err != nil {
 			return fail(err)
 		}
-		_, was := ep.ClientState()
+		// Once a signal has come the client is not asked for its state (it holds its lock while it connects).
+		var was uint64
+		if sig.Err() == nil {
+			_, was = ep.ClientState()
+		}
 		if sig.Err() != nil { // nothing is sent once a signal has come
 			return fail(sig.Err())
 		}
@@ -88,6 +92,9 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 		if err != nil && !errors.As(err, &silent) {
 			return fail(err)
 		}
+		if err != nil && sig.Err() != nil { // the signal ended the wait: the client is not asked
+			return fail(err)
+		}
 		// Pieces of the answer can go with a lost connection, its end too or not. No second prompt.
 		_, now := ep.ClientState()
 		if err != nil && now == was {
@@ -95,7 +102,7 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 		}
 		fmt.Fprintln(stdout)
 		switch {
-		case err != nil && sig.Err() != nil: // the connection was made anew, and then the signal came
+		case err != nil && sig.Err() != nil: // the signal came while the client was asked
 			return fail(err)
 		case err != nil:
 			return fail(errors.New(answerStopped))

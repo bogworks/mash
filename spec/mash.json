@@ -2397,7 +2397,7 @@
         "stream": "stderr",
         "exit": 1,
         "issue": "#3242",
-        "note": "Ctrl-C (SIGINT), SIGTERM or SIGHUP while the answer is awaited. It stops at once. What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
+        "note": "Ctrl-C (SIGINT), SIGTERM or SIGHUP while the answer is awaited. It stops. If the client is connecting again at that moment, it stops only when that try ends, which can take 20 s or more, and while standard output takes nothing more it does not stop; a second such signal ends the process at once, with no further line. What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
        },
        {
         "case": "Interrupted before the prompt was sent",
@@ -2405,7 +2405,7 @@
         "stream": "stderr",
         "exit": 1,
         "issue": "#3242",
-        "note": "The same signals while it still connects or looks up the recipient. No hint."
+        "note": "The same signals while it still connects or looks up the recipient. A connection lost during the lookup can hold it up, and a second signal ends it, as after the prompt was sent. No hint."
        },
        {
         "case": "mash prompt --help",

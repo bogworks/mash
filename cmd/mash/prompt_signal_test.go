@@ -7,6 +7,7 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -169,4 +170,100 @@ func TestPromptSignalWithAFailureAfterSendingDoesNotSayNotSent(t *testing.T) {
 	if want := "error: " + io.ErrClosedPipe.Error() + "\n"; code != 1 || withoutPlainWarning(stderr.String()) != want {
 		t.Errorf("exit %d, stderr %q, want %q", code, stderr.String(), want)
 	}
+}
+
+// Once a signal has come, the next one is not caught: it ends a mash prompt that the first did not, here one whose
+// standard output takes nothing more.
+func TestPromptSecondSignalEndsTheProcess(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			w := newWorld(t, "alpha", "beta")
+			// more than a pipe holds, and no end
+			answeringPeer(t, w, "beta", func(target *nats.Conn, r micro.Request) {
+				_ = target.Publish(r.Reply(), []byte(`{"type":"response","data":"`+strings.Repeat("x", 512<<10)+`"}`))
+			})
+			cmd := exec.Command(mashBinary(t), "prompt", tTo("beta"), "hello")
+			for k, v := range w.env["alpha"] {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
+			_, readErr := io.ReadFull(stdout, make([]byte, 1)) // the answer is being written; no more is read
+			go func() { _, _ = cmd.Process.Wait(); close(exited) }()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-exited:
+				t.Fatal("the first signal ended it: the test no longer holds the command up")
+			case <-time.After(500 * time.Millisecond):
+			}
+			for end := time.After(signalStop); ; {
+				_ = cmd.Process.Signal(sig)
+				select {
+				case <-exited:
+					return
+				case <-end:
+					t.Fatalf("mash prompt still runs after a second %s", sig)
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		})
+	}
+}
+
+// lateSignal is a signal that has come by the time the command looks, and that ends none of its waits: what the peer
+// or the connection did is what the command meets.
+type lateSignal struct {
+	context.Context
+	came  atomic.Bool
+	never chan struct{}
+}
+
+func newLateSignal() *lateSignal {
+	return &lateSignal{Context: context.Background(), never: make(chan struct{})}
+}
+
+func (s *lateSignal) Done() <-chan struct{} { return s.never }
+
+func (s *lateSignal) Err() error {
+	if s.came.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A peer's refusal keeps its own words when the signal is already there.
+func TestPromptRefusalKeepsItsTextUnderASignal(t *testing.T) {
+	w := newWorld(t, "alpha", "beta")
+	sig := newLateSignal()
+	answeringPeer(t, w, "beta", func(target *nats.Conn, r micro.Request) {
+		sig.came.Store(true)
+		em := nats.NewMsg(r.Reply())
+		em.Header.Set("Nats-Service-Error-Code", "400")
+		em.Header.Set("Nats-Service-Error", "malformed Agent-Sender header")
+		_ = target.PublishMsg(em)
+	})
+	env := envFrom(w.env["alpha"])
+	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := cli(sig, cfg, []string{"prompt", tTo("beta"), "hello"}, strings.NewReader(""), &stdout, &stderr)
+	specCases(t, "prompt")["A prompt a peer refuses"].check(t,
+		ran{code: code, out: stdout.String(), errs: withoutPlainWarning(stderr.String())})
 }

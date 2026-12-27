@@ -161,6 +161,21 @@ func TestReplyWithoutTextMatchesSpec(t *testing.T) {
 	}
 }
 
+// text is read by its exact name (#3243): a key that differs only in case neither stands in for it nor overrides it.
+func TestReplyTextKeyIsExact(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	id, done := livePrompt(t, w, s)
+	replyErrorCase(t, "No text", s.call(t, 74, "reply", `{"request_id":"`+id+`","text":null,"Text":""}`))
+	replyErrorCase(t, "No text", s.call(t, 75, "reply", `{"request_id":"`+id+`","TEXT":"no"}`))
+	if r := s.call(t, 76, "reply", `{"request_id":"`+id+`","text":"noon","Text":"no"}`); r["isError"] == true {
+		t.Fatalf("the answer after a refused call: %v", r)
+	}
+	if r := promptEnd(t, done); r.code != 0 || r.out != "noon\n" {
+		t.Errorf("the prompt ended %d with %q %q", r.code, r.out, r.errs)
+	}
+}
+
 func TestReplyEmptyTextStillAnswers(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	s := startServe(t, w.env["a"])
