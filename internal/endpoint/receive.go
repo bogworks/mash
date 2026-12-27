@@ -93,6 +93,9 @@ type Receiver struct {
 	pull    *inboxPull    // written by run, and by Stop once run has returned
 	ending  bool          // pull was told to end
 	judged  int           // messages judged
+	// settled rises whenever a mail leaves the server's count of unconfirmed mail, or may leave it; settling is the
+	// number of confirmTry under way. Fetch does not trust a count the server took meanwhile.
+	settled, settling int
 	// top is the highest consumer sequence delivered to this receiver, of the consumer made at created.
 	top     uint64
 	created time.Time
@@ -101,6 +104,9 @@ type Receiver struct {
 
 // beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
 var beforeRegister func()
+
+// fetchCounted runs between what Fetch counts and its question to the server (tests).
+var fetchCounted func()
 
 // StartReceiving starts to receive the mail of the name the endpoint holds. There is one Receiver for each time the
 // name is taken. Stop it before DropName or Close. One still being started when those are called fails.
@@ -493,6 +499,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		r.judged++
 	}
 	if !ok {
+		r.settled++ // judge may have acknowledged it
 		return false
 	}
 	if r.err != nil {
@@ -580,6 +587,7 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 		if r.seen.dup(p) { // the first is with the program or confirmed by it
 			en.done, en.msg, en.p = true, nil, pending{}
 			r.open--
+			r.settled++
 			r.wg.Add(1)
 			r.mu.Unlock()
 			go func() { // the log line first, then the ack; the caller does not wait for a log that blocks
@@ -658,20 +666,48 @@ func (r *Receiver) waitLocked(en *receiveEntry) {
 
 // Fetch takes up to max of the mail that waits when it is called, oldest first. It returns none when nothing waits, or
 // when the server sends no more until a mail is confirmed. An error means that no mail was taken. Once the receiver has
-// ended it is that error, also after some were taken: they are with the server again. The end of ctx alone leaves those.
+// ended it is that error, also after some were taken: the server has those again. The end of ctx alone leaves them.
 func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 	r.mu.Lock()
-	err, open, judged := r.failedLocked(), r.open, r.judged
+	err := r.failedLocked()
 	r.mu.Unlock()
 	if err != nil || max <= 0 {
 		return nil, err
 	}
-	ictx, cancel := context.WithTimeout(ctx, r.try)
-	ci, err := r.cons.Info(ictx)
-	cancel()
-	if err != nil {
+	// The server's count of unconfirmed mail and what was open and judged here just before it was asked: of use only when
+	// no mail left that count meanwhile. A confirm that timed out and the server processes later can still go unseen.
+	var (
+		counted                          bool
+		unconfirmed, open, judged, limit int
+	)
+	ask := func() error {
+		r.mu.Lock()
+		o, j, settled, settling := r.open, r.judged, r.settled, r.settling
+		r.mu.Unlock()
+		if fetchCounted != nil {
+			fetchCounted()
+		}
+		ictx, cancel := context.WithTimeout(ctx, r.try)
+		defer cancel()
+		ci, err := r.cons.Info(ictx)
+		if err != nil {
+			return err
+		}
+		limit = ci.Config.MaxAckPending
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if settling == 0 && r.settled == settled {
+			counted, unconfirmed, open, judged = true, ci.NumAckPending+int(ci.NumPending), o, j
+		}
+		return nil
+	}
+	if err := ask(); err != nil {
 		return nil, fmt.Errorf("mash: inbox: %w", err)
 	}
+	if !counted {
+		_ = ask() // once at once; from here on a failure leaves what is known, and the next poll asks again
+	}
+	poll := time.After(receivePoll)
 	var got []*Received
 	// drain takes what waits, up to max.
 	drain := func() (blocked bool, err error) {
@@ -701,8 +737,8 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		r.mu.Lock()
 		changed, err := r.changed, r.failedLocked()
 		// All is judged: as many as the server had unacknowledged or pending. Full: the server sends no more.
-		all := open+r.judged-judged >= ci.NumAckPending+int(ci.NumPending)
-		full := ci.Config.MaxAckPending > 0 && r.open >= ci.Config.MaxAckPending
+		all := counted && open+r.judged-judged >= unconfirmed
+		full := limit > 0 && r.open >= limit
 		// Or enough for max, or so much that the pull loop, which counts it, would soon ask for no more.
 		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
 		r.mu.Unlock()
@@ -727,7 +763,9 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 			return answer(ctx.Err())
 		case <-changed:
 		case <-r.loss.done:
-		case <-time.After(receivePoll):
+		case <-poll: // the server's count may have been too high: an acknowledgement was still on its way
+			_ = ask()
+			poll = time.After(receivePoll)
 		}
 	}
 }
@@ -758,6 +796,8 @@ func (r *Receiver) Confirm(ctx context.Context, m *Received) error {
 		}
 		msg := m.en.msg
 		r.wg.Add(1)
+		r.settled++
+		r.settling++
 		r.mu.Unlock()
 		answer := make(chan error, 1)
 		go r.confirmTry(m.en, msg, answer)
@@ -784,15 +824,15 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 	ctx, cancel := context.WithTimeout(r.ctx, r.try)
 	defer cancel()
 	err := r.e.Confirm(ctx, msg)
-	if err == nil {
-		r.mu.Lock()
-		if !en.done {
-			en.done, en.msg, en.p = true, nil, pending{}
-			r.open = max(r.open-1, 0)
-			r.wakeLocked()
-		}
-		r.mu.Unlock()
+	r.mu.Lock()
+	r.settled++
+	r.settling--
+	if err == nil && !en.done {
+		en.done, en.msg, en.p = true, nil, pending{}
+		r.open = max(r.open-1, 0)
+		r.wakeLocked()
 	}
+	r.mu.Unlock()
 	answer <- err
 }
 
