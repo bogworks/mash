@@ -534,8 +534,9 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	// Judged-since first, the files it vouches for after: a crash between leaves a missing file, which the next start
 	// rebuilds. The "list exists, no judged-since" case is therefore never produced by this path, nor by bindRefusalsTo:
 	// it is only a list an older serve wrote, as is a list with no dropped-duplicate file.
-	// A list was lost, so any older ranges go. A known <to> stays; with none the file is one line until startJudged.
-	next := judgedSince{id: id, from: floorVal}
+	// A list was lost, so any older ranges go. A known <to> stays. A new file has a second line with nothing judged, so
+	// that startJudged begins at the last delivered sequence: one line would read as v0.6.6's file.
+	next := judgedSince{id: id, from: floorVal, two: true}
 	if sinceOK {
 		next.two, next.to = j.two, j.to
 	}

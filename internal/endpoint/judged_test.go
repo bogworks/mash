@@ -152,6 +152,30 @@ func TestMailAProgramRefusedAboveAnUnackedOne(t *testing.T) {
 	wantShown(t, cfg, []uint64{1}, []uint64{2})
 }
 
+// The same at serve's first start on an empty state folder: nobody recorded what was judged before it. #1 was handed
+// out before serve started, so it is hidden too: a known limit.
+func TestMailAProgramRefusedBeforeTheFirstServe(t *testing.T) {
+	g := newRig(t, 2*time.Second)
+	cfg := g.f.cfgState("a", g.state, false)
+	g.send("kept")               // #1
+	g.f.unknownSignerMsg(t, "a") // #2
+	p := g.hold()
+	g.wantUnconfirmed(1)
+	p.r.Stop()
+	p.ep.Close()
+	if floor := g.info().AckFloor.Stream; floor >= 2 {
+		t.Fatalf("test setup: ack floor %d", floor)
+	}
+	if _, err := os.Stat(judgedPath(t, cfg)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("test setup: judged-since: %v", err)
+	}
+	ep, _, stop := serveCfg(t, cfg)
+	waitAckFloor(t, ep, 2)
+	stop()
+	g.deprovisionB()
+	wantShown(t, cfg, nil, []uint64{1, 2})
+}
+
 // v0.6.6's file has one line: it reads as before, and serve adds the second without hiding what was kept.
 func TestJudgedSinceOfOneLine(t *testing.T) {
 	g := newRig(t, 0)
