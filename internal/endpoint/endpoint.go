@@ -125,9 +125,9 @@ type Endpoint struct {
 	refusedHook func()
 	// firstSeqFn, when set, stands for the inbox stream's first sequence (tests); nil reads it from the stream.
 	firstSeqFn func(context.Context) (uint64, error)
-	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
-	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
-	failedLookups map[string]time.Time
+	// failedLookups remembers a sender lookup (name, key) that installed nothing, so a flood of mail from one unknown
+	// signer costs one directory read per poll interval (reloadSender). Guarded by mu.
+	failedLookups map[string]failedLookup
 	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed, and
 	// fullInstalled the highest full load installed. A load that began before loadInstalled installs nothing: a full
 	// load is stale when a later full load was installed, and is made again when only one-message loads were.

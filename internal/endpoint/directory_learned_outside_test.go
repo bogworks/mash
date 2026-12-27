@@ -45,7 +45,7 @@ func TestLoadDirectoryNewestLearnedOutsideKeyIsNotAReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := f.record(t, tkey("c"))
-	if !a.reloadSender(sap.SenderHeader{V: 1, User: cur.User, Name: tkey("c")}) {
+	if ok, _ := a.reloadSender(sap.SenderHeader{V: 1, User: cur.User, Name: tkey("c")}); !ok {
 		t.Fatal("reloadSender did not install c")
 	}
 	err = a.loadDirectoryNewest(ctx, st.LastSeq, false)
