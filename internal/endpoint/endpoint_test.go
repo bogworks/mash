@@ -271,7 +271,12 @@ func TestForgedDroppedClaimedLabelled(t *testing.T) {
 	publishRaw(t, nc, subj, "", "absent body")
 
 	a, ev := f.run(t, "a")
-	got := strings.Join(ev.waitFor(t, 1, 5*time.Second), "\n")
+	var got string
+	// On a slow machine each of the two comes in a delivery of its own.
+	untilWithin(t, 30*time.Second, "both other mails", func() bool {
+		got = strings.Join(ev.all(), "\n")
+		return strings.Contains(got, "claimed body") && strings.Contains(got, "absent body")
+	}, func() string { return got })
 	if strings.Contains(got, "forged body") {
 		t.Fatalf("forged mail was shown:\n%s", got)
 	}
