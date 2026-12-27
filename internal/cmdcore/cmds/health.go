@@ -253,6 +253,7 @@ const (
 	CodeCredsMissing          = "creds_missing"           // the creds file is missing or unusable
 	CodeCredsRefused          = "creds_refused"           // the server refused who we are: the creds or our client certificate, or the creds are another endpoint's
 	CodeEndpointDeleted       = "endpoint_deleted"        // the endpoint's directory record is gone
+	CodeRecordsUnsigned       = "records_unsigned"        // the administrator has not signed the endpoint records
 	CodeServerUnreachable     = "server_unreachable"      // no server answered
 	CodeServerUntrusted       = "server_untrusted"        // the server's certificate is not trusted
 	CodeServerNoTLS           = "server_no_tls"           // a plain address, or a server that offers no TLS
@@ -376,6 +377,8 @@ type HealthReport struct {
 	LeaseCause string
 	// Notes is what status says beside its line; only status asks for them.
 	Notes []Note
+	// LeaseUnsigned is set when this session could not take its endpoint because the records were not signed.
+	LeaseUnsigned bool
 	// Session is what a session says about itself for status's detail; nil at a shell.
 	Session *SessionState
 	// Features is the experimental features that are on, with where each was set.
@@ -703,6 +706,9 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 		if reason := leaseReason(rep.Lease, rep.LeaseCause); r.Ready && reason != "" {
 			r.Ready, r.Reason = false, &reason
 			r.reasonCode = map[string]string{LeaseOther: CodeEndpointHeldElsewhere, LeaseLost: CodeEndpointLost, LeaseFailed: leaseCode(rep.LeaseCause)}[rep.Lease]
+			if rep.Lease == LeaseFailed && rep.LeaseUnsigned {
+				r.reasonCode = CodeRecordsUnsigned
+			}
 		}
 		if r.Ready && rep.MailHeld {
 			reason := ReasonMailHeld

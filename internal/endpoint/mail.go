@@ -443,6 +443,8 @@ type pending struct {
 	wire int    // the stored subject and headers, as delivery.WireSize counts them; kept with msg
 	key  string // (user, nonce) of signed mail, for de-duplication
 	ts   string // the signed timestamp of signed mail, to tell a copy from a re-send
+	// again: judge handed this key on before, so this may be a copy: it counts as judged once dedupe decides.
+	again bool
 }
 
 // consume starts the inbox consumer and its delivery worker. The consumer's
@@ -649,7 +651,8 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
 		Kind:   kind.Of(m.Headers().Get(KindHeader))}}
 	e.relayInboundRef(ref, from, trust, via)
-	e.noteJudged(ref.Seq, true)
+	p.again = e.noteKey(p)
+	e.noteJudged(ref.Seq, !p.again)
 	return p, true, true
 }
 
@@ -757,10 +760,12 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 		if hp, ok := h.msgs[refOf(p.mail)]; ok {
 			hp.msg, hp.wire = p.msg, p.wire
 			h.msgs[refOf(p.mail)] = hp
+			e.decided(p)
 			continue
 		}
 		if i, ok := at[refOf(p.mail)]; ok {
 			show[i].msg, show[i].wire = p.msg, p.wire
+			e.decided(p)
 			continue
 		}
 		if seen.dup(p) || inBatch.dup(p) {
@@ -780,6 +785,7 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 						continue
 					}
 				}
+				e.decided(p)
 				_ = p.msg.Ack()
 			} else {
 				_ = p.msg.Nak() // the lease is gone: the holder's consumer is redelivered it, nothing is acked here
@@ -787,6 +793,7 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 			e.waking.done(refOf(p.mail))
 			continue
 		}
+		e.decided(p)
 		inBatch.mark(p)
 		at[refOf(p.mail)] = len(show)
 		show = append(show, p)
