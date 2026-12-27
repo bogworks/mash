@@ -171,13 +171,13 @@ type Signed struct {
 func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receive(ctx) }
 
 // Fetch returns up to max mails that are waiting now, and none when there are none. It needs Hold. They are oldest
-// first within one call; a mail that is being sent again can come in a later call than a newer one. A mail that
-// cannot be checked, for example because its sender cannot be looked up, is left out: it is tried again by itself,
-// Options.Log gets its number, and it comes with a later call once it can be checked. A sender that cannot be looked up
-// is logged at most once a minute. Mail that a program held when it was killed can take 30 seconds to be waiting again.
-// Fetch waits for it, so it can end with the error of its context although nothing else waits. A context without a
-// deadline gets the configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name
-// or the Endpoint is gone it can be called again.
+// first within one call; a mail that is being sent again can come in a later call than a newer one. A mail stored just
+// before the call can be missed, and a later call brings it. A mail that cannot be checked, for example because its
+// sender cannot be looked up, is left out: it is tried again by itself, Options.Log gets its number, and it comes with
+// a later call once it can be checked. A sender that cannot be looked up is logged at most once a minute. Mail that a
+// program held when it was killed can take 30 seconds to be waiting again. Fetch waits for it, so it can end with the
+// error of its context although nothing else waits. A context without a deadline gets the configuration's call_timeout,
+// or 15 seconds. After an error no mail was taken, and unless the name or the Endpoint is gone it can be called again.
 func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
