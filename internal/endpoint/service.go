@@ -690,6 +690,9 @@ func mayBeRefused(before, last error) bool {
 	return last != nil && (last != before || !errors.Is(last, nats.ErrPermissionViolation))
 }
 
+// ErrAnswerNotSent is from AnswerPrompt when the client took nothing of the answer because the connection is down.
+var ErrAnswerNotSent = errors.New("mash: the answer was not sent")
+
 // sendLast publishes the last chunk of p and ends p for everybody else; the caller sends what ends the asker's stream.
 // refused is signalled when the server refuses a publish to the asker; release is then to be called. A chunk that the
 // client did not take leaves p open.
@@ -706,6 +709,9 @@ func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string
 	refused, release = e.refusals.register(p.reply, false)
 	if err := e.nc.Publish(p.reply, data); err != nil {
 		release(true)
+		if errors.Is(err, nats.ErrReconnectBufExceeded) {
+			err = fmt.Errorf("%w: %w", ErrAnswerNotSent, err)
+		}
 		return nil, nil, err
 	}
 	p.closed = true

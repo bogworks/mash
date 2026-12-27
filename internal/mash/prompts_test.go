@@ -433,10 +433,61 @@ func TestPromptAnswerOverACutLine(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrUnreachable) {
 		t.Errorf("over a cut line: %v", err)
 	}
-	if err == nil || !strings.Contains(err.Error(), mayHave) {
+	// Nothing was sent when the client had seen the cut before Answer published.
+	if err == nil || !strings.Contains(err.Error(), mayHave) && !strings.Contains(err.Error(), "nothing was sent") {
 		t.Errorf("%v does not say %q", err, mayHave)
 	}
 	saidNothingInternal(t, err)
+}
+
+func TestPromptAnswerWhileTheConnectionIsDown(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	l := newLine(t, d.env.URL)
+	a.Servers = []string{l.url}
+	e := openOK(t, a)
+	holdOK(t, e)
+	switchOn(t, e)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	l.cut()
+	eventually(t, "down", e.ep.Down)
+	answerFails(t, p, context.Background(), "pong", ErrUnreachable, "nothing was sent and Answer can be called again",
+		"the connection is down: ")
+	l.heal()
+	eventually(t, "up again", func() bool { return !e.ep.Down() })
+	answerOK(t, p, "the whole answer")
+	answered(t, res, "the whole answer")
+}
+
+func TestPromptCloseRefusesWhatWasTaken(t *testing.T) {
+	_, e, other := takes(t)
+	done := askLater(t, other, "done")
+	answerOK(t, nextOK(t, e), "yes")
+	res := askLater(t, other, "taken")
+	p := nextOK(t, e)
+	answered(t, done, "yes")
+	if n := len(e.prompts.unansweredTaken()); n != 1 {
+		t.Errorf("%d taken and not answered", n)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, res, "ended before it answered the prompt") // end waits less than the Ask and the prompt last
+	answerFails(t, p, context.Background(), "late", errClosed)
+}
+
+// Close comes while Answer is under way and has not sent: the asker is refused and Answer says closed.
+func TestPromptCloseWhileAnswerIsUnderWay(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	e.closed.Store(true)
+	e.ep.RefusePrompt(p.id, unanswered)
+	if err := e.answerError(context.Background(), &endpoint.NoOpenPromptError{}); !errors.Is(err, errClosed) ||
+		strings.Contains(err.Error(), mayHave) {
+		t.Errorf("got %v", err)
+	}
+	refused(t, res, "ended before it answered the prompt")
 }
 
 // The server does not get the answer, and the connection stays up: no nil.

@@ -97,7 +97,8 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 // this Endpoint and Open a new one.
 func (e *Endpoint) Hold(ctx context.Context) error { return e.hold(ctx) }
 
-// Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
+// Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox. The asker of a live
+// prompt that was not answered, also one that NextPrompt returned, gets an error.
 func (e *Endpoint) Close() error {
 	e.closed.Store(true)
 	e.closing.Do(e.close) // Do also makes a second caller wait until the first is through
@@ -226,12 +227,14 @@ type Prompt struct {
 
 // NextPrompt waits for the next live prompt. It needs Hold. Until a program first calls it, prompts are refused, and
 // the asker reads that this program takes none. From then on they wait, also between calls, until they are taken, at
-// most 10 minutes. When ctx has ended it can be called again; any other error is final, as for Receive.
+// most 10 minutes; Close refuses those not yet answered. When ctx has ended it can be called again; any other error is
+// final, as for Receive.
 func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.nextPrompt(ctx) }
 
 // Answer sends the answer, once per prompt, and returns nil once the server has it. Until then the asker is told that
 // work goes on, for at most 10 minutes. A context without a deadline gets the configuration's call_timeout, or 15
-// seconds.
+// seconds. While the connection is down nothing is sent and it can be called again. After Close, or when Close refused
+// the prompt first, it returns an error that says the Endpoint is closed.
 func (p *Prompt) Answer(ctx context.Context, text string) error { return p.answer(ctx, text) }
 
 // Peer is an endpoint that exists, whether or not a program holds its name.

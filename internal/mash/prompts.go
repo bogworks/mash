@@ -20,16 +20,18 @@ const (
 	// refuseWait bounds Close's refusing of the prompts that the program did not take.
 	refuseWait = time.Second
 	notTaken   = "this program ended before it took the prompt"
+	unanswered = "this program ended before it answered the prompt"
 	mayHave    = "the asker may or may not have the answer"
 )
 
-// promptQueue holds the live prompts that no NextPrompt has returned yet.
+// promptQueue holds the live prompts until they are over.
 type promptQueue struct {
 	taking  sync.Once     // the first NextPrompt has the core hand the prompts over
 	wake    chan struct{} // of capacity 1: something may wait
-	mu      sync.Mutex    // guards waiting and ended
+	mu      sync.Mutex    // guards waiting, taken and ended
 	waiting []endpoint.PromptEvent
-	ended   bool // the name is lost or the Endpoint closes: nothing more is taken
+	taken   []endpoint.PromptEvent // returned by take, for Close to refuse
+	ended   bool                   // the name is lost or the Endpoint closes: nothing more is taken
 }
 
 // over is whether the prompt was answered, refused or has timed out.
@@ -57,6 +59,7 @@ func (q *promptQueue) add(p endpoint.PromptEvent) bool {
 		return false
 	}
 	// Those that are over go here, so that the queue does not grow while the program does not ask.
+	q.taken = slices.DeleteFunc(q.taken, over)
 	q.waiting = append(slices.DeleteFunc(q.waiting, over), p)
 	q.signal()
 	return true
@@ -72,6 +75,7 @@ func (q *promptQueue) take() (endpoint.PromptEvent, bool) {
 	}
 	p := q.waiting[0]
 	q.waiting = slices.Delete(q.waiting, 0, 1)
+	q.taken = append(slices.DeleteFunc(q.taken, over), p)
 	if len(q.waiting) > 0 {
 		q.signal()
 	}
@@ -96,6 +100,14 @@ func (q *promptQueue) end() []endpoint.PromptEvent {
 	return left
 }
 
+// unansweredTaken is what take has returned and is not over.
+func (q *promptQueue) unansweredTaken() []endpoint.PromptEvent {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.taken = slices.DeleteFunc(q.taken, over)
+	return slices.Clone(q.taken)
+}
+
 // queuePrompt gets each prompt from the core, on the subscription's goroutine.
 func (e *Endpoint) queuePrompt(p endpoint.PromptEvent) {
 	if !e.prompts.add(p) {
@@ -103,9 +115,9 @@ func (e *Endpoint) queuePrompt(p endpoint.PromptEvent) {
 	}
 }
 
-func (e *Endpoint) refusePrompts(queued []endpoint.PromptEvent) {
-	for _, p := range queued {
-		e.ep.RefusePrompt(p.RequestID, notTaken)
+func (e *Endpoint) refusePrompts(prompts []endpoint.PromptEvent, why string) {
+	for _, p := range prompts {
+		e.ep.RefusePrompt(p.RequestID, why)
 	}
 }
 
@@ -181,6 +193,8 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 	case errors.As(err, &large):
 		return &apiError{text: fmt.Sprintf("mash: the answer is too long: it is %d bytes as it is sent and the server "+
 			"takes at most %d; send a shorter one", large.Size, large.Limit), kind: ErrTooLarge, cause: err}
+	case errors.As(err, &gone) && e.closed.Load(): // Close refused it first
+		return errClosed
 	case errors.As(err, &gone):
 		return &apiError{text: "mash: this prompt was answered already, or nobody answered it within 10 minutes",
 			cause: err}
@@ -191,6 +205,10 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 			"not have the answer; ask the administrator what the endpoint may do", kind: ErrNotAllowed, cause: err}
 	case e.closed.Load():
 		return fmt.Errorf("%w; %s", errClosed, mayHave)
+	case errors.Is(err, endpoint.ErrAnswerNotSent):
+		down := downError(e.ep.Disconnected())
+		return &apiError{text: "mash: nothing was sent and Answer can be called again; the connection is down: " +
+			said(down), kind: down, cause: err}
 	}
 	var down error
 	if e.ep.Down() {
