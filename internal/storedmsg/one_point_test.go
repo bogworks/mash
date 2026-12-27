@@ -64,6 +64,7 @@ var reads = map[string]struct {
 	"internal/admin.Admin.lockNamed kv.Get":                                      {1, lease},
 	"internal/admin.clearLease lease.Get":                                        {1, lease},
 	"internal/admin.streamLock.check l.kv.Get":                                   {1, lease},
+	"internal/admin.streamLock.refreshOnce l.kv.Get":                             {1, lease},
 	"internal/admin.Admin.readRecord DIRECT.GET":                                 {1, throughStoredmsg},
 	"internal/admin.fixedPub CONSUMER.MSG.NEXT":                                  {1, permission},
 	"internal/admin.fixedPub DIRECT.GET":                                         {4, permission},

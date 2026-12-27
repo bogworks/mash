@@ -913,6 +913,41 @@ func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
 	}
 }
 
+// A revocation that is stopped because another administrator took the lock may have reached servers, and the directory may
+// name another key by now: the error says neither. The lock is extended, and so found lost, after 10 seconds.
+func TestReissueLosesTheLockDuringTheRevocation(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	a := addr("lostlock")
+	_, old := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	d := h.d
+	d.Revoke = func(ctx context.Context, _ admin.NameLock, _ string) error {
+		js, err := jetstream.New(h.adm.Conn())
+		if err != nil {
+			return err
+		}
+		kv, err := js.KeyValue(ctx, store.LeaseBucket)
+		if err != nil {
+			return err
+		}
+		v := `{"owner":"other","until":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+		if _, err := kv.Put(ctx, "limits-lock."+a.Flat(), []byte(v)); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return errors.New("stopped")
+	}
+	_, err := enroll.Reissue(ctx, d, a, nw)
+	want := "enroll: this run could not confirm that the old key " + old[:8] + "... is cancelled: stopped"
+	if !errors.Is(err, admin.ErrLockLost) || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("err %v, want it to end with %q", err, want)
+	}
+}
+
 // A revocation that pushed and then could not read back is not worded as one that did not happen.
 func TestReissueRevocationUnconfirmed(t *testing.T) {
 	h := newEnv(t)

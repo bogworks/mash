@@ -17,9 +17,9 @@ import (
 // renew never takes the policy path and needs no operator key.
 func policyRenewStop(config.Config, func(string) string, *ctlkeys.Authority) error { return nil }
 
-// policyRenewScopedKey, policyRecordRevokes, policyRenewDryRun, policyRenewCancel and policyRenewError are never
-// reached without the policy tag (the generation in force is always 0). The first, third and fourth refuse if they
-// ever were.
+// policyRenewScopedKey, policyRecordRevokes, policyRenewDryRun, policyRenewCancel, policyRenewCancelled and
+// policyRenewError are never reached without the policy tag (the generation in force is always 0). The first, third and
+// fourth refuse if they ever were.
 func policyRenewScopedKey(*ctlkeys.Authority, sap.Address) (string, error) {
 	return "", cliframe.Failf("renew under a policy is not built into this mashctl; nothing was changed")
 }
@@ -36,5 +36,7 @@ func policyRenewCancel(context.Context, config.Config, sap.Address, int,
 	func(context.Context, reissuePush) error) (*policyReissued, bool, error) {
 	return nil, false, cliframe.Failf("renew under a policy is not built into this mashctl")
 }
+
+func policyRenewCancelled(error) bool { return false }
 
 func policyRenewError(_ sap.Address, err error, _, _ string) error { return err }
