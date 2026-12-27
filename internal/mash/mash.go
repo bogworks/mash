@@ -40,7 +40,8 @@ type Options struct {
 	// Credentials is the path of the endpoint's credentials file. It is read at each connect, so a renewed file with the
 	// same key is used from the next one on; after a new key the program must Close and Open again. A renewal that the
 	// administrator sends by mail is written to it while the program holds its name, as mash serve does, under a lock
-	// file beside it (<path>.lock) that stays. The package writes no other file.
+	// file beside it (<path>.lock) that stays. When the path is a link, the file it points to is replaced, and has its
+	// lock file beside it too. The package writes no other file.
 	Credentials string
 
 	CA        string // path of the server's CA certificate; empty: the system's
@@ -95,6 +96,9 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
 // "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost, Close
 // this Endpoint and Open a new one.
+//
+// Where an older mash serve ran on this address, start the new mash serve once before a program holds the name.
+// Otherwise mash read and mash inbox can show mail that the program refused.
 func (e *Endpoint) Hold(ctx context.Context) error { return e.hold(ctx) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
@@ -168,10 +172,14 @@ type Signed struct {
 // once; then Receive waits, and Fetch returns none, until one is confirmed.
 func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receive(ctx) }
 
-// Fetch returns up to max mails that are waiting now, oldest first, and none when there are none. It needs Hold. Mail
-// that a program held when it was killed can take 30 seconds to be waiting again. A context without a deadline gets the
-// configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name or the Endpoint is
-// gone it can be called again.
+// Fetch returns up to max mails that are waiting now, and none when there are none. It needs Hold. They are oldest
+// first within one call; a mail that is being sent again can come in a later call than a newer one. A mail that
+// cannot be checked, for example because its sender cannot be looked up, is left out: it is tried again by itself,
+// Options.Log gets its number, and it comes with a later call once it can be checked. A sender that cannot be looked up
+// is logged at most once a minute. Mail that a program held when it was killed can take 30 seconds to be waiting again.
+// Fetch waits for it, so it can end with the error of its context although nothing else waits. A context without a
+// deadline gets the configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name
+// or the Endpoint is gone it can be called again.
 func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
@@ -182,6 +190,11 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 //
 // While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
 // without a deadline gets the configuration's call_timeout, or 15 seconds.
+//
+// When the mailbox is deleted and made anew while the program holds the name, the old mail is given up and the program
+// gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
+// number, which is then not handed out. mashctl makes no mailbox anew. Whoever does it by hand stops the programs that
+// read it first.
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.
