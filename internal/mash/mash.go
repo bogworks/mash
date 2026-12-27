@@ -165,9 +165,9 @@ type Signed struct {
 }
 
 // Receive waits for the next mail that this program has not been given yet. It needs Hold. It rides out a lost
-// connection. When ctx has ended it can be called again; any other error is final, unless its text here says otherwise.
-// A connection lost for longer than about 90 seconds can end in ErrNameHeld though nobody else holds the name: Close,
-// Open and Hold again, and mail not confirmed comes again.
+// connection. When ctx has ended, or on ErrUnreachable, it can be called again. A connection lost for longer than about
+// 90 seconds can end in ErrNameHeld though nobody else holds the name: Close, Open and Hold again, and mail not
+// confirmed comes again.
 //
 // A mail stays with the program until Confirm or Close, however long the work takes. Up to 1000 can be unconfirmed at
 // once; then Receive waits, and Fetch returns none, until one is confirmed.
@@ -179,8 +179,8 @@ func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receiv
 // Options.Log gets its number, and it comes with a later call once it can be checked. A sender that cannot be looked up
 // is logged at most once a minute. Mail that a program held when it was killed can take 30 seconds to be waiting again.
 // Fetch waits for it, so it can end with the error of its context although nothing else waits. A context without a
-// deadline gets the configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name
-// or the Endpoint is gone it can be called again.
+// deadline gets the configuration's call_timeout, or 15 seconds. After an error no mail was taken; when ctx has ended,
+// or on ErrUnreachable, it can be called again.
 func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return e.fetch(ctx, max) }
 
 // Confirm says that the program is done with m, and returns nil once the server has noted it. Call it after the work
@@ -190,7 +190,7 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 // send it again, as a new mail with the same Key.
 //
 // While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
-// without a deadline gets the configuration's call_timeout, or 15 seconds.
+// without a deadline gets the configuration's call_timeout, or 15 seconds. On ErrUnreachable it can be called again.
 //
 // When the mailbox is deleted and made anew while the program holds the name, the old mail is given up and the program
 // gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one with the same
@@ -221,6 +221,7 @@ func (e *Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (ui
 // Ask sends a live prompt to the endpoint at address to and waits for the whole answer. Nothing is stored. On an
 // error the text is what had arrived, and the other side may have got the prompt. Ask reads the directory record of to
 // first, and sends nothing when it cannot. A context without a deadline gets none: Ask ends after 60 s of silence.
+// When the connection broke, the prompt may already have arrived: asking again can have the work done twice.
 func (e *Endpoint) Ask(ctx context.Context, to, text string) (string, error) {
 	return e.ask(ctx, to, text)
 }
@@ -237,14 +238,15 @@ type Prompt struct {
 
 // NextPrompt waits for the next live prompt. It needs Hold. Until a program first calls it, prompts are refused, and
 // the asker reads that this program takes none. From then on they wait, also between calls, until they are taken, at
-// most 10 minutes; Close refuses those not yet answered. When ctx has ended it can be called again; any other error is
-// final, as for Receive.
+// most 10 minutes; Close refuses those not yet answered. When ctx has ended, or on ErrUnreachable, it can be called
+// again.
 func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.nextPrompt(ctx) }
 
 // Answer sends the answer, once per prompt, and returns nil once the server has it. Until then the asker is told that
 // work goes on, for at most 10 minutes. A context without a deadline gets the configuration's call_timeout, or 15
 // seconds. While the connection is down nothing is sent and it can be called again. After Close, or when Close refused
-// the prompt first, it returns an error that says the Endpoint is closed.
+// the prompt first, it returns an error that says the Endpoint is closed. When the connection broke while the answer
+// was sent, the asker may have it all the same; a second call then says that the prompt was answered already.
 func (p *Prompt) Answer(ctx context.Context, text string) error { return p.answer(ctx, text) }
 
 // Peer is an endpoint that exists, whether or not a program holds its name.
@@ -260,10 +262,13 @@ type Peer struct {
 // Endpoints of other owners are not listed.
 func (e *Endpoint) Who(ctx context.Context) ([]Peer, error) { return e.who(ctx) }
 
-// The errors a program can tell apart, with errors.Is. Their text says what to do.
+// The errors a program can tell apart, with errors.Is. Their text says what to do. An error that is none of these, and
+// does not say otherwise, is final for this call.
 var (
-	ErrNoEndpoint  = errors.New("no endpoint has this address")
-	ErrNotAllowed  = errors.New("the server does not allow this")
+	ErrNoEndpoint = errors.New("no endpoint has this address")
+	ErrNotAllowed = errors.New("the server does not allow this")
+	// The server did not answer or could not serve the call just now, or the connection was lost. The same call can be
+	// made again. After Ask and Answer the text says when the other side may already have the prompt or the answer.
 	ErrUnreachable = errors.New("the server cannot be reached")
 	ErrNotOnline   = errors.New("the endpoint is not online")          // Ask
 	ErrTooLarge    = errors.New("the text is too long")                // Send, Ask, Answer

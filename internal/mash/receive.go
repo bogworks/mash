@@ -178,10 +178,11 @@ func (e *Endpoint) receiveError(ctx context.Context, err error, waited string) e
 	var answered *jetstream.APIError
 	if errors.As(err, &answered) {
 		return &apiError{text: "mash: the server answered with an error while " + waited + ": " + answered.Description +
-			"; try again", cause: err}
+			"; try again", kind: ErrUnreachable, cause: err}
 	}
 	// The core names what it reads from; a caller of this package knows nothing of it.
-	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", cause: err}
+	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", kind: ErrUnreachable,
+		cause: err}
 }
 
 // receivingError is why Hold could not start to receive, without the core's names for what it reads from.

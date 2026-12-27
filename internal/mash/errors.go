@@ -115,6 +115,11 @@ func apiErr(err error) error {
 		}
 		return &apiError{text: "mash: the endpoint's directory record could not be read; try again: " + why,
 			kind: ErrUnreachable, cause: err}
+	// The core's reads of the directory that lost a race have no error value of their own.
+	case strings.Contains(err.Error(), "while it was read; try again"):
+		return as(ErrUnreachable, "")
+	case passing(err):
+		return as(ErrUnreachable, "the server is temporarily unavailable; try again")
 	case unreachable(err):
 		return as(ErrUnreachable, cannotReach)
 	}
@@ -172,6 +177,13 @@ func tlsError(kind, err error) error {
 	// The core's advice in brackets names settings of the mash command.
 	detail, _, _ := strings.Cut(said(err), " (the ")
 	return &apiError{text: "mash: " + what + ": " + detail, cause: err}
+}
+
+// passing reports whether the server answered "JetStream system temporarily unavailable" (10008). Other answers with the
+// code 503 do not pass by themselves, for example a full mailbox or JetStream that is not enabled.
+func passing(err error) bool {
+	var answered *jetstream.APIError
+	return errors.As(err, &answered) && answered.ErrorCode == 10008
 }
 
 // unreachable reports whether err is a server that did not answer.
