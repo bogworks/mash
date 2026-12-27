@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"regexp"
+	"slices"
 	"strconv"
 )
 
@@ -34,23 +35,9 @@ var plainNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // release's commit) declare, until restore is called. It reads the sources and runs nothing from them. A declaration
 // it cannot read is an error, and then nothing changes. It is not safe for concurrent use: only the gate calls it.
 func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
-	decl := map[string]ast.Expr{}
-	for _, src := range [][]byte{buildGo, checksGo} {
-		f, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range f.Decls {
-			g, ok := d.(*ast.GenDecl)
-			if !ok {
-				continue
-			}
-			for _, s := range g.Specs {
-				if v, ok := s.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
-					decl[v.Names[0].Name] = v.Values[0]
-				}
-			}
-		}
+	decl, err := declarations(buildGo, checksGo)
+	if err != nil {
+		return nil, err
 	}
 	tc, err := stringLit(decl["Toolchain"])
 	if err != nil || !toolchainRE.MatchString(tc) {
@@ -65,11 +52,9 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 			return nil, fmt.Errorf("no readable Programs: %q is not a plain name", p)
 		}
 	}
-	versionVar := endpointVersionVar
-	if e, ok := decl["VersionVar"]; ok {
-		if versionVar, err = stringLit(e); err != nil || !versionVarRE.MatchString(versionVar) {
-			return nil, fmt.Errorf("no readable VersionVar (got %q)", versionVar)
-		}
+	versionVar, err := declaredVersionVar(decl)
+	if err != nil {
+		return nil, err
 	}
 	list, ok := decl["Targets"].(*ast.CompositeLit)
 	if !ok || len(list.Elts) == 0 {
@@ -89,6 +74,49 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 	oldTC, oldPrograms, oldTargets, oldVar := buildToolchain, Programs, Targets, buildVersionVar
 	buildToolchain, Programs, Targets, buildVersionVar = tc, programs, targets, versionVar
 	return func() { buildToolchain, Programs, Targets, buildVersionVar = oldTC, oldPrograms, oldTargets, oldVar }, nil
+}
+
+// declarations are the values that srcs declare one name at a time, by name. A VersionVar declared any other way is
+// an error: it must not pass for absent.
+func declarations(srcs ...[]byte) (map[string]ast.Expr, error) {
+	decl := map[string]ast.Expr{}
+	for _, src := range srcs {
+		f, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range f.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, s := range g.Specs {
+				v, ok := s.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				if len(v.Names) == 1 && len(v.Values) == 1 {
+					decl[v.Names[0].Name] = v.Values[0]
+				} else if slices.ContainsFunc(v.Names, func(n *ast.Ident) bool { return n.Name == "VersionVar" }) {
+					return nil, errors.New("no readable VersionVar: it must be declared alone, with one value")
+				}
+			}
+		}
+	}
+	return decl, nil
+}
+
+// declaredVersionVar is the variable a release with these declarations stamps.
+func declaredVersionVar(decl map[string]ast.Expr) (string, error) {
+	e, ok := decl["VersionVar"]
+	if !ok {
+		return endpointVersionVar, nil
+	}
+	v, err := stringLit(e)
+	if err != nil || !versionVarRE.MatchString(v) {
+		return "", fmt.Errorf("no readable VersionVar (got %q)", v)
+	}
+	return v, nil
 }
 
 // stringLit is the value of a string literal.

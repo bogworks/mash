@@ -1,7 +1,10 @@
 package release
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,8 +42,8 @@ func TestAsReleasedReadsTheseSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restore()
-	if !slices.Equal(Binaries(), want) || buildToolchain != Toolchain {
-		t.Errorf("%s %v", buildToolchain, Binaries())
+	if !slices.Equal(Binaries(), want) || buildToolchain != Toolchain || buildVersionVar != VersionVar {
+		t.Errorf("%s %v %s", buildToolchain, Binaries(), buildVersionVar)
 	}
 }
 
@@ -85,6 +88,76 @@ func TestAsReleasedStampsTheVariableTheReleaseDeclares(t *testing.T) {
 	if restore, err := AsReleased([]byte(old+"const VersionVar = \"main.v -s\"\n"), checks); err == nil {
 		restore()
 		t.Error("a VersionVar that is not a variable of mash was accepted")
+	}
+}
+
+// A VersionVar the reader cannot take is refused, never taken for absent.
+func TestAsReleasedRefusesAVersionVarInAFormItCannotRead(t *testing.T) {
+	checks := readSource(t, "checks.go")
+	old := "package release\nconst Toolchain = \"go1.20.1\"\nvar Programs = []string{\"mash\"}\n"
+	const v = "\"github.com/bogworks/mash/internal/version.Version\""
+	for _, d := range []string{
+		"const VersionVar, Other = " + v + ", \"x\"\n",
+		"const (\n\tOther, VersionVar = \"x\", " + v + "\n)\n",
+		"const (\n\tOther = " + v + "\n\tVersionVar\n)\n",
+		"var VersionVar string\n",
+	} {
+		if restore, err := AsReleased([]byte(old+d), checks); err == nil {
+			restore()
+			t.Errorf("accepted: %q", d)
+		}
+		if buildVersionVar != VersionVar || buildToolchain != Toolchain {
+			t.Fatalf("%q: declarations changed", d)
+		}
+	}
+}
+
+// BuildCmd stamps the variable the source being built declares, not this checkout's.
+func TestBuildCmdStampsTheVariableTheSourceDeclares(t *testing.T) {
+	const head = "package release\n"
+	for name, c := range map[string]struct{ buildGo, want string }{ // want "": an error
+		"declared":   {head + "const VersionVar = \"github.com/bogworks/mash/internal/version.Version\"\n", "7.8.9 dev"},
+		"absent":     {head, "dev 7.8.9"},
+		"no file":    {"", ""},
+		"not Go":     {"{", ""},
+		"unreadable": {head + "const VersionVar, Other = \"a\", \"b\"\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := t.TempDir()
+			files := map[string]string{
+				"go.mod":                 "module github.com/bogworks/mash\n\ngo 1.27\n",
+				"internal/version/v.go":  "package version\n\nvar Version = \"dev\"\n",
+				"internal/endpoint/v.go": "package endpoint\n\nvar Version = \"dev\"\n",
+				"cmd/mash/main.go": "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n" +
+					"\t\"github.com/bogworks/mash/internal/version\"\n)\n\nfunc main() { fmt.Print(version.Version, \" \", endpoint.Version) }\n",
+			}
+			if c.buildGo != "" {
+				files["internal/release/build.go"] = c.buildGo
+			}
+			for f, body := range files {
+				p := filepath.Join(src, f)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := filepath.Join(t.TempDir(), "mash")
+			_, err := BuildCmd(context.Background(), src, out, "", "", "7.8.9", "abc123", "mash")
+			if c.want == "" {
+				if err == nil {
+					t.Fatal("built")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := exec.Command(out).Output(); err != nil || string(got) != c.want {
+				t.Fatalf("%q %v, want %q", got, err, c.want)
+			}
+		})
 	}
 }
 

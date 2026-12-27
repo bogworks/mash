@@ -268,7 +268,11 @@ func (f *fixture) ourBuilds() map[release.Binary]string {
 	h := map[release.Binary]string{}
 	for _, tg := range release.Binaries() {
 		out := filepath.Join(f.t.TempDir(), tg.Program)
-		sum, ok, err := cachedBuild(targetKey(out, tg.GOOS, tg.GOARCH, f.o.Version, f.x), out)
+		k, err := targetKey(f.repo, out, tg.GOOS, tg.GOARCH, f.o.Version, f.x)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		sum, ok, err := cachedBuild(k, out)
 		if err != nil {
 			f.t.Fatal(err)
 		}
