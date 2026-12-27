@@ -34,9 +34,9 @@ Chosen: move it, and take the path from the source being built. This amends poin
 1. The version lives in `internal/version`, which imports only the standard library. `mashctl` does not link
    `internal/endpoint`.
 2. `internal/release` declares the stamped variable as `VersionVar`.
-3. A release is rebuilt with the variable and the Go toolchain its own source declares, both by `scripts/buildrelease` and by the check of a
+3. A release is rebuilt with the variable its own source declares, both by `scripts/buildrelease` and by the check of a
    published release. A source that declares none is stamped into `internal/endpoint.Version`, as releases up to 0.6.6
-   were. A declaration that cannot be read, or an absent toolchain, is an error.
+   were. A declaration that cannot be read is an error.
 
 ### Consequences
 
