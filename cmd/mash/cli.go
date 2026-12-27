@@ -75,6 +75,11 @@ func cli(sig context.Context, cfg config.Config, args []string, stdin io.Reader,
 		c, cc := short()
 		subj, err := ep.DiscoverRecipient(c, args[1])
 		cc()
+		// A call_timeout under the 2 s of the look can end it: that is not "not online".
+		var offline *endpoint.NotOnlineError
+		if errors.As(err, &offline) && errors.Is(offline.Cause, context.DeadlineExceeded) && ctx.Err() == nil {
+			return fail(errors.New("mash: the time (call_timeout) ran out while looking for the recipient"))
+		}
 		if err != nil {
 			return fail(err)
 		}

@@ -15,7 +15,8 @@ const mashPrefix = "github.com/bogworks/mash/"
 // check, the retagging of a short reply, the receipt line), which the contract
 // asks to be reused and not reworded. internal/sap gives the dotted form of a relay
 // origin, as mash read shows it; internal/cliframe is the type of mash's own
-// errors, whose hint is shown on a line of its own.
+// errors, whose hint is shown on a line of its own. internal/mash and
+// internal/mashdoor are how the mailbox is opened (ADR 0308).
 var adapterMay = map[string]bool{
 	"internal/endpoint":     true,
 	"internal/config":       true,
@@ -26,6 +27,8 @@ var adapterMay = map[string]bool{
 	"internal/mailmode":     true,
 	"internal/cliframe":     true,
 	"internal/sap":          true,
+	"internal/mash":         true,
+	"internal/mashdoor":     true,
 }
 
 // imports lists the import paths of each non-test Go file of dir.
@@ -78,7 +81,8 @@ func TestAdapterImportsTheEndpointLibrary(t *testing.T) {
 	for _, p := range imports(t, ".")["adapter.go"] {
 		got[strings.TrimPrefix(p, mashPrefix)] = true
 	}
-	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render"} {
+	// mashdoor.Open is nil unless internal/mash is imported too, and a call of it then panics.
+	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render", "internal/mash", "internal/mashdoor"} {
 		if !got[want] {
 			t.Errorf("adapter.go does not import %s", want)
 		}
