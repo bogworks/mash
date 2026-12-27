@@ -1080,10 +1080,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if werr != nil {
 			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
 		}
-		if t.makeKey {
-			if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
-				return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, t.again, err)
-			}
+		// The staged key, or with --public-key the marker of the stopped rotation this create finishes.
+		if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
+			return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, t.again, err)
 		}
 		if bak != "" {
 			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error

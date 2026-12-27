@@ -178,3 +178,24 @@ func TestEndpointReissueThatCannotBackUpSaysNoRemove(t *testing.T) {
 		t.Fatalf("after the hints: %d %q", code, se)
 	}
 }
+
+// A create --public-key that finishes a stopped rotation to the same key removes its marker, so the next rotation at
+// that path is not stopped by it.
+func TestEndpointCreatePublicKeyRemovesTheMarkerItFinishes(t *testing.T) {
+	h, _, _ := keptEnv(t)
+	a := ad("finish-marker")
+	h.seed(a)
+	dir := t.TempDir()
+	out := filepath.Join(dir, "f.join")
+	_, file, _ := epKey(t, dir, "one")
+	_, next, _ := epKey(t, dir, "two")
+	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", a.String(), "--out", out, "--public-key", file); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	if _, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 || !gone(t, out+".pending") {
+		t.Fatalf("%d %q, marker gone %v", code, se, gone(t, out+".pending"))
+	}
+	if _, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", next); code != 0 {
+		t.Fatalf("the next rotation: %d %q", code, se)
+	}
+}
