@@ -55,7 +55,8 @@ func listed(e *Endpoint, name string) bool {
 	return false
 }
 
-// A full load that listed the keys before a later load did installs nothing after it, and says of no failed read.
+// After a later full load, a full load that listed the keys before it installs nothing and says of no failed read.
+// After a later one-message load it is made again.
 func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 	for _, newer := range []string{"full", "newest"} {
 		t.Run(newer, func(t *testing.T) {
@@ -102,17 +103,14 @@ func TestLoadDirectoryOlderSnapshotIsNotInstalled(t *testing.T) {
 			if err := <-older; err != nil {
 				t.Errorf("the older load: %v", err)
 			}
-			if !listed(a, "c") {
-				t.Error("the older load dropped the new endpoint")
+			if !listed(a, "b") || !listed(a, "c") {
+				t.Error("b and c are not both listed after the older load")
 			}
-			// Only after the one-message load: a newer full load has cleared the marker itself, rightly.
-			if newer == "newest" {
-				a.mu.RLock()
-				_, marked := a.learnedOutside[tkey("b")]
-				a.mu.RUnlock()
-				if !marked {
-					t.Error("the older load cleared a marker")
-				}
+			a.mu.RLock()
+			_, marked := a.learnedOutside[tkey("b")]
+			a.mu.RUnlock()
+			if marked {
+				t.Error("b still has its marker")
 			}
 		})
 	}

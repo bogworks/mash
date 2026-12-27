@@ -127,9 +127,10 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
-	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed: a
-	// load that began before it installs nothing.
-	loadStarted, loadInstalled uint64
+	// loadStarted numbers the directory loads in the order they began; loadInstalled is the highest one installed, and
+	// fullInstalled the highest full load installed. A load that began before loadInstalled installs nothing: a full
+	// load is stale when a later full load was installed, and is made again when only one-message loads were.
+	loadStarted, loadInstalled, fullInstalled uint64
 	// fullLoads counts the full loads installed. A full load forgets the revision of a purged record, so a read of one
 	// record that was begun before it cannot be judged by revision (readAgain). Guarded by mu.
 	fullLoads uint64

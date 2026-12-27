@@ -139,3 +139,80 @@ func TestReadPassedByAFullLoadEveryTime(t *testing.T) {
 		t.Error("b was installed")
 	}
 }
+
+// pollOneNew adds the endpoint name and installs it with the one-message load of a poll.
+func pollOneNew(t *testing.T, f *fixture, a *Endpoint, name string) {
+	t.Helper()
+	ctx := context.Background()
+	f.add(t, name)
+	st, err := a.directoryState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.loadDirectoryNewest(ctx, st.LastSeq, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A full load that a one-message load passed is made again, so what it saw is not lost.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestFullLoadPassedByAOneMessageLoad(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.purge(t, "b")
+	held := newHeldAt(t)
+	hook := held.pass
+	rereadHook.Store(&hook)
+	t.Cleanup(func() { rereadHook.Store(nil) })
+	full := held.start(t, func() error { return a.loadDirectory(ctx) })
+	pollOneNew(t, f, a, "c")
+	held.release()
+	if err := <-full; err != nil {
+		t.Errorf("the full load: %v", err)
+	}
+	if listed(a, "b") {
+		t.Error("the purged record is still listed")
+	}
+	if !listed(a, "c") {
+		t.Error("the new endpoint is not listed")
+	}
+}
+
+// A full load that a one-message load passes every time gives up, installs nothing and keeps the markers.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestFullLoadPassedEveryTimeGivesUp(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.markLearnedOutside(tkey("b"))
+	a.mu.Unlock()
+	rounds := 0
+	hook := func() {
+		rounds++
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.loadStarted++ // as a one-message load that began now and was installed
+		a.loadInstalled = a.loadStarted
+	}
+	rereadHook.Store(&hook)
+	t.Cleanup(func() { rereadHook.Store(nil) })
+	if err := a.loadDirectory(ctx); !errors.Is(err, errDirectoryMoved) {
+		t.Errorf("%v, want errDirectoryMoved", err)
+	}
+	if rounds != learnRounds {
+		t.Errorf("%d rounds, want %d", rounds, learnRounds)
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if _, marked := a.learnedOutside[tkey("b")]; !marked {
+		t.Error("a marker was cleared")
+	}
+}

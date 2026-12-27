@@ -225,7 +225,24 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // load that returns an error or a partialLoadError leaves every marker, since the poller keeps its previous state and
 // the next step must still ask for a full load. A key learned during the load stays marked, and so does a key that was
 // marked again during the load (its generation moved), since the load may have read it before that install.
-func (e *Endpoint) loadDirectory(ctx context.Context) error {
+//
+// A one-message load that began later and was installed first saw one key, so it does not stand for this load: the
+// whole directory is read again, under a new number and with the markers snapshotted again, at most learnRounds times
+// in all. Then errDirectoryMoved is returned.
+func (e *Endpoint) loadDirectory(ctx context.Context) (err error) {
+	for n := 0; n < learnRounds; n++ {
+		if err = e.loadDirectoryOnce(ctx); !errors.Is(err, errDirectoryMoved) {
+			break
+		}
+	}
+	return err
+}
+
+// errDirectoryMoved: one-message loads that began later were installed while a full load read the directory.
+var errDirectoryMoved = errors.New("mash: directory: it changed while it was read; try again")
+
+// loadDirectoryOnce is one round of loadDirectory.
+func (e *Endpoint) loadDirectoryOnce(ctx context.Context) error {
 	e.mu.Lock()
 	e.loadStarted++
 	load := e.loadStarted
@@ -299,8 +316,9 @@ func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResul
 	return failed, err
 }
 
-// installLoad is installLoaded for the load numbered load (0: not numbered). stale reports that one that began later
-// was installed already, so this one changed nothing; err is then that one's partialLoadError, if it had one.
+// installLoad is installLoaded for the full load numbered load (0: not numbered). stale reports that a full load that
+// began later was installed already, so this one changed nothing; err is then that one's partialLoadError, if it had
+// one. When only one-message loads that began later were installed, nothing changes and err is errDirectoryMoved.
 func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]recordResult, listed time.Time,
 	st DirState) (failed int, stale bool, err error) {
 	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
@@ -333,13 +351,16 @@ func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]
 	e.mu.Lock()
 	defer e.unlockAndWarn()
 	if load != 0 {
-		if load < e.loadInstalled {
+		if load < e.fullInstalled {
 			if e.loadPartial != nil { // the poller must not take itself for up to date
 				return 0, true, e.loadPartial
 			}
 			return 0, true, nil
 		}
-		e.loadInstalled = load
+		if load < e.loadInstalled {
+			return 0, false, errDirectoryMoved
+		}
+		e.loadInstalled, e.fullInstalled = load, load
 	}
 	failed = e.installLocked(got, reread, st.Created)
 	if load != 0 {
