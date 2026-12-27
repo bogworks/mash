@@ -78,6 +78,9 @@ func (s *statusSource) hookState() string {
 	return delivery.HookNotRun
 }
 
+// restartAfterSigning ends the cause of a session that stopped for records that were not signed.
+const restartAfterSigning = "; if that is done, restart this session"
+
 // lease is the session's own lease state for status and doctor: "" when it holds its endpoint (or has not tried
 // yet, or hands over from an earlier serve of its own session, which is not a loss), cmds.LeaseOther while another
 // session holds the endpoint, cmds.LeaseLost once a newer session took it, and cmds.LeaseFailed, with the cause, when
@@ -96,7 +99,13 @@ func (s *statusSource) lease() (state, cause string) {
 	case st.retrying != nil:
 		return cmds.LeaseFailed, leaseCause(s.cfg, st.retrying)
 	case st.failed != nil:
-		return cmds.LeaseFailed, leaseCause(s.cfg, st.failed)
+		cause = leaseCause(s.cfg, st.failed)
+		// The wait is over, so signing the records does not bring this session back. A caller says this cause only when
+		// sign-in passes now, which is when they are signed: without these words a person would sign again.
+		if errors.Is(st.failed, storedmsg.ErrUnsigned) {
+			cause += restartAfterSigning
+		}
+		return cmds.LeaseFailed, cause
 	}
 	return "", ""
 }

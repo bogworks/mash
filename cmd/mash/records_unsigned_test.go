@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
@@ -78,8 +79,10 @@ func TestStatusReasonCodeRecordsUnsigned(t *testing.T) {
 }
 
 // #3076: a session that started while the records were unsigned does not recover when they are signed: what it then says,
-// that it could not take its endpoint and why, has the same code. A bad signature keeps endpoint_not_taken.
+// that it could not take its endpoint and why, has the same code, and says to restart the session, so that nobody signs
+// again. doctor's delivery row says the same. A bad signature keeps endpoint_not_taken and its own words.
 func TestStatusReasonCodeSessionStartedBeforeSigning(t *testing.T) {
+	const restart = "; if that is done, restart this session"
 	for _, c := range []struct {
 		name             string
 		unsigned, forged []string
@@ -90,21 +93,40 @@ func TestStatusReasonCodeSessionStartedBeforeSigning(t *testing.T) {
 		{"every signature bad", nil, []string{"a", "b"}, "endpoint_not_taken"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			setTiming(t, 50*time.Millisecond, 20*time.Second)
 			w := newWorld(t, "a", "b")
 			w.unsign(t, c.unsigned...)
 			w.sign(t, otherAccount(t), c.forged...)
 			s := startServe(t, w.env["a"])
 			s.initialize(t)
-			s.call(t, 50, "status", `{}`) // serve's first open has been made
+			before, _ := s.call(t, 50, "status", `{}`)["structuredContent"].(map[string]any) // serve's first open has been made
+			if reason, _ := before["reason"].(string); reason == "" || strings.Contains(reason, "restart this session") {
+				t.Errorf("before signing: %q", reason)
+			}
 			account, err := w.e.AccountKey().Open()
 			if err != nil {
 				t.Fatal(err)
 			}
 			w.sign(t, account, "a", "b")
+			time.Sleep(20 * leaseRetry) // a session that would take its endpoint by itself has done so by now
 			sc, _ := s.call(t, 51, "status", `{"detail":true}`)["structuredContent"].(map[string]any)
 			reason, _ := sc["reason"].(string)
 			if sc["ready"] != false || !strings.HasPrefix(reason, "this session could not take this endpoint: ") || sc["reason_code"] != c.want {
 				t.Errorf("after signing: %v, want reason_code %q", sc, c.want)
+			}
+			if got, want := strings.HasSuffix(reason, restart), c.want == "records_unsigned"; got != want {
+				t.Errorf("after signing: reason %q, ends with the restart words: %v, want %v", reason, got, want)
+			}
+			doc, _ := s.call(t, 52, "doctor", `{}`)["structuredContent"].(map[string]any)
+			checks, _ := doc["checks"].([]any)
+			detail := ""
+			for _, row := range checks {
+				if m, _ := row.(map[string]any); m["name"] == "delivery" {
+					detail, _ = m["detail"].(string)
+				}
+			}
+			if detail != reason {
+				t.Errorf("doctor's delivery row %q, want status's reason %q", detail, reason)
 			}
 		})
 	}
