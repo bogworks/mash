@@ -142,7 +142,7 @@ func (s *mainSeen) mark(p pending, retention time.Duration) {
 
 // Every history of 2 to 4 deliveries of one key, in every order. A mail is a copy when its signed timestamp was shown
 // before, or was on a dropped mail stored earlier than it. It is genuine when it is no copy and a window or more from
-// every delivery shown: a genuine one is always shown, and where main drops and we show, the mail is genuine.
+// every delivery shown: we show the genuine ones, and only those.
 func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 	const w = 2 * time.Minute
 	var all []pending
@@ -176,11 +176,11 @@ func TestSeenAgainstTheRuleOfMain(t *testing.T) {
 				if genuine && !we {
 					t.Fatalf("a genuine mail is dropped: %s", leaveText(hist[:i+1]))
 				}
+				if we && !genuine {
+					t.Fatalf("a copy is shown, or one near a mail shown: %s", leaveText(hist[:i+1]))
+				}
 				if was == we || i != len(hist)-1 {
 					continue
-				}
-				if we && !genuine {
-					t.Fatalf("main drops it and we show it: %s", leaveText(hist))
 				}
 				class := "main drops, we show: genuine"
 				if was {
