@@ -913,7 +913,9 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		return nil
 	}
 	if err := ask(); err != nil {
-		return nil, fmt.Errorf("mash: inbox: %w", err)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return nil, cmp.Or(r.failedLocked(), fmt.Errorf("mash: inbox: %w", err))
 	}
 	if !counted {
 		_ = ask() // once at once; from here on a failure leaves what is known, and the next poll asks again

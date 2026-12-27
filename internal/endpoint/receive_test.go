@@ -282,6 +282,21 @@ func (g *rig) confirm(p program, m *Received) {
 	}
 }
 
+// deliverySpy notes which delivery of a mail the confirmed ack went to.
+type deliverySpy struct {
+	jetstream.Msg
+	delivery *atomic.Uint64
+}
+
+func (s deliverySpy) DoubleAck(ctx context.Context) error {
+	md, err := s.Metadata()
+	if err != nil {
+		return err
+	}
+	s.delivery.Store(md.NumDelivered)
+	return s.Msg.DoubleAck(ctx)
+}
+
 func wantLost(t *testing.T, what string, err error) {
 	t.Helper()
 	var lost *LeaseLostError
@@ -310,12 +325,15 @@ func TestReceive(t *testing.T) {
 			m1.Sender == "" || m1.PublicKey == "" || m1.Nonce == "" {
 			t.Fatalf("received %+v", m1)
 		}
-		var wg sync.WaitGroup
+		errs, both := make(chan error, 2), ctxFor(t, 10*time.Second)
 		for range 2 { // two at once
-			wg.Add(1)
-			go func() { defer wg.Done(); g.confirm(p, m1) }()
+			go func() { errs <- p.r.Confirm(both, m1) }()
 		}
-		wg.Wait()
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Errorf("Confirm #%d: %v\nlog:\n%s", m1.Mail.Seq, err, p.log)
+			}
+		}
 		if n := g.unconfirmed(); n != 1 {
 			t.Fatalf("after nil the server counts %d unconfirmed", n)
 		}
@@ -430,8 +448,15 @@ func TestReceive(t *testing.T) {
 			md, err := m.en.msg.Metadata()
 			return err == nil && md.NumDelivered == 2
 		}, nil)
+		var acked atomic.Uint64
+		p.r.mu.Lock()
+		m.en.msg = deliverySpy{Msg: m.en.msg, delivery: &acked}
+		p.r.mu.Unlock()
 		g.confirm(p, m)
 		g.wantUnconfirmed(0)
+		if n := acked.Load(); n != 2 {
+			t.Fatalf("the ack went to delivery %d, want the newest, 2", n)
+		}
 	})
 
 	// 7 and Fetch.
