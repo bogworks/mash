@@ -220,8 +220,13 @@ func (e *Endpoint) lossError(err error) error {
 	var lost *endpoint.LeaseLostError
 	switch {
 	case errors.As(err, &lost):
-		return &apiError{text: "mash: another program took the name " + e.ep.Display() +
-			" over; Close this Endpoint and Open a new one", kind: ErrNameHeld, cause: err}
+		why := "another program took the name " + e.ep.Display() + " over"
+		// No holder named: the core could not rule out that another had the name, and knows no more.
+		if lost.Host == "" && lost.PID == "" {
+			why = "the name " + e.ep.Display() + " was given up because another program may have used it"
+		}
+		return &apiError{text: "mash: " + why + "; Close this Endpoint and Open a new one",
+			kind: ErrNameHeld, cause: err}
 	case errors.Is(err, endpoint.ErrDeprovisioned):
 		return &apiError{text: "mash: the endpoint " + e.ep.Display() + " was removed; ask the administrator",
 			kind: ErrCredentials, cause: err}

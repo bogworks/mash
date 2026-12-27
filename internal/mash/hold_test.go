@@ -611,3 +611,26 @@ func TestHoldWritesNoFile(t *testing.T) {
 		t.Errorf("files before:\n%v\nafter:\n%v", before, after)
 	}
 }
+
+// A loss with no holder named says only that another may have had the name: nobody may have taken it.
+func TestLossWithoutAHolderNamed(t *testing.T) {
+	_, a, _, _ := holdPair(t)
+	e := openOK(t, a)
+	for _, c := range []struct {
+		lost endpoint.LeaseLostError
+		says string
+	}{
+		{endpoint.LeaseLostError{Key: "k"},
+			"mash: the name " + alice + " was given up because another program may have used it; " +
+				"Close this Endpoint and Open a new one"},
+		{endpoint.LeaseLostError{Key: "k", Host: "h", PID: "1"},
+			"mash: another program took the name " + alice + " over; Close this Endpoint and Open a new one"},
+	} {
+		err := e.lossError(&c.lost)
+		wantKind(t, err, ErrNameHeld)
+		if err.Error() != c.says {
+			t.Errorf("host %q, pid %q: %q, want %q", c.lost.Host, c.lost.PID, err, c.says)
+		}
+		saidNothingInternal(t, err)
+	}
+}
