@@ -21,7 +21,8 @@ serve had kept, and showed it (issue #3203). How do the commands know which mail
 
 ## Decision Drivers
 
-* A refused message is not shown, whoever refused it.
+* A refused message is not shown, whoever refused it. The one exception is a message that serve had judged before and
+  not refused.
 * Mail that serve kept stays readable after its sender was deleted.
 * When something was not recorded, mail may be hidden but never shown by mistake.
 * No change on the wire, no new command or setting, and version 0.6.6 can still read the file.
@@ -52,6 +53,9 @@ Only `mash serve` writes the lines:
 * The same can happen while serve runs: it loses its name in an outage, a program receives, and serve takes the name
   back. The server counts its deliveries one by one, so serve sees that one is missing. `<to>` then stays where it is
   until a message above all known numbers is delivered for the first time. The new stretch starts right below it.
+* Judged means that serve verified the message, or took it because `accept_unverified` was on, also when serve stopped
+  before it handed the message on. When its sender then leaves the directory and a program refuses it, the commands
+  still show it.
 * When the list of refused or dropped mail was lost, no stretch before that point counts any more.
 
 A line that cannot be read means "not judged". The file is replaced as a whole and not synced to the disk for each
