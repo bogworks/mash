@@ -22,7 +22,7 @@ const reissueWouldAgainLine = "Would cancel an earlier key of acme.demo.alice ag
 
 // A dry run of reissue says which earlier keys the real run would cancel again, and cancels nothing.
 func TestEndpointReissueDryRunSaysWhatIsCancelledAgain(t *testing.T) {
-	const would = "Would reissue credentials for acme.demo.alice\n"
+	const would = "Would reissue credentials for acme.demo.alice\nMail acme.demo.alice sent that is not read yet would be refused.\nLet the receivers read it first.\n"
 	w, first, calls := reissuedAlice(t)
 	second, issued := w.key(againAlice), w.issuedRevisions()
 	fakeRevocations(t, lostOnly(first))
