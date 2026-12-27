@@ -30,6 +30,8 @@ var (
 	receiveTry = 3 * time.Second
 	// receiveRetry is how often a pull loop that is not running is tried again.
 	receiveRetry = 2 * time.Second
+	// receiveTidy is how often the confirmed mail that the server cannot send again is taken off the list.
+	receiveTidy = time.Minute
 )
 
 const (
@@ -79,7 +81,7 @@ type Receiver struct {
 	told   atomic.Bool // that the consumer cannot be read was logged
 
 	// Read once at the start, so that tests may change the package variables.
-	working, try, retry time.Duration
+	working, try, retry, tidy time.Duration
 
 	mu      sync.Mutex
 	err     error // why the receiver has ended
@@ -94,6 +96,7 @@ type Receiver struct {
 	// top is the highest consumer sequence delivered to this receiver, of the consumer made at created.
 	top     uint64
 	created time.Time
+	floor   uint64 // that consumer's ack floor (stream sequence) when last asked; 0: not known
 }
 
 // beforeRegister runs between StartReceiving's question to the server and the registering of the Receiver (tests).
@@ -117,7 +120,7 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 	ci := cons.CachedInfo()
 	r := &Receiver{e: e, stream: stream, cons: cons, loss: lease, renew: renew,
 		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
-		working: receiveWorking, try: receiveTry, retry: receiveRetry,
+		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
 		list: map[uint64]*receiveEntry{}, changed: make(chan struct{}), seen: newSeenSet(e.dupWindow()),
 		top: ci.Delivered.Consumer, created: ci.Created}
 	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
@@ -139,17 +142,8 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 	return r, nil
 }
 
-// ackFloor is consumerAckFloor for a set used under mu, where nothing may be logged in line.
-func (r *Receiver) ackFloor() (uint64, bool) {
-	ctx, cancel := context.WithTimeout(r.ctx, r.try)
-	defer cancel()
-	ci, err := r.cons.Info(ctx)
-	if err != nil {
-		r.tellUnreadable()
-		return 0, false
-	}
-	return ci.AckFloor.Stream, true
-}
+// ackFloor is the consumer's ack floor as dropDone last read it. The seen set asks under mu: nothing is sent here.
+func (r *Receiver) ackFloor() (uint64, bool) { return r.floor, r.floor > 0 }
 
 // markNameFree is called when a refresh finds the lease named key gone, before it takes it again.
 func (e *Endpoint) markNameFree(key string) {
@@ -170,9 +164,10 @@ func (r *Receiver) run() {
 	nc := r.e.nc
 	status := nc.StatusChanged(nats.CONNECTED, nats.RECONNECTING)
 	defer nc.RemoveStatusListener(status)
-	work, retry := time.NewTicker(r.working), time.NewTicker(r.retry)
+	work, retry, tidy := time.NewTicker(r.working), time.NewTicker(r.retry), time.NewTicker(r.tidy)
 	defer work.Stop()
 	defer retry.Stop()
+	defer tidy.Stop()
 	r.step()
 	for {
 		var closed <-chan struct{}
@@ -220,6 +215,8 @@ func (r *Receiver) run() {
 			r.step()
 		case <-work.C:
 			r.stillWorking()
+		case <-tidy.C:
+			r.dropDone()
 		}
 	}
 }
@@ -231,7 +228,7 @@ func (r *Receiver) renewNow() {
 	}
 }
 
-// tellUnreadable never waits for the log: the pull loop calls it with its lock held, and so may one who holds mu.
+// tellUnreadable never waits for the log: the pull loop calls it with its lock held.
 func (r *Receiver) tellUnreadable() {
 	if !r.told.Swap(true) {
 		go r.e.log.Printf("the inbox cannot be read; tried again until it can")
@@ -270,10 +267,14 @@ func (r *Receiver) step() {
 		return
 	}
 	r.mu.Lock()
-	differs := !ci.Created.Equal(r.created) || ci.Delivered.Consumer != r.top
+	anew := !ci.Created.Equal(r.created)
+	differs := anew || ci.Delivered.Consumer != r.top
 	if !free {
 		// Held since the last look: whatever was delivered and did not arrive was not another's.
 		r.created, r.top = ci.Created, ci.Delivered.Consumer
+		if anew {
+			r.floor = 0
+		}
 	}
 	r.mu.Unlock()
 	if free {
@@ -759,6 +760,46 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 		r.mu.Unlock()
 	}
 	answer <- err
+}
+
+// dropDone takes the done mail off the list once no delivery of it can still be on its way. The server sends nothing
+// again after it has answered the ack, so what it sent before is at most at the consumer sequence it names now.
+// Deliveries arrive in that order, and arrive raises top under the lock under which it looks at the list.
+func (r *Receiver) dropDone() {
+	if !r.e.nc.IsConnected() {
+		return
+	}
+	r.mu.Lock()
+	done := map[uint64]*receiveEntry{}
+	for seq, en := range r.list {
+		if en.done {
+			done[seq] = en
+		}
+	}
+	r.mu.Unlock()
+	if len(done) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.try)
+	defer cancel()
+	ci, err := r.cons.Info(ctx)
+	if err != nil {
+		return // the next tick asks again
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !ci.Created.Equal(r.created) {
+		return
+	}
+	r.floor = ci.AckFloor.Stream
+	if r.top < ci.Delivered.Consumer {
+		return // something is on its way: the next tick decides
+	}
+	for seq, en := range done {
+		if r.list[seq] == en && en.done {
+			delete(r.list, seq)
+		}
+	}
 }
 
 // stillWorking tells the server of every unconfirmed mail that it is still worked on, so that it is not sent again.

@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -137,6 +138,8 @@ type rig struct {
 	js    jetstream.JetStream
 	b     *Endpoint
 	state string
+	// unverified has the program accept unsigned mail.
+	unverified bool
 }
 
 func newRig(t *testing.T, ackWait time.Duration) *rig {
@@ -167,7 +170,7 @@ type program struct {
 func (g *rig) open(url string) program {
 	g.t.Helper()
 	cfg := g.f.cfg("a")
-	cfg.URL, cfg.AcceptUnverified, cfg.StateDir = url, false, g.state
+	cfg.URL, cfg.AcceptUnverified, cfg.StateDir = url, g.unverified, g.state
 	l := &logBuf{}
 	ep, err := OpenClientWith(context.Background(), cfg,
 		ClientOptions{NoRecords: true, IgnoreAuthErrorAbort: true, Log: log.New(l, "", 0)})
@@ -868,6 +871,102 @@ func TestReceiveNameFreeAfterTheRead(t *testing.T) {
 	p.r.renewNow() // the refresh that finds the name free, if none has yet
 	_, err := p.r.Next(ctxFor(t, 5*time.Second))
 	wantLost(t, "Next", err)
+}
+
+func (g *rig) listed(p program) int {
+	p.r.mu.Lock()
+	defer p.r.mu.Unlock()
+	return len(p.r.list)
+}
+
+// What is confirmed leaves the list; what is not stays, and can be confirmed.
+func TestReceiveListDoesNotGrow(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	setVar(t, &receiveWorking, 200*time.Millisecond)
+	g := newRig(t, 2*time.Second)
+	p := g.hold()
+	oldest := g.next(p, g.send("oldest"))
+	for range 300 {
+		g.confirm(p, g.next(p, g.send("mail")))
+	}
+	untilWithin(t, 5*time.Second, "one on the list", func() bool { return g.listed(p) == 1 }, nil)
+	g.nothing(p, 3*time.Second) // longer than the server waits
+	g.confirm(p, oldest)
+	g.wantUnconfirmed(0)
+	untilWithin(t, 5*time.Second, "an empty list", func() bool { return g.listed(p) == 0 }, nil)
+}
+
+// lateDelivery is a delivery that was sent before the mail was confirmed and arrives after it.
+type lateDelivery struct {
+	jetstream.Msg
+	stream, consumer uint64
+}
+
+func (d lateDelivery) Metadata() (*jetstream.MsgMetadata, error) {
+	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: d.stream, Consumer: d.consumer}}, nil
+}
+
+func (d lateDelivery) Ack() error { return nil }
+
+// A confirmed mail stays listed while a delivery of it may be on its way. Unsigned: the seen set does not know it.
+func TestReceiveKeepsWhatIsOnItsWay(t *testing.T) {
+	setVar(t, &receiveTidy, time.Hour) // the test tidies itself
+	g := newRig(t, 0)
+	g.unverified = true
+	p := g.hold()
+	publishRaw(t, g.f.e.ConnAs(t, g.f.creds["b"], tkey("b")), taddr("a").MailSubject(), "", "unsigned")
+	g.confirm(p, g.next(p, 1))
+	sent := g.info().Delivered.Consumer
+	p.r.mu.Lock()
+	p.r.top = sent - 1 // the last delivery has not arrived
+	p.r.mu.Unlock()
+	p.r.dropDone()
+	if n := g.listed(p); n != 1 {
+		t.Fatalf("%d on the list while a delivery is on its way", n)
+	}
+	if p.r.arrive(lateDelivery{stream: 1, consumer: sent}) {
+		t.Fatal("the late delivery waits to be handed out")
+	}
+	g.nothing(p, 300*time.Millisecond)
+	p.r.dropDone()
+	if n := g.listed(p); n != 0 {
+		t.Fatalf("%d on the list after the delivery arrived", n)
+	}
+}
+
+// The seen set is pruned under mu: the floor it gets is the remembered one, and the server is not asked.
+func TestReceiveAckFloorIsRemembered(t *testing.T) {
+	setVar(t, &receiveTidy, time.Hour)
+	setVar(t, &receiveTry, 3*time.Second)
+	setVar(t, &receiveRetry, 100*time.Millisecond)
+	g := newRig(t, 0)
+	p := g.hold()
+	for range 5 {
+		g.confirm(p, g.next(p, g.send("mail")))
+	}
+	p.r.dropDone()
+	g.line.mute() // a question would get no answer
+	within(t, time.Second, "mark", func() {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		if floor, ok := p.r.ackFloor(); !ok || floor != 5 {
+			t.Errorf("floor %d, known %v; want 5", floor, ok)
+		}
+		p.r.seen.pruneAt, p.r.seen.pruneEvery = 2, 0
+		p.r.seen.mark(pending{key: "k", mail: render.Mail{Seq: 6, At: time.Now()}})
+		if n := len(p.r.seen.seqs); n != 1 {
+			t.Errorf("%d in the set, want 1", n)
+		}
+	})
+	g.reconnect(p, nil)
+	cfg := g.deleteConsumer()
+	g.createConsumer(cfg)
+	untilWithin(t, 5*time.Second, "the old floor forgotten", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		_, ok := p.r.ackFloor()
+		return !ok
+	}, nil)
 }
 
 // What is done holds no message.
