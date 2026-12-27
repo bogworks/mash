@@ -1098,11 +1098,14 @@ func (r *Receiver) dropDone() {
 	r.mu.Lock()
 	anew := !ci.Created.Equal(r.created)
 	r.mu.Unlock()
-	if anew { // step's to note; the stream made anew too is not: as in step
+	if anew {
+		// Step notes it, and looks only when no loop runs: ours may not have heard of it, so it is ended here.
 		st, err := r.e.js.Stream(ctx, r.stream)
-		if err == nil && streamIdentity(st.CachedInfo()) != r.identity {
+		if err == nil {
 			r.endPull() // first: what giveUp hands back is not pulled again
-			r.giveUp()
+			if streamIdentity(st.CachedInfo()) != r.identity {
+				r.giveUp() // the stream made anew too: as in step
+			}
 		}
 		return
 	}

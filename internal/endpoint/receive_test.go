@@ -31,6 +31,10 @@ type cutProxy struct {
 	mu     sync.Mutex
 	down   bool
 	muted  map[net.Conn]bool // by client side connection
+	// deaf has the client read the server's word of a deleted consumer as a heartbeat, of the same length; lost counts
+	// the words so changed.
+	deaf bool
+	lost int
 }
 
 func newCutProxy(t *testing.T, natsURL string) *cutProxy {
@@ -76,6 +80,11 @@ func (p *cutProxy) serve(cl net.Conn) {
 		n, err := sv.Read(buf)
 		p.mu.Lock()
 		muted := p.muted[cl]
+		if p.deaf {
+			word, beat := []byte("409 Consumer Deleted"), []byte("100 Idle Heartbeat  ")
+			p.lost += bytes.Count(buf[:n], word)
+			copy(buf, bytes.ReplaceAll(buf[:n], word, beat))
+		}
 		p.mu.Unlock()
 		if n > 0 && !muted {
 			if _, werr := cl.Write(buf[:n]); werr != nil {
@@ -1063,10 +1072,20 @@ func TestReceiveAckFloorIsRemembered(t *testing.T) {
 			t.Errorf("%d in the set, want 1", n)
 		}
 	})
-	g.reconnect(p, nil)
+	// The consumer is deleted only once it holds the request of the loop started after the reconnect: deleted before,
+	// nobody would hear of it. The cut connection's request and loop are gone first, so neither is taken for the new.
+	g.reconnect(p, func() {
+		untilWithin(t, 10*time.Second, "the cut request gone", func() bool {
+			p.r.mu.Lock()
+			ended := p.r.pull == nil
+			p.r.mu.Unlock()
+			return ended && g.info().NumWaiting == 0
+		}, nil)
+	})
+	untilWithin(t, 10*time.Second, "the new request", func() bool { return g.info().NumWaiting > 0 }, nil)
 	cfg := g.deleteConsumer()
 	g.createConsumer(cfg)
-	untilWithin(t, 5*time.Second, "the old floor forgotten", func() bool {
+	untilWithin(t, 15*time.Second, "the old floor forgotten", func() bool {
 		p.r.mu.Lock()
 		defer p.r.mu.Unlock()
 		_, ok := p.r.ackFloor()
@@ -1116,6 +1135,48 @@ func TestReceiveConsumerDeleted(t *testing.T) {
 	g.createConsumer(cfg) // it delivers the confirmed mail again, which is only acknowledged
 	g.confirm(p, g.next(p, g.send("two")))
 	g.wantUnconfirmed(0)
+}
+
+// The consumer is made anew and the receiver does not hear of it, as when its request went to the new one: the tidying
+// notes it and starts to pull again. Mail held by the program can still be confirmed.
+func TestReceiveConsumerMadeAnewUnheard(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	p := g.hold()
+	for range 3 {
+		g.confirm(p, g.next(p, g.send("mail")))
+	}
+	held := g.next(p, g.send("held"))
+	untilWithin(t, 10*time.Second, "a request", func() bool { return g.info().NumWaiting > 0 }, nil)
+	g.line.mu.Lock()
+	g.line.deaf = true
+	g.line.mu.Unlock()
+	cfg := g.deleteConsumer()
+	untilWithin(t, 10*time.Second, "the word lost", func() bool {
+		g.line.mu.Lock()
+		defer g.line.mu.Unlock()
+		return g.line.lost > 0
+	}, nil)
+	g.createConsumer(cfg)
+	created := g.info().Created
+	// Well before the pull loop would ask again by itself (two missed heartbeats).
+	untilWithin(t, 10*time.Second, "the new consumer noted", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.created.Equal(created)
+	}, nil)
+	seq := g.send("after")
+	after := g.next(p, seq)
+	g.confirm(p, held)
+	g.confirm(p, after)
+	g.nothing(p, time.Second) // once; what the new consumer sends again is dropped
+	g.wantUnconfirmed(0)
+	untilWithin(t, 10*time.Second, "the floor and an empty list", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		floor, ok := p.r.ackFloor()
+		return ok && floor == seq && len(p.r.list) == 0
+	}, nil)
 }
 
 // receiverStacks are the goroutines that run or were started in receive.go or pull.go, by their number.
