@@ -139,9 +139,10 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 // seenSet is the recipient's memory of signed mail already shown, keyed by (user, nonce) with the stream sequence and
 // store time it was shown at. It serves two purposes. A redelivery (a lost ack, a nak) has the same stream sequence as
 // the delivery shown: it is dropped. A second message with the same (user, nonce) and a different sequence is either a
-// replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window it is dropped (the
-// stream would have dropped a genuine re-send itself, so this is a replay). Stored more than a window after the one
-// shown, it is a new send and is shown, unless it carries the same signed timestamp: a genuine re-send is signed
+// replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window of one shown, before
+// or after it, it is dropped (the stream would have dropped a genuine re-send itself, so this is a replay). Stored a
+// window or more away from every one shown, it is a new send and is shown (mail does not always come in stream order:
+// what was not acknowledged is sent again), unless it carries the same signed timestamp: a genuine re-send is signed
 // afresh with a new timestamp, so the same one means the same signed bytes copied. Such a copy is dropped for as long
 // as its signature could still be shown as verified, so the two windows line up. Every signed timestamp shown for a
 // (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped. Each
@@ -173,8 +174,8 @@ const (
 )
 
 type seenEntry struct {
-	ref msgref.Ref
-	at  time.Time            // the store time of the latest delivery shown
+	ref msgref.Ref           // the delivery shown that was stored last
+	at  time.Time            // its store time
 	tss map[string]time.Time // every signed timestamp shown for the key -> the store time it was shown at
 }
 
@@ -194,8 +195,18 @@ func (s *seenSet) dup(p pending) bool {
 	if !ok {
 		return false
 	}
-	if en.ref == refOf(p.mail) || p.mail.At.Sub(en.at) < s.window {
+	// near reports whether p was stored less than a window before or after at.
+	near := func(at time.Time) bool {
+		d := p.mail.At.Sub(at)
+		return d < s.window && d > -s.window
+	}
+	if en.ref == refOf(p.mail) || near(en.at) {
 		return true
+	}
+	for _, at := range en.tss {
+		if near(at) {
+			return true
+		}
 	}
 	// Past the window: the same signed timestamp is a copy of the signed bytes, a new one a genuine re-send.
 	_, copied := en.tss[p.ts]
@@ -219,16 +230,20 @@ func (s *seenSet) forget(p pending) {
 	ref := refOf(p.mail)
 	delete(s.seqs, ref)
 	en, ok := s.m[p.key]
-	if !ok || en.ref != ref {
+	if !ok {
 		return
 	}
-	delete(en.tss, p.ts)
-	if len(en.tss) == 0 {
+	if at, ok := en.tss[p.ts]; ok && at.Equal(p.mail.At) { // its own, not that of a mail it is a copy of
+		delete(en.tss, p.ts)
+	}
+	if len(en.tss) == 0 && (en.ref == ref || en.ref == (msgref.Ref{})) {
 		delete(s.m, p.key)
 		return
 	}
-	en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
-	s.m[p.key] = en
+	if en.ref == ref {
+		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
+		s.m[p.key] = en
+	}
 }
 
 // retention is how long after its store time an entry is kept: until it is past the duplicate window and its
@@ -237,16 +252,24 @@ func (s *seenSet) retention() time.Duration {
 	return max(s.window, MaxSignedAge+sap.LiveSkew)
 }
 
-// mark records p as shown and forgets entries more than a window older than it.
+// mark records p as shown and forgets what was stored longer than the retention before it.
 func (s *seenSet) mark(p pending) {
 	if p.key == "" {
 		return
 	}
 	if len(s.m) >= 256 {
+		old := func(at time.Time) bool { return p.mail.At.Sub(at) >= s.retention() }
+	entries:
 		for k, en := range s.m {
-			if p.mail.At.Sub(en.at) >= s.retention() {
-				delete(s.m, k)
+			if !old(en.at) {
+				continue
 			}
+			for _, at := range en.tss { // one may be later than at: forget leaves at zero
+				if !old(at) {
+					continue entries
+				}
+			}
+			delete(s.m, k)
 		}
 	}
 	en := s.m[p.key]
@@ -259,7 +282,11 @@ func (s *seenSet) mark(p pending) {
 	if p.ts != "" {
 		tss[p.ts] = p.mail.At
 	}
-	s.m[p.key] = seenEntry{ref: refOf(p.mail), at: p.mail.At, tss: tss}
+	ref, at := refOf(p.mail), p.mail.At
+	if at.Before(en.at) { // an older mail does not move the latest back
+		ref, at = en.ref, en.at
+	}
+	s.m[p.key] = seenEntry{ref: ref, at: at, tss: tss}
 	s.seqs[refOf(p.mail)] = struct{}{}
 	s.pruneSeqs()
 }
