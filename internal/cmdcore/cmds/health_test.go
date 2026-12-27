@@ -237,6 +237,10 @@ func TestStatusMatchesSpec(t *testing.T) {
 			f := inSession()
 			f.rep.Restart = cmds.ReasonNewCredentials
 			code, out, errs = runStatus(f, cliframe.Global{})
+		case "In a session whose connection was closed for good":
+			f := inSession()
+			f.rep.Restart = cmds.ReasonConnectionClosed
+			code, out, errs = runStatus(f, cliframe.Global{})
 		case "While stored mail is checked before delivery":
 			f := inSession()
 			f.rep.StoredScan = true

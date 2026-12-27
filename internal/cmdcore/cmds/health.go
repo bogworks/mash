@@ -43,6 +43,9 @@ const ReasonMailHeld = "mail is held: its folder cannot be written"
 // than the one the session signs its mail with: what it sent would be refused.
 const ReasonNewCredentials = "this endpoint has new credentials; restart this session to send"
 
+// ReasonConnectionClosed is status's reason in a session whose connection the NATS client closed for good.
+const ReasonConnectionClosed = "the connection to the server is closed; restart this session"
+
 // ReasonStoredScan is status's reason, and the delivery row's detail, while the first start of the switched-on build checks
 // the stored mail before it delivers any (TO-14). It happens once; there is nothing to do.
 const ReasonStoredScan = "mail is waiting while stored mail is checked"
@@ -365,7 +368,7 @@ type HealthReport struct {
 	StoredSkipDir string
 	// Refused is the refused messages the inbox still holds, from the endpoint's two lists (the refused row, status --detail).
 	Refused RefusedCounts
-	// Restart is why this session works no more until it is restarted (ReasonNewCredentials), "" otherwise and at a shell.
+	// Restart is why this session works no more until it is restarted (ReasonNewCredentials or ReasonConnectionClosed), "" otherwise and at a shell.
 	Restart string
 	// Lease is "" at a shell and in a session that holds its endpoint; otherwise LeaseOther, LeaseLost or LeaseFailed
 	// (LeaseCause says why, for the last). A session that does not hold its endpoint is not online and not ready.

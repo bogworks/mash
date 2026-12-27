@@ -66,12 +66,19 @@ func (s *statusSource) scanSkipped() string {
 	return ""
 }
 
-// restart is why the session must be restarted (cmds.ReasonNewCredentials), "" when it need not be.
+// restart is why the session must be restarted (cmds.ReasonConnectionClosed or ReasonNewCredentials), "" when it need
+// not be.
 func (s *statusSource) restart() string {
 	if s.state == nil {
 		return ""
 	}
-	if st := s.state.Load(); st != nil && st.ep != nil && st.ep.KeyReplaced() {
+	st := s.state.Load()
+	switch {
+	case st == nil || st.ep == nil:
+		return ""
+	case st.ep.Closed():
+		return cmds.ReasonConnectionClosed
+	case st.ep.KeyReplaced():
 		return cmds.ReasonNewCredentials
 	}
 	return ""

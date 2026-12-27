@@ -36,6 +36,8 @@ Chosen option: A.
   says not ready, both with "this endpoint has new credentials; restart this session to send". Incoming mail goes on.
   A renewed credential for the same key changes nothing. The `reply` tool is unchanged: an answer to a live prompt is
   not signed.
+* When the NATS client closes the connection for good, serve logs a line and `status` says not ready: "the connection to
+  the server is closed; restart this session". serve neither exits nor connects again.
 
 ### Consequences
 

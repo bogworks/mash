@@ -156,6 +156,12 @@ func TestServeConnectionKeepsTryingWhileTheSignInIsRefused(t *testing.T) {
 	if refusals != 1 || over != 1 {
 		t.Errorf("%d refusal lines and %d closing lines, want 1 and 1; stderr:\n%s", refusals, over, stderr())
 	}
+	// Closing the endpoint ourselves is not reported as a connection lost.
+	ep.Close()
+	time.Sleep(500 * time.Millisecond) // the client's callbacks run after Close returns
+	if strings.Contains(stderr(), "the connection is closed") {
+		t.Errorf("our own close is reported:\n%s", stderr())
+	}
 }
 
 // #3240: serve signs its mail with the key it read at start. Once the creds file holds another key, a send from the

@@ -1185,6 +1185,13 @@
         "note": "#3240, ADR 0321. A session signs its mail with the key it read when it started; after `mashctl endpoint reissue` what it sent would be refused by its recipient. Incoming mail still arrives. A renewed credential for the same key is not this case. `reason_code` is `unknown`."
        },
        {
+        "case": "In a session whose connection was closed for good",
+        "text": "acme.demo.bob: not ready: the connection to the server is closed; restart this session\nhint: mash doctor",
+        "stream": "stdout",
+        "exit": 1,
+        "note": "#3240, ADR 0321. An error from the server that the NATS client does not know closes its connection, and the session does not connect again. `reason_code` is `unknown`."
+       },
+       {
         "case": "While stored mail is checked before delivery",
         "text": "acme.demo.bob: not ready: mail is waiting while stored mail is checked\nhint: mash doctor",
         "stream": "stdout",

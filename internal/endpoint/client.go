@@ -58,7 +58,8 @@ type ClientOptions struct {
 	IgnoreAuthErrorAbort bool
 	// KeepTrying keeps the connection trying after the server refused the credentials twice, and changes nothing else:
 	// the NATS client would otherwise close for good. The refusal is logged once, then at most once every
-	// refusalLogEvery, with one line when the server accepts the sign-in again. `mash serve` sets it.
+	// refusalLogEvery, with one line when the server accepts the sign-in again. A connection that the client still closes
+	// for good is logged, and Closed reports it. `mash serve` sets it.
 	KeepTrying bool
 	// Log is where the endpoint reports what it does by itself; nil: nowhere. The endpoint writes to no other place.
 	Log *log.Logger

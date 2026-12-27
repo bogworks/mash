@@ -1,0 +1,1 @@
+**A session whose connection is closed for good now says so.** After an error from the server that the NATS client does not know, the session stopped receiving while `status` still said "ready, online". It now says that the connection is closed and the session must be restarted, and logs a line.

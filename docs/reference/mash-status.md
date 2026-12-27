@@ -272,6 +272,15 @@ acme.demo.bob: not ready: this endpoint has new credentials; restart this sessio
 hint: mash doctor
 ```
 
+### In a session whose connection was closed for good
+
+Stream: stdout. Exit code: 1.
+
+```text
+acme.demo.bob: not ready: the connection to the server is closed; restart this session
+hint: mash doctor
+```
+
 ### While stored mail is checked before delivery
 
 Stream: stdout. Exit code: 1.
