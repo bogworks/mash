@@ -273,19 +273,23 @@ addresses, the certificate authority's certificate if the server uses its own,
 and a NATS creds file (a user JWT and its seed). After that, mash status
 works. A config.json that join rewrites, and creds that --replace replaces,
 are first saved beside the file as &lt;name&gt;.bak.&lt;time&gt; (mode 0600),
-and standard error says 'backed up PATH to PATH.bak.TIME'. --replace with the
-creds already installed writes and saves nothing, and a join that fails leaves
-the files as they were and no backup. --replace holds the creds lock that a
-renewal takes, and changes nothing when another writer holds it. Creds that
-cannot be read are refused and nothing is changed; the hint moves the file
-aside and runs the join again. A config.json or ca.pem that is a link to a
-missing file stops the join too. --replace never replaces a private key that
-is not in a creds or join file: where the creds file holds one, join says PATH
-already exists and changes nothing. A file with a creds file's user JWT block
-counts as a creds file, also when the JWT no longer decodes: it is backed up,
-then replaced. When the endpoint made its own key, the join file holds no seed
-and --key supplies it. Planned: a way for mash join to ask to join and wait
-for approval. THE JOIN FILE is JSON, written with mode 600, with these fields:
+and standard error says 'backed up PATH to PATH.bak.TIME'. With the creds
+already installed, --replace leaves them as they are and saves no copy of
+them; it still writes what an interrupted join left out (config.json, ca.pem),
+and backs up a config.json it rewrites. A join that fails leaves the files as
+they were and no backup. --replace holds the creds lock that a renewal takes,
+and changes nothing when another writer holds it. Creds that cannot be read
+are refused and nothing is changed; the hint moves the file aside and runs the
+join again. A hint of a --dry-run that names the join carries --dry-run too. A
+config.json or ca.pem that is a link to a missing file stops the join too.
+--replace never replaces a private key that is not in a creds or join file:
+where the creds file holds one, join says PATH already exists and changes
+nothing. A file with a creds file's user JWT block counts as a creds file,
+also when the JWT no longer decodes: it is backed up, then replaced. So is a
+file that the creds readers accept, with its markers indented or labelled
+otherwise. When the endpoint made its own key, the join file holds no seed and
+--key supplies it. Planned: a way for mash join to ask to join and wait for
+approval. THE JOIN FILE is JSON, written with mode 600, with these fields:
 "mash_join": 1 (the format's version); "address"; "servers": a list of
 addresses; "ca": the certificate authority's certificate as PEM text, or null;
 and either "creds": the whole text of a NATS creds file, or, when the endpoint
