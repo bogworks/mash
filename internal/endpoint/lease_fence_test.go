@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -430,14 +431,17 @@ func promptDuringGrace(t *testing.T) (tested bool) {
 		t.Fatalf("the grace ends %v after the takeover's lease write, want at least %v", d, grace)
 	}
 	// A prompt sent later than this is not held to the grace: the publish follows the clock read, so leave it room.
-	inside := second.graceUntil.Add(-100 * time.Millisecond)
+	graceUntil := second.graceUntil
+	inside := graceUntil.Add(-100 * time.Millisecond)
 	got := make(chan PromptEvent, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan struct{})
+	var awaited time.Time // when AwaitTakeover returned nil; read after started is closed
 	go func() {
 		defer close(started)
 		if second.AwaitTakeover(ctx) == nil {
+			awaited = time.Now()
 			_ = second.StartService(ctx, func(p PromptEvent) {
 				got <- p
 				_ = second.Reply(p.RequestID, "ok", true)
@@ -455,8 +459,8 @@ func promptDuringGrace(t *testing.T) (tested bool) {
 		if err == nil {
 			<-got // rightly delivered; take it so the late prompt is the next one
 		}
-	case err == nil:
-		t.Fatal("a prompt inside the grace was answered")
+	case !errors.Is(err, nats.ErrNoResponders):
+		t.Fatalf("a prompt inside the grace: error %v, want %v", err, nats.ErrNoResponders)
 	default:
 		select {
 		case p := <-got:
@@ -465,6 +469,9 @@ func promptDuringGrace(t *testing.T) (tested bool) {
 		}
 	}
 	<-started
+	if !awaited.IsZero() && awaited.Before(graceUntil) {
+		t.Fatalf("AwaitTakeover returned %v before the grace's end", graceUntil.Sub(awaited))
+	}
 	tested = sent.Before(inside)
 	out.Reset()
 	if err := Prompt(ctx, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "late", &out); err != nil {
