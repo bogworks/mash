@@ -587,6 +587,9 @@ func TestReceive(t *testing.T) {
 		if stall != "" || err != nil || len(got) != max {
 			t.Fatal(line)
 		}
+		if took > time.Minute { // its context lasts two
+			t.Fatal(line)
+		}
 		if took > 20*time.Second {
 			t.Log(line)
 		}

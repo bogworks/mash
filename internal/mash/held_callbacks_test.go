@@ -130,8 +130,26 @@ func lostWithTheCallbacksHeld(t *testing.T, silent bool) {
 	if r.answer != "ac" || !strings.Contains(r.err.Error(), "part of the answer may be missing"+mayHaveIt) {
 		t.Errorf("%q %v", r.answer, r.err)
 	}
+	wantCutText(t, r.err, silent)
 	if down, n := e.ep.ConnState(); down || n != 0 {
 		t.Errorf("down %v, %d reconnects told: the callbacks were not held", down, n)
+	}
+}
+
+// wantCutText is that err says what is known of the loss: it may have been, or it was.
+func wantCutText(t *testing.T, err error, unsure bool) {
+	t.Helper()
+	if err == nil {
+		return // told of by the caller
+	}
+	s := err.Error()
+	if unsure != strings.Contains(s, "the connection may have been lost while Ask waited") ||
+		unsure == strings.Contains(s, "the connection was lost while Ask waited") ||
+		unsure == strings.Contains(s, cannotReach) {
+		t.Errorf("unsure %t: %q", unsure, s)
+	}
+	if !errors.Is(err, ErrUnreachable) || !errors.Is(err, nats.ErrDisconnected) {
+		t.Errorf("unsure %t: not ErrUnreachable and ErrDisconnected: %q", unsure, s)
 	}
 }
 

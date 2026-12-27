@@ -14,10 +14,12 @@ import (
 // A published release is re-verified with the toolchain and asset set it was made with, which its own commit declares:
 // Toolchain, Programs and VersionVar in build.go and Targets in checks.go, as this package's sources are at that commit.
 
-// buildToolchain is the toolchain builds use: Toolchain, except inside AsReleased's span.
+// buildToolchain is the toolchain of BuildEnv and PinnedEnv: Toolchain, except inside AsReleased's span. BuildCmd
+// takes the one the built source declares instead (SourceBuild).
 var buildToolchain = Toolchain
 
-// buildVersionVar is the variable builds stamp: VersionVar, except inside AsReleased's span.
+// buildVersionVar is the variable BuildFlags stamps: VersionVar, except inside AsReleased's span. BuildCmd takes the
+// built source's.
 var buildVersionVar = VersionVar
 
 // endpointVersionVar is what a release whose build.go declares no VersionVar stamped.
@@ -31,9 +33,10 @@ var toolchainRE = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?$`)
 // plainNameRE is what a program, GOOS or GOARCH read from a release's commit may be: they become parts of output paths.
 var plainNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
-// AsReleased makes builds and Binaries follow what buildGo and checksGo (internal/release/build.go and checks.go at a
-// release's commit) declare, until restore is called. It reads the sources and runs nothing from them. A declaration
-// it cannot read is an error, and then nothing changes. It is not safe for concurrent use: only the gate calls it.
+// AsReleased makes Binaries, BuildEnv and BuildFlags follow what buildGo and checksGo (internal/release/build.go and
+// checks.go at a release's commit) declare, until restore is called. It reads the sources and runs nothing from them.
+// A declaration it cannot read is an error, and then nothing changes. It is not safe for concurrent use: only the gate
+// calls it.
 func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 	decl, err := declarations(buildGo, checksGo)
 	if err != nil {

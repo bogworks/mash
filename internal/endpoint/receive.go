@@ -71,6 +71,11 @@ type receiveEntry struct {
 	done bool
 	// after is, for a done one, the consumer sequence by which every delivery of it has arrived; 0: not known.
 	after uint64
+	// unnoted is set, for a done one, while it is a copy whose drop is not noted: no delivery of it is confirmed.
+	// dropping: a try to note it is under way. tries counts those that failed.
+	unnoted  *pending
+	dropping bool
+	tries    uint64
 }
 
 // Receiver hands the mail of an endpoint that holds its name to a program. Its methods may be called from several
@@ -644,8 +649,16 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 				return false
 			}
 			done := en.done
-			if !done {
+			switch {
+			case !done:
 				en.msg = m
+			case en.unnoted != nil:
+				done = false // a copy that is not to be confirmed yet
+				if !en.dropping {
+					p := *en.unnoted
+					p.msg = m
+					r.dropCopyLocked(en, p)
+				}
 			}
 			r.mu.Unlock()
 			if done {
@@ -809,13 +822,11 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 			en.done, en.msg, en.p = true, nil, pending{}
 			r.open--
 			r.settled++
-			r.wg.Add(1)
+			if !r.e.noRecords {
+				en.unnoted = &pending{mail: render.Mail{Seq: p.mail.Seq, From: p.mail.From}}
+			}
+			r.dropCopyLocked(en, p)
 			r.mu.Unlock()
-			go func() { // the log line first, then the ack; the caller does not wait for a log that blocks
-				defer r.wg.Done()
-				_ = r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
-				r.ackDone(p, p.msg)
-			}()
 			continue
 		}
 		r.seen.mark(p)
@@ -826,6 +837,37 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 		r.mu.Unlock()
 		return m, false, nil
 	}
+}
+
+// dropCopyLocked drops the copy p beside the caller, who does not wait for a log that blocks: the log line first, then
+// the ack. A copy whose drop cannot be noted is handed back, to be tried again, and is aside until then.
+// If the program starts again before it is noted, the copy is handed out: twice rather than never, as serve does it.
+func (r *Receiver) dropCopyLocked(en *receiveEntry, p pending) {
+	en.dropping = true
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		err := r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
+		r.mu.Lock()
+		en.dropping = false
+		if err != nil {
+			r.aside[p.mail.Seq] = true // the server still counts it
+			en.tries++
+			wait := unreadRetryDelay(en.tries)
+			r.wakeLocked()
+			r.mu.Unlock()
+			_ = p.msg.NakWithDelay(wait)
+			return
+		}
+		en.unnoted = nil
+		if r.aside[p.mail.Seq] {
+			delete(r.aside, p.mail.Seq) // before the server can have the ack, as in judgedMsg.ack
+			r.settled++
+			r.wakeLocked()
+		}
+		r.mu.Unlock()
+		r.ackDone(p, p.msg)
+	}()
 }
 
 // Next waits for mail and takes the oldest. It returns ctx's error when ctx ends, and the receiver's when it has ended.
@@ -1116,7 +1158,7 @@ func (r *Receiver) dropDone() {
 	done := map[uint64]*receiveEntry{} // done, and after not known yet
 	for seq, en := range r.list {
 		switch {
-		case !en.done:
+		case !en.done || en.unnoted != nil: // the server sends an unnoted copy again
 		case en.after == 0:
 			done[seq] = en
 		case r.top >= en.after:
@@ -1159,6 +1201,7 @@ func (r *Receiver) dropDone() {
 	}
 	maps.DeleteFunc(r.unchecked, func(seq uint64, _ bool) bool { return seq <= r.floor })
 	maps.DeleteFunc(r.renewals, func(seq uint64, _ bool) bool { return seq <= r.floor })
+	maps.DeleteFunc(r.list, func(seq uint64, en *receiveEntry) bool { return en.unnoted != nil && seq <= r.floor })
 	for seq, en := range done {
 		if r.list[seq] != en || !en.done {
 			continue
