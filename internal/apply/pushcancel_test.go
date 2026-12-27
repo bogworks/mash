@@ -78,3 +78,40 @@ func TestPushStopsWhenTheContextIsCancelled(t *testing.T) {
 		t.Errorf("a wait for any server that ran out: %v", err)
 	}
 }
+
+// A push whose context has already ended sends nothing: the lock was lost between the caller's last check and here.
+func TestPushSendsNothingAfterTheContextEnded(t *testing.T) {
+	nc := silentServer(t, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	before := nc.Stats().OutMsgs
+	acks, err := NATS{Conn: nc, AckWait: 200 * time.Millisecond}.Push(ctx, "tok", []string{"s1"})
+	if !errors.Is(err, context.Canceled) || len(acks) != 0 {
+		t.Errorf("answers %+v, error %v; want context.Canceled", acks, err)
+	}
+	if sent := nc.Stats().OutMsgs - before; sent != 0 {
+		t.Errorf("sent %d messages, want none", sent)
+	}
+}
+
+// The two reads end when their context does, also in the flush.
+func TestReadsStopInTheFlushWhenTheContextIsCancelled(t *testing.T) {
+	for name, read := range map[string]func(context.Context, NATS) error{
+		"LookupAll":  func(ctx context.Context, n NATS) error { _, err := n.LookupAll(ctx, "A", 1); return err },
+		"AppliedAll": func(ctx context.Context, n NATS) error { _, err := n.AppliedAll(ctx, "A"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			nc := silentServer(t, 1)
+			ctx, cancel := context.WithCancel(context.Background()) // no deadline
+			defer cancel()
+			time.AfterFunc(200*time.Millisecond, cancel)
+			start := time.Now()
+			if err := read(ctx, NATS{Conn: nc}); !errors.Is(err, context.Canceled) {
+				t.Errorf("error %v; want context.Canceled", err)
+			}
+			if took := time.Since(start); took >= pingFlush/2 {
+				t.Errorf("took %v", took)
+			}
+		})
+	}
+}
