@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 )
 
@@ -30,6 +31,57 @@ func TestBarePrivateKeyCountsEverySeed(t *testing.T) {
 				t.Errorf("%v, prefix %v: a public key is counted as a private key", alg, prefix)
 			}
 		}
+	}
+}
+
+// Creds that a creds reader accepts are creds whatever their markers look like; the same seed with a JWT that does not
+// decode under such a marker is still a bare private key.
+func TestBarePrivateKeyCountsWhatACredsReaderAccepts(t *testing.T) {
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := jwt.NewUserClaims(pub).Encode(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := jwt.FormatUserConfig(token, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string][2]string{
+		"as written":               {"", ""},
+		"indented":                 {"-----BEGIN NATS USER JWT", "  -----BEGIN NATS USER JWT"},
+		"label without NATS":       {"NATS USER JWT", "USER JWT"},
+		"label without JWT":        {"NATS USER JWT", "NATS USER"},
+		"spaces inside the dashes": {"-----BEGIN NATS USER JWT-----", "----- BEGIN NATS USER JWT -----"},
+		"CRLF":                     {"\n", "\r\n"},
+	} {
+		text := strings.ReplaceAll(string(creds), edit[0], edit[1])
+		if edit[0] == "" {
+			text = string(creds)
+		}
+		if BarePrivateKey([]byte(text)) {
+			t.Errorf("%s: working creds counted as a bare private key", name)
+		}
+		if !BarePrivateKey([]byte(strings.Replace(text, token, "damaged!", 1))) && (name == "label without NATS" || name == "label without JWT") {
+			t.Errorf("%s: a seed with no user JWT counted as creds", name)
+		}
+	}
+	if !BarePrivateKey([]byte(token + "\n" + string(seed) + "\n")) {
+		t.Error("a JWT and a seed with no markers counted as creds")
 	}
 }
 

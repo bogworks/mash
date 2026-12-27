@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"regexp"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 )
 
@@ -31,11 +32,32 @@ func holdsSeed(raw []byte) bool {
 // userJWTBlock is the user JWT of a creds file between its two marker lines, whatever stands between them.
 var userJWTBlock = regexp.MustCompile(`(?ms)^-{3,}BEGIN NATS USER JWT-{3,}\r?$.*?^-{3,}END NATS USER JWT-{3,}\r?$`)
 
-// isCredsOrJoin reports whether raw is a join file, or a creds file: one with a user-JWT block, also when the JWT in it
-// no longer decodes.
+// isCredsOrJoin reports whether raw is a join file, or a creds file: one a creds reader accepts, or one with a user-JWT
+// block, also when the JWT in it no longer decodes.
 func isCredsOrJoin(raw []byte) bool {
 	if _, err := Parse(raw); err == nil {
 		return true
 	}
-	return userJWTBlock.Match(raw)
+	return userJWTBlock.Match(raw) || readsAsCreds(raw)
+}
+
+// readsAsCreds reports whether either creds reader in use (jwt's, and nkeys', which the NATS client uses) finds a user
+// JWT in raw, and raw holds a user seed: its markers may be indented or labelled otherwise.
+func readsAsCreds(raw []byte) bool {
+	for _, read := range []func([]byte) (string, error){jwt.ParseDecoratedJWT, nkeys.ParseDecoratedJWT} {
+		tok, err := read(raw)
+		if err != nil {
+			continue
+		}
+		if _, err := jwt.DecodeUserClaims(tok); err != nil {
+			continue
+		}
+		kp, err := jwt.ParseDecoratedUserNKey(raw)
+		if err != nil {
+			return false
+		}
+		kp.Wipe()
+		return true
+	}
+	return false
 }
