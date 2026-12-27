@@ -44,6 +44,7 @@ type Endpoint struct {
 	// connHook is called with a terminal authorization failure of the live connection, and with nil when it
 	// (re)connects (see SetConnectionHook); nil when unset.
 	connHook *atomic.Pointer[func(error)]
+	ended    *connEnd
 	// down is what the callbacks of a connection with IgnoreAuthErrorAbort said last (nil: nothing yet, so up); the
 	// pointer is nil for any other. One value, so that no reader sees it up again and the reconnect not yet counted.
 	down *atomic.Pointer[connState]
@@ -604,6 +605,17 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 			end(cmp.Or(nc.LastError(), nats.ErrConnectionClosed))
 		}))
 	}
+	var refused refusalLog // used by the callbacks only, which run one at a time
+	ended := &connEnd{}
+	if opts.KeepTrying {
+		// An error the client does not know still closes it for good; a program that runs on says so.
+		more = append(more, nats.IgnoreAuthErrorAbort(), nats.ClosedHandler(func(*nats.Conn) {
+			if !ended.ours.Load() {
+				ended.closed.Store(true)
+				plain.Print("nats: the connection is closed; restart this session")
+			}
+		}))
+	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
 		creds,
 		nats.Name("mash "+ident.String()),
@@ -612,7 +624,12 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectJitter(5*time.Second, 5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			plain.Printf("nats: %v", err)
+			switch {
+			case !opts.KeepTrying || !isAuthFailure(err):
+				plain.Printf("nats: %v", err)
+			case refused.due(time.Now()):
+				plain.Printf("nats: %v (still trying)", err)
+			}
 			refs.note(err)
 			if isAuthFailure(err) {
 				call(err)
@@ -621,6 +638,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectHandler(func(*nats.Conn) {
 			if down != nil { // the callbacks run one at a time
 				down.Store(&connState{reconnects: read(down).reconnects + 1})
+			}
+			if refused.over() {
+				plain.Print("nats: the server accepts the sign-in again")
 			}
 			call(nil)
 		}),
@@ -632,7 +652,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down, gone: gone,
+		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down, gone: gone, ended: ended,
 		plainLog: plain, routineLog: opts.RoutineLog, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
 		delivery: deliveryState{spoolReq: make(chan spoolBind)},
@@ -643,6 +663,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		e.pre.probe = e.startPresence()
 	}
 	if err := e.init(ctx, opts); err != nil {
+		ended.ours.Store(true)
 		nc.Close()
 		return nil, err
 	}
@@ -1280,6 +1301,16 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	}
 }
 
+// connEnd is how a connection with KeepTrying ended.
+type connEnd struct {
+	ours   atomic.Bool // the endpoint closes it itself
+	closed atomic.Bool // the client closed it for good
+}
+
+// Closed reports, for a connection with KeepTrying, that the NATS client closed it for good: only a new endpoint
+// connects again.
+func (e *Endpoint) Closed() bool { return e.ended != nil && e.ended.closed.Load() }
+
 // connState is a connection as its callbacks last gave it.
 type connState struct {
 	down       bool
@@ -1360,6 +1391,9 @@ func (e *Endpoint) Close() {
 	e.delivery.stopWake()
 	e.StopService()
 	e.stopLease()
+	if e.ended != nil {
+		e.ended.ours.Store(true)
+	}
 	e.nc.Close()
 	if s := e.svc(); s != nil {
 		s.ending.Wait() // after the close, which ends their wait for the server

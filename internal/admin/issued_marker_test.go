@@ -453,8 +453,7 @@ func TestRecordIssuedCheckedRacingForTheLastRoom(t *testing.T) {
 	}
 }
 
-// The check counts entries and reads none: a key whose record was removed, or that already has a history no command can
-// use, is recorded as before.
+// A key whose record was removed, or that already has a history no command can use, is recorded as before.
 func TestRecordIssuedCheckedStillWritesAnUnusableHistory(t *testing.T) {
 	_, a, js := setup(t)
 	ctx := context.Background()
@@ -469,7 +468,27 @@ func TestRecordIssuedCheckedStillWritesAnUnusableHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordN(t, a, incomplete, store.IssuedMinHistory)
-	for _, key := range []string{deleted, deleted, incomplete} {
+	// An older entry that cannot be decoded, or names another key, under a newest one that is good.
+	damaged := func(value string) string {
+		key := userKey(t)
+		recordN(t, a, key, 1)
+		good, err := kv.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed := issuedBucket(t, js) // an entry counts only when the administrator signed it
+		for _, v := range [][]byte{[]byte(value), good.Value()} {
+			if _, err := signed.Put(ctx, key, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := a.IssuedHistoryByKey(ctx, key); err == nil {
+			t.Fatalf("the history with %s reads", value)
+		}
+		return key
+	}
+	unreadable, other := damaged("{"), damaged(`{"public_key":"`+deleted+`"}`)
+	for _, key := range []string{deleted, deleted, incomplete, unreadable, other} {
 		if err := a.CheckIssuedRoom(ctx, key); err != nil {
 			t.Error(err)
 		}

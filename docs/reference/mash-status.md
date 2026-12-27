@@ -352,11 +352,19 @@ that watches a session; with --json it adds starting (true while the session
 is coming up and will be online by itself, when online is false), reason_code
 and session. 'reason_code' is a fixed word beside the free-text reason, null
 when ready: no_endpoint, endpoints_ambiguous, config_unreadable,
-creds_missing, creds_refused, endpoint_deleted, server_unreachable,
-server_untrusted, server_no_tls, endpoint_held_elsewhere, endpoint_lost,
-endpoint_not_taken, storage_unwritable, checking_stored_mail, unknown.
-creds_refused covers every way the server refuses who we are, a client
-certificate included; server_untrusted is only for a server we do not trust;
+creds_missing, creds_refused, creds_replaced, endpoint_deleted,
+records_unsigned, server_unreachable, server_untrusted, server_no_tls,
+connection_closed, endpoint_held_elsewhere, endpoint_lost, endpoint_not_taken,
+storage_unwritable, checking_stored_mail, unknown. creds_refused covers every
+way the server refuses who we are, a client certificate included;
+server_untrusted is only for a server we do not trust; records_unsigned is for
+endpoint records the administrator has not signed, whether no record of the
+directory can be used for that reason or only this endpoint's own is unsigned,
+and also, after they are signed, for a session that started before and so
+could not take its endpoint (a restart of the session clears it);
+creds_replaced (the credentials file holds another key than the one the
+session signs with) and connection_closed (the connection was closed for good)
+are said only inside a session, and a restart of the session clears them;
 checking_stored_mail is reported, not ready, while the first start's check of
 stored mail runs; unknown is for a failure that fits none, and its free-text
 reason then carries what was seen. 'session' is null at a shell and, inside a

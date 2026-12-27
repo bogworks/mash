@@ -467,19 +467,19 @@ func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, s *showEnv, out, addr string) (keyFile string)
-		code  string
+		want  string // of the message
 	}{
 		{"retired address", func(t *testing.T, s *showEnv, out, addr string) string {
 			s.seed(ad("ret"))
 			s.killedDelete(ad("ret"), store.RetiredFinal)
 			_, f, _ := epKey(t, out, "k")
 			return f
-		}, "key_retired"},
+		}, "was deleted and its address cannot be used again"},
 		{"address taken by another key", func(t *testing.T, s *showEnv, out, addr string) string {
 			s.seed(ad("ret"))
 			_, f, _ := epKey(t, out, "k")
 			return f
-		}, "address_taken"},
+		}, "already exists"},
 		{"public key already issued", func(t *testing.T, s *showEnv, out, addr string) string {
 			pub, f, _ := epKey(t, out, "k")
 			if err := s.adminOf().RecordIssuedChecked(context.Background(), store.Issued{PublicKey: pub, Address: ad("other").Flat(), Owner: testenv.Owner,
@@ -487,12 +487,12 @@ func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			return f
-		}, "public_key_issued"},
+		}, "was already issued to another address"},
 		{"no room in the key's issue record", func(t *testing.T, s *showEnv, out, addr string) string {
 			pub, f, _ := epKey(t, out, "k")
 			s.noRoomKey(ad("ret"), pub, true)
 			return f
-		}, "no_room"},
+		}, "has no room for another entry"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -505,8 +505,8 @@ func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
 			join := filepath.Join(out, "k.join")
 			args := []string{"endpoint", "create", addr, "--out", join, "--public-key", file}
 			_, se, code := s.run(args...)
-			if code != 1 {
-				t.Fatalf("exit %d, stderr %q", code, se)
+			if code != 1 || !strings.Contains(flat(se), c.want) {
+				t.Fatalf("exit %d, stderr %q, want %q", code, se, c.want)
 			}
 			if len(fake.calls) != 0 || fake.finished != 0 {
 				t.Fatalf("the account write ran: %v", fake.calls)
