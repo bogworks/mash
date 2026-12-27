@@ -1347,6 +1347,9 @@ func (e *Endpoint) Close() {
 	e.StopService()
 	e.stopLease()
 	e.nc.Close()
+	if s := e.svc(); s != nil {
+		s.ending.Wait() // after the close, which ends their wait for the server
+	}
 }
 
 // stopLease stops the lease's refresh and releases the lease, where there is one.

@@ -223,26 +223,36 @@ func (e *Endpoint) endAnswer(ctx context.Context, p *openPrompt) error {
 		}
 		return nil
 	}
-	was := e.nc.Stats().Reconnects
-	connected := e.nc.Status() == nats.CONNECTED
-	sent := e.publishError(p.reply, "503", answerUnconfirmedAsker) == nil
-	switch {
-	case !sent:
-	case connected:
-		if h := answerSentHook.Load(); h != nil {
-			(*h)()
-		}
-		sent = e.flushedSince(ctx, was) == nil
-	default:
-		sent = e.nc.Stats().Reconnects == was
-	}
-	// An empty end without the error before it would pass for a whole answer. With neither, the asker's own time limit
-	// ends the prompt with an error.
-	if !sent {
+	if !e.endUnconfirmed(p.reply)(ctx) {
 		return fmt.Errorf("mash: %s; the prompt has ended without a confirmed end", answerUnconfirmed)
 	}
-	_ = e.nc.Publish(p.reply, nil)
 	return fmt.Errorf("mash: %s; the prompt has ended", answerUnconfirmed)
+}
+
+// endUnconfirmed publishes the 503 of an answer that may be lost, at once. The function it returns waits, no longer
+// than its ctx allows, until the server has the 503, and then publishes the empty end; false: no end was published.
+func (e *Endpoint) endUnconfirmed(reply string) func(context.Context) bool {
+	was := e.nc.Stats().Reconnects
+	connected := e.nc.Status() == nats.CONNECTED
+	sent := e.publishError(reply, "503", answerUnconfirmedAsker) == nil
+	return func(ctx context.Context) bool {
+		switch {
+		case !sent:
+		case connected:
+			if h := answerSentHook.Load(); h != nil {
+				(*h)()
+			}
+			sent = e.flushedSince(ctx, was) == nil
+		default:
+			sent = e.nc.Stats().Reconnects == was
+		}
+		// An empty end without the error before it would pass for a whole answer. With neither, the asker's own time
+		// limit ends the prompt with an error.
+		if sent {
+			_ = e.nc.Publish(reply, nil)
+		}
+		return sent
+	}
 }
 
 // send publishes a chunk unless the prompt is closed; final also terminates
@@ -276,6 +286,8 @@ type service struct {
 	// heartbeat.
 	stopMu  sync.Mutex
 	stopped bool // guarded by stopMu
+	// ending counts the goroutines of endBeside; one is added only under stopMu while not stopped.
+	ending sync.WaitGroup
 	// PromptKeepalive and PromptTimeout as they were when StartServiceAs ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
@@ -739,7 +751,8 @@ func (e *Endpoint) answerable(svc *service, requestID string) (*openPrompt, erro
 // AnswerPrompt is Reply with done for a caller that has to know the outcome. A text that does not fit one message is an
 // *AnswerTooLargeError and the prompt stays open; no open prompt is a *NoOpenPromptError. It returns nil only once the
 // server has the answer and the terminator, and did not refuse them. An answer that is not known to have arrived is
-// followed by an error to the asker instead of the terminator. ctx must have a deadline.
+// followed by an error to the asker instead of the plain terminator; the empty message after the error may be sent
+// after AnswerPrompt has returned (endBeside). ctx must have a deadline.
 func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) error {
 	svc := e.svc()
 	if svc == nil {
@@ -777,7 +790,7 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 	}
 	if err := e.flushedSince(ctx, was); err != nil {
 		// No plain terminator: the asker would take a lost answer for an empty one.
-		e.end(p.reply, "503", answerUnconfirmedAsker)
+		e.endBeside(svc, p.reply)
 		return err
 	}
 	if err := e.nc.Publish(p.reply, nil); err != nil { // §6.5 terminator
@@ -801,6 +814,23 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 		return ctx.Err()
 	}
 	return nil
+}
+
+// endBeside is endUnconfirmed for a caller whose time may be up: the 503 goes out at once, the wait for the server runs
+// beside it, for at most answerFlushLimit. Close waits for it, which closing the connection cuts short.
+func (e *Endpoint) endBeside(s *service, reply string) {
+	finish, limit := e.endUnconfirmed(reply), answerFlushLimit
+	// A stopped service starts none, as Close may be waiting already: the asker then has the 503 alone.
+	_ = s.unlessStopped(func() error {
+		s.ending.Add(1)
+		go func() {
+			defer s.ending.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			defer cancel()
+			finish(ctx)
+		}()
+		return nil
+	})
 }
 
 var errAnswerRefused = fmt.Errorf("mash: the server did not let this endpoint publish to the asker, so the asker "+
