@@ -278,7 +278,7 @@ func TestJoinMatchesSpec(t *testing.T) {
 		os.MkdirAll(w.cfg, 0o700)
 		os.WriteFile(creds, []byte("new"), 0o600)
 		os.WriteFile(backup, []byte("old"), 0o600)
-		failJoinSteps(t, "acme.demo.bob.creds", "")
+		failJoinSteps(w.t, "acme.demo.bob.creds", "")
 		left, kept := joinUndo(nil, backup, creds, nil)
 		e := joinSvc{home: w.home}.undoFailure(left, kept)
 		got := ran{code: e.Code, errs: "error: " + e.Msg + "\nhint: " + e.Hint + "\n"}
@@ -1612,8 +1612,8 @@ func TestJoinRollbackLeavesACredsFileSomeoneReplaced(t *testing.T) {
 	}
 }
 
-// The rollback captures the creds path by rename before it removes or restores, so a file put there between the
-// decision and the act survives. replaceAt runs just before the capture rename.
+// A rollback with no backup captures the creds path by rename before it removes, so a file put there between the
+// decision and the act survives. One with a backup restores only over the file the run installed.
 func joinUndoWorld(t *testing.T, withBackup bool) (creds, backup string, wrote *joinWrote) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1684,23 +1684,12 @@ func TestJoinUndoCaptureKeepsAForeignFile(t *testing.T) {
 			t.Errorf("creds %q captured %v left %v", readStr(creds), m, left)
 		}
 	})
-	t.Run("--replace, replaced before the capture", func(t *testing.T) {
+	t.Run("--replace, replaced before the restore", func(t *testing.T) {
 		creds, backup, wrote := joinUndoWorld(t, true)
-		hookJoinCapture(t, swapFile(t, creds, "FOREIGN"), nil)
+		swapFile(t, creds, "FOREIGN")()
 		left, kept := joinUndo(nil, backup, creds, wrote)
-		if readStr(creds) != "FOREIGN" || len(left) != 1 || kept == "" || readStr(kept) != "OLD" {
+		if readStr(creds) != "FOREIGN" || len(left) != 1 || left[0] != creds || kept == "" || readStr(kept) != "OLD" {
 			t.Errorf("creds %q left %v kept %q", readStr(creds), left, kept)
-		}
-	})
-	t.Run("--replace, a newcomer arrives after the capture", func(t *testing.T) {
-		creds, backup, wrote := joinUndoWorld(t, true)
-		hookJoinCapture(t, nil, func() { os.WriteFile(creds, []byte("NEWCOMER"), 0o600) })
-		left, kept := joinUndo(nil, backup, creds, wrote)
-		if readStr(creds) != "NEWCOMER" || len(left) != 1 || kept == "" || readStr(kept) != "OLD" {
-			t.Errorf("creds %q left %v kept %q", readStr(creds), left, kept)
-		}
-		if m, _ := filepath.Glob(creds + ".join-undo-*"); len(m) != 0 {
-			t.Errorf("capture name left: %v", m)
 		}
 	})
 }
