@@ -407,6 +407,7 @@ func (r *Receiver) giveUp() {
 	if !ok {
 		return
 	}
+	r.awaitSettling() // a try under way may still acknowledge
 	cancel() // no refresh may take the name again
 	select {
 	case <-done:
@@ -428,6 +429,25 @@ func (r *Receiver) startedFor() (cancel context.CancelFunc, done chan struct{}, 
 	e := r.e
 	e.receiveMu.Lock()
 	defer e.receiveMu.Unlock()
+// awaitSettling waits until no confirmTry is under way, and ackTimeout in all at most. Tries run by themselves, never
+// on a goroutine that gives up.
+func (r *Receiver) awaitSettling() {
+	limit := time.After(ackTimeout)
+	for {
+		r.mu.Lock()
+		n, changed := r.settling, r.changed
+		r.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-changed:
+		case <-limit:
+			return
+		}
+	}
+}
+
 	if e.receivable != r.loss {
 		return nil, nil, nil, false
 	}
@@ -1058,7 +1078,6 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 	if err == nil && !en.done {
 		en.done, en.msg, en.p = true, nil, pending{}
 		r.open = max(r.open-1, 0)
-		r.wakeLocked()
 	}
 	r.mu.Unlock()
 	answer <- err
@@ -1072,6 +1091,7 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 func (r *Receiver) dropDone() {
 	if !r.e.nc.IsConnected() {
 		return
+	r.wakeLocked()
 	}
 	r.mu.Lock()
 	done := map[uint64]*receiveEntry{} // done, and after not known yet
