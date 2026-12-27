@@ -246,6 +246,9 @@ func TestEndpointLastRoomTakenMeanwhile(t *testing.T) {
 			if !gone(t, out) || !gone(t, out+".pending") {
 				t.Error("a file was left")
 			}
+			if _, found := h.record(a); verb == "create" && found {
+				t.Error("a directory record was written")
+			}
 			if verb == "reissue" && userOf(t, h, a) != old || len(*calls) != 0 {
 				t.Errorf("the endpoint's key changed: %+v", *calls)
 			}
@@ -603,10 +606,19 @@ func keptRun(t *testing.T, h *fleetEnv, a sap.Address, staged bool) (args []stri
 	return args, out, userOf(t, h, a)
 }
 
-// nameLockFree reports whether the name's lock of a can be taken now.
-func nameLockFree(h *fleetEnv, a sap.Address) bool {
+// freeLockWait is the wait of nameLockTaken for a lock that is expected to be free.
+const freeLockWait = 10 * time.Second
+
+// nameLockFree reports whether the name's lock of a can be taken now. It is for a caller that expects the lock to be
+// held: a free lock that is slower than the wait counts as held too.
+func nameLockFree(h *fleetEnv, a sap.Address) bool { return nameLockTaken(h, a, 300*time.Millisecond) }
+
+// nameLockTaken takes the name's lock of a, waiting up to wait for it, releases it and reports whether it got it. A
+// caller that expects the lock to be free gives a wait that a busy machine does not use up (a take is several round
+// trips), and one that is below the lock's own time: a lock that the command holds is not then taken over as expired.
+func nameLockTaken(h *fleetEnv, a sap.Address, wait time.Duration) bool {
 	adm := h.adminOf() // connected first: the time is for the lock alone
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	return adm.WithNameLock(ctx, a, func(context.Context, admin.NameLock) error { return nil }) == nil
 }
@@ -637,7 +649,7 @@ func TestEndpointReissueCancelledBeforeTheJoinFileIsKept(t *testing.T) {
 				if _, err := epLock(h.creds(a) + ".lock"); !errors.Is(err, errEpBusy) {
 					t.Errorf("the output lock is not held: %v", err)
 				}
-				if !nameLockFree(h, a) {
+				if !nameLockTaken(h, a, freeLockWait) {
 					t.Error("the name lock is held already")
 				}
 				h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))

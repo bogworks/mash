@@ -111,7 +111,11 @@ func TestIssuedReadableManyEntriesAtATime(t *testing.T) {
 	if err := watch.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	recs, present, damaged, err := a.IssuedReadable(ctx)
+	// Without a deadline each get has 5 seconds, and with the proxy's hold a busy machine can need longer. The round
+	// trips are counted below, so the time here is not what is tested.
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	recs, present, damaged, err := a.IssuedReadable(rctx)
 	if err != nil || !present || len(damaged) != 0 {
 		t.Fatalf("present %v damaged %v err %v", present, damaged, err)
 	}

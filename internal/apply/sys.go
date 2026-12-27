@@ -146,7 +146,7 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 	if err := n.Conn.PublishMsg(&nats.Msg{Subject: fmt.Sprintf(lookupSubject, account), Reply: inbox}); err != nil {
 		return nil, err
 	}
-	if err := n.Conn.Flush(); err != nil {
+	if err := n.flush(ctx); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -237,7 +237,7 @@ func (n NATS) AppliedAll(ctx context.Context, account string) (map[string]Applie
 	if err := n.Conn.PublishMsg(&nats.Msg{Subject: fmt.Sprintf(infoSubject, account), Reply: inbox}); err != nil {
 		return nil, err
 	}
-	if err := n.Conn.Flush(); err != nil {
+	if err := n.flush(ctx); err != nil {
 		return nil, err
 	}
 	start := time.Now()
@@ -389,13 +389,14 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 		return nil, err
 	}
 	defer sub.Unsubscribe()
+	if err := ctx.Err(); err != nil { // the last look: a lock lost since the caller's check sends nothing
+		return nil, err
+	}
 	if err := n.Conn.PublishMsg(&nats.Msg{Subject: updateSubject, Reply: inbox, Data: []byte(token)}); err != nil {
 		return nil, err
 	}
-	fctx, fcancel := context.WithTimeout(ctx, pingFlush) // FlushWithContext needs a deadline, and ctx may have none
-	defer fcancel()
-	if err := n.Conn.FlushWithContext(fctx); err != nil {
-		return nil, plainTimeout(ctx, err)
+	if err := n.flush(ctx); err != nil {
+		return nil, err
 	}
 	var acks []ServerAck
 	if len(expect) > 0 {
@@ -462,6 +463,13 @@ func nextMsg(ctx context.Context, sub *nats.Subscription, wait time.Duration) (*
 	defer cancel()
 	msg, err := sub.NextMsgWithContext(rctx)
 	return msg, plainTimeout(ctx, err)
+}
+
+// flush is Conn.Flush that also ends when ctx does. FlushWithContext needs a deadline, and ctx may have none.
+func (n NATS) flush(ctx context.Context) error {
+	fctx, cancel := context.WithTimeout(ctx, pingFlush)
+	defer cancel()
+	return plainTimeout(ctx, n.Conn.FlushWithContext(fctx))
 }
 
 // plainTimeout is err, or nats.ErrTimeout when a wait within ctx ran out and ctx itself did not end.

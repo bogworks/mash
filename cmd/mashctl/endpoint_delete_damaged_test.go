@@ -1086,9 +1086,11 @@ func TestDoctorDoesNotSayNotSignedWithoutTheIssueRecord(t *testing.T) {
 }
 
 // cancelledOnOneServer cancels the key up to at in the account, and lets a second server answer with the copy from before
-// it until the next change of the account.
+// it until the next change of the account. The test keeps the production read windows: the second copy is a late one, and
+// its deletes are what keeps the default (readWait 0) covered.
 func (d *damageWorld) cancelledOnOneServer(key string, at time.Time) {
 	d.t.Helper()
+	realWindows(d.t)
 	cfg, env := d.config()
 	ks, err := openKeys(cfg, env)
 	if err != nil {
@@ -1117,7 +1119,7 @@ func (d *damageWorld) cancelledOnOneServer(key string, at time.Time) {
 		d.t.Fatal(err)
 	}
 	if _, err := nc.Subscribe("$SYS.REQ.ACCOUNT."+account+".CLAIMS.LOOKUP", func(m *nats.Msg) {
-		time.Sleep(200 * time.Millisecond) // after the real one
+		time.Sleep(time.Second) // after the real one, and later than testReadWait: a read window cut short misses it
 		if !changed.Load() {
 			_ = m.Respond([]byte(before[0]))
 		}
