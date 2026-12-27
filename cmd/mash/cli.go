@@ -52,10 +52,16 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 		if err != nil {
 			return fail(err)
 		}
+		_, was := ep.ClientState()
 		if err := ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout); err != nil {
 			return fail(err)
 		}
 		fmt.Fprintln(stdout)
+		// Pieces of the answer can go with a lost connection although its end arrives. No second prompt.
+		if _, now := ep.ClientState(); now != was {
+			return fail(errors.New("the connection was lost while the answer came in; part of it may be missing. " +
+				"The other side has the prompt and may have acted on it"))
+		}
 	}
 	return 0
 }

@@ -94,6 +94,12 @@ type PromptEvent struct {
 	Text      string
 }
 
+// answerFlushLimit is how long Reply waits for the server to have a chunk. A variable so tests can shorten it.
+var answerFlushLimit = 5 * time.Second
+
+// answerUnconfirmed ends a prompt whose answer may have lost a part with a broken connection.
+const answerUnconfirmed = "the answer could not be confirmed as sent; it may be missing"
+
 // openPrompt is one live prompt. mu serialises everything published on its
 // reply subject, so nothing can follow the terminator (SAP §6.5).
 type openPrompt struct {
@@ -102,6 +108,67 @@ type openPrompt struct {
 	done   chan struct{}
 	mu     sync.Mutex
 	closed bool
+	// replyMu lets one Reply at a time run, its flush included; it guards lost. It is taken before mu, never under it.
+	replyMu sync.Mutex
+	lost    bool // a part of the answer may not have reached the server
+}
+
+// flushedSince waits until the server has what was published, and says whether the connection is still the one it
+// was when was was read: what went to an earlier one may be lost.
+func (e *Endpoint) flushedSince(ctx context.Context, was uint64) error {
+	ctx, cancel := context.WithTimeout(ctx, answerFlushLimit)
+	defer cancel()
+	if err := e.nc.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	if e.nc.Stats().Reconnects != was {
+		return fmt.Errorf("mash: the connection was made anew while the answer was sent: %w", nats.ErrDisconnected)
+	}
+	return nil
+}
+
+// answer publishes one chunk of p's answer; done ends the prompt. open is false when the prompt had ended. A chunk
+// that was not published leaves the prompt open. While cut off nothing is waited for: the client keeps the chunk and
+// the end, and sends both on the next connection.
+func (e *Endpoint) answer(p *openPrompt, data []byte, done bool) (open bool, err error) {
+	p.replyMu.Lock()
+	defer p.replyMu.Unlock()
+	connected := e.nc.Status() == nats.CONNECTED // first: a connection made anew after it is then counted
+	was := e.nc.Stats().Reconnects
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return false, nil
+	}
+	if err := e.nc.Publish(p.reply, data); err != nil {
+		p.mu.Unlock()
+		return true, fmt.Errorf("mash: the answer was not sent: %w", err)
+	}
+	if done { // closed before the flush, so that nothing else ends or follows the answer
+		p.closed = true
+		close(p.done)
+	}
+	p.mu.Unlock()
+	if connected {
+		if h := answerSentHook.Load(); h != nil {
+			(*h)()
+		}
+		err = e.flushedSince(context.Background(), was)
+	}
+	if !done && err != nil {
+		p.lost = true
+		return true, fmt.Errorf("mash: this part of the answer could not be confirmed as sent; at its end the asker is told that "+
+			"the answer may be missing: %w", err)
+	}
+	if !done {
+		return true, nil
+	}
+	if err != nil || p.lost {
+		e.end(p.reply, "503", answerUnconfirmed)
+		return true, fmt.Errorf("mash: %s; the prompt has ended", answerUnconfirmed)
+	}
+	e.end(p.reply, "", "")
+	return true, nil
 }
 
 // send publishes a chunk unless the prompt is closed; final also terminates
@@ -173,6 +240,9 @@ func (s *service) unlessStopped(do func() error) error {
 	}
 	return do()
 }
+
+// answerSentHook, set only by tests, runs between the publish of an answer's chunk and its flush.
+var answerSentHook atomic.Pointer[func()]
 
 // promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
 var promptAddedHook atomic.Pointer[func()]
@@ -499,7 +569,8 @@ func (s *service) forget(id string) {
 }
 
 // Reply answers a live prompt with a response chunk; done ends the stream.
-// Nothing is sent once the prompt has ended (answered or timed out).
+// Nothing is sent once the prompt has ended (answered or timed out). An error says that the chunk was not sent, or
+// may not have arrived; with done, the asker is then told so instead of being given a whole answer.
 func (e *Endpoint) Reply(requestID, text string, done bool) error {
 	svc := e.svc()
 	if svc == nil {
@@ -517,13 +588,22 @@ func (e *Endpoint) Reply(requestID, text string, done bool) error {
 			return err
 		}
 	}
-	if !ok || !e.send(p, chunk("response", text), done, "", "") {
+	var open bool
+	var err error
+	if ok {
+		open, err = e.answer(p, chunk("response", text), done)
+	}
+	if !open {
 		return fmt.Errorf("mash: no open prompt %s (already answered or timed out)", echo.Quote(requestID))
 	}
 	if done {
-		svc.forget(requestID)
+		select {
+		case <-p.done: // the prompt has ended, confirmed or not; a chunk that was not published left it open
+			svc.forget(requestID)
+		default:
+		}
 	}
-	return nil
+	return err
 }
 
 // DiscoverRecipient is Discover for a recipient argument: the dotted address owner.group.instance as who shows it, or
