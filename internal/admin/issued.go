@@ -625,6 +625,14 @@ func (e *NoRoomError) Error() string {
 	return fmt.Sprintf("mash: issue record %s: no room for another entry: with one more, the history could not be shown to be complete", e.Key)
 }
 
+// damagedEntryError is returned by IssuedHistoryByKey for a signed revision that cannot be decoded or names another
+// key.
+type damagedEntryError struct{ key, why string }
+
+func (e *damagedEntryError) Error() string {
+	return fmt.Sprintf("mash: issue record %s: %s", e.key, e.why)
+}
+
 // CheckIssuedRoom returns a *NoRoomError when RecordIssuedChecked would refuse publicKey with it, for a caller that
 // must do something else first. RecordIssuedChecked asks again, inside the write. A history that no command can use
 // already is not refused: another entry changes nothing for that key.
@@ -632,8 +640,9 @@ func (a *Admin) CheckIssuedRoom(ctx context.Context, publicKey string) error {
 	t, found, err := a.IssuedHistoryByKey(ctx, publicKey)
 	var bad *MalformedIssuedAtError
 	var incomplete *IncompleteHistoryError
+	var damaged *damagedEntryError
 	switch {
-	case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, ErrNotPlain):
+	case errors.As(err, &bad), errors.As(err, &incomplete), errors.As(err, &damaged), errors.Is(err, ErrNotPlain):
 		return nil
 	case err != nil:
 		return err
@@ -735,10 +744,10 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 		}
 		var rec store.Issued
 		if err := json.Unmarshal(e.Value, &rec); err != nil {
-			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
+			return IssuedTimes{}, false, &damagedEntryError{publicKey, "unreadable entry"}
 		}
 		if rec.PublicKey != publicKey {
-			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", publicKey)
+			return IssuedTimes{}, false, &damagedEntryError{publicKey, "the entry names another key"}
 		}
 		at, perr := time.Parse(time.RFC3339, rec.IssuedAt)
 		if perr != nil {

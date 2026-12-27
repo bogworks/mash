@@ -264,22 +264,24 @@ func (e *Endpoint) getRecordChecked(ctx context.Context, name string) (store.Rec
 }
 
 // noneUsable reads the whole directory and is storedmsg.NoneUsable's line when it has entries and none is usable, else
-// "". It is asked only once the endpoint's own record is known to be unusable.
-func (e *Endpoint) noneUsable(ctx context.Context) string {
+// "". unsigned says it is the line for records that are not signed. It is asked only once the endpoint's own record is
+// known to be unusable.
+func (e *Endpoint) noneUsable(ctx context.Context) (why string, unsigned bool) {
 	keys, _, _, err := e.directoryKeys(ctx)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var errs []error
 	for _, r := range e.fetchRecords(ctx, keys) {
 		switch {
 		case r.bad:
 			errs = append(errs, r.err)
+			unsigned = unsigned || errors.Is(r.err, storedmsg.ErrUnsigned) // NoneUsable's first case
 		case r.err == nil || !r.gone: // a usable record, or one that could not be read
-			return ""
+			return "", false
 		}
 	}
-	return storedmsg.NoneUsable(errs, e.nc.ConnectedServerVersion())
+	return storedmsg.NoneUsable(errs, e.nc.ConnectedServerVersion()), unsigned
 }
 
 // recordResult is one directory record as read: the record, or why there is none. gone is a key that is absent,
@@ -443,8 +445,12 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 	}
 	selfRes := got[e.key]
 	if selfRes.bad {
-		if why := e.noneUsable(ctx); why != "" {
-			return &sentinelError{kind: ErrDirectoryUnusable, err: errors.New("mash: " + why)}
+		if why, unsigned := e.noneUsable(ctx); why != "" {
+			err := errors.New("mash: " + why)
+			if unsigned {
+				err = &sentinelError{kind: storedmsg.ErrUnsigned, err: err}
+			}
+			return &sentinelError{kind: ErrDirectoryUnusable, err: err}
 		}
 		return &sentinelError{kind: ErrRecordDamaged, err: fmt.Errorf("mash: the directory record of %s is damaged; the administrator can repair it: %w", e.Display(), selfRes.err)}
 	}

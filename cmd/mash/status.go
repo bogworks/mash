@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/mcp"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // statusSource is what a serve's tools read, live, in every serve mode. state is nil when no endpoint start was
@@ -76,6 +78,9 @@ func (s *statusSource) hookState() string {
 	return delivery.HookNotRun
 }
 
+// restartAfterSigning ends the cause of a session that stopped for records that were not signed.
+const restartAfterSigning = "; if that is done, restart this session"
+
 // lease is the session's own lease state for status and doctor: "" when it holds its endpoint (or has not tried
 // yet, or hands over from an earlier serve of its own session, which is not a loss), cmds.LeaseOther while another
 // session holds the endpoint, cmds.LeaseLost once a newer session took it, and cmds.LeaseFailed, with the cause, when
@@ -94,9 +99,24 @@ func (s *statusSource) lease() (state, cause string) {
 	case st.retrying != nil:
 		return cmds.LeaseFailed, leaseCause(s.cfg, st.retrying)
 	case st.failed != nil:
-		return cmds.LeaseFailed, leaseCause(s.cfg, st.failed)
+		cause = leaseCause(s.cfg, st.failed)
+		// The wait is over, so signing the records does not bring this session back. A caller says this cause only when
+		// sign-in passes now, which is when they are signed: without these words a person would sign again.
+		if errors.Is(st.failed, storedmsg.ErrUnsigned) {
+			cause += restartAfterSigning
+		}
+		return cmds.LeaseFailed, cause
 	}
 	return "", ""
+}
+
+// leaseUnsigned is whether what stopped serve taking its endpoint is records that are not signed.
+func (s *statusSource) leaseUnsigned() bool {
+	if s.state == nil {
+		return false
+	}
+	st := s.state.Load()
+	return st != nil && (errors.Is(st.retrying, storedmsg.ErrUnsigned) || errors.Is(st.failed, storedmsg.ErrUnsigned))
 }
 
 // leaseCause words why a serve could not take its endpoint, as the sign-in row words a failed sign-in.
@@ -122,7 +142,7 @@ type sessionSvc struct {
 }
 
 func (s sessionSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
-	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, lease: s.src.lease, hooks: s.src.hookState}).Health(ctx)
+	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, lease: s.src.lease, leaseUnsigned: s.src.leaseUnsigned, hooks: s.src.hookState}).Health(ctx)
 	if err == nil {
 		rep.Session = s.src.sessionNow(rep.Lease == "")
 	}

@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,7 +26,8 @@ func (f *fixture) cfgState(name, state string, accept bool) config.Config {
 	return c
 }
 
-// serveCfg runs the endpoint cfg names until the returned stop is called.
+// serveCfg runs the endpoint cfg names until the returned stop is called. It returns once serve reads the inbox: the
+// inbox consumer has a pull waiting.
 func serveCfg(t *testing.T, cfg config.Config) (*Endpoint, *events, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -34,13 +36,37 @@ func serveCfg(t *testing.T, cfg config.Config) (*Endpoint, *events, func()) {
 		cancel()
 		t.Fatal(err)
 	}
-	ev := &events{}
-	done := make(chan struct{})
-	go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()
+	ev := &events{ran: make(chan struct{})}
+	start := time.Now()
+	go func() { ev.runErr = ep.Run(ctx, ev.deliver); close(ev.ran) }()
 	var once sync.Once
-	stop := func() { once.Do(func() { cancel(); <-done; ep.Close() }) }
+	stop := func() { once.Do(func() { cancel(); <-ev.ran; ep.Close() }) }
 	t.Cleanup(stop)
+	var state string
+	untilWithin(t, waitBound, "serve reads the inbox", func() bool {
+		select {
+		case <-ev.ran:
+			t.Fatalf("serve ended before it read the inbox: %v", ev.runErr)
+		default:
+		}
+		var waiting int
+		waiting, state = inboxPulls(ep)
+		return waiting > 0
+	}, func() string { return state })
+	ev.began = time.Since(start)
 	return ep, ev, stop
+}
+
+// inboxPulls is how many pulls wait at the inbox consumer of ep's endpoint, and the consumer's state for a failure
+// message.
+func inboxPulls(ep *Endpoint) (int, string) {
+	c, err := ep.js.Consumer(context.Background(), ep.ident.InboxStream(), store.Consumer)
+	if err != nil {
+		return 0, "consumer: " + err.Error()
+	}
+	i := c.CachedInfo()
+	return i.NumWaiting, fmt.Sprintf("consumer: waiting %d, pending %d, ack pending %d, redelivered %d, delivered %d, ack floor %d",
+		i.NumWaiting, i.NumPending, i.NumAckPending, i.NumRedelivered, i.Delivered.Stream, i.AckFloor.Stream)
 }
 
 // publishUnverified stores one message of each unverified label in a's inbox and returns their labels in order.
