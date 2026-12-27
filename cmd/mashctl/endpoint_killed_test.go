@@ -236,7 +236,7 @@ func TestEndpointCreateCredsExist(t *testing.T) {
 	}
 	before := epSnapshot(t, h, h.dir)
 	so, se, code = h.run(args...)
-	if code != 1 || so != "" || se != existsErr(h.creds(a)) {
+	if code != 1 || so != "" || unhinted(se) != existsErr(h.creds(a)) {
 		t.Fatalf("other key: %d %q %q", code, so, se)
 	}
 	if epSnapshot(t, h, h.dir) != before {

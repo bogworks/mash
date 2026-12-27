@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/cliframe"
-	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/version"
 )
 
 // commit is set by -ldflags "-X main.commit=<sha>"; otherwise the VCS revision stamped by go build is used.
@@ -59,7 +59,7 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	bi, _ := readBuildInfo()
-	version, full := endpoint.CurrentVersion(), endpoint.BuildRevision(commit, bi)
+	v, full := version.CurrentVersion(), version.BuildRevision(commit, bi)
 	if asJSON {
 		if full == "" {
 			full = "unknown"
@@ -69,13 +69,13 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 			Version string  `json:"version"`
 			Commit  string  `json:"commit"`
 			Plugin  *string `json:"plugin"` // mashctl has no plugin
-		}{Version: version, Commit: full})
+		}{Version: v, Commit: full})
 		return 0
 	}
 	if full == "" {
-		fmt.Fprintf(stdout, "mashctl v%s\n", version)
+		fmt.Fprintf(stdout, "mashctl v%s\n", v)
 		return 0
 	}
-	fmt.Fprintf(stdout, "mashctl v%s (%s)\n", version, shortCommit(full))
+	fmt.Fprintf(stdout, "mashctl v%s (%s)\n", v, shortCommit(full))
 	return 0
 }

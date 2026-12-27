@@ -91,7 +91,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 					args = append(args, "--out", out)
 				}
 				pending := out + ".pending"
-				what, hint, more := "the staged key "+pending, "rm "+pending, "; remove that file, then run the same command again for a new key"
+				what, hint, more := "the staged key "+pending, "mv -n "+pending+" "+pending+".old", "; move that file aside, then run the same command again for a new key"
 				if c.staged {
 					mustWrite(t, pending, seed)
 				} else {
@@ -104,13 +104,13 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				// a create of an endpoint that has the key already: only a reissue gives it another one
 				reissue := "mashctl endpoint reissue " + a.String()
 				if c.verb == "create" && c.named {
-					switch {
-					case !c.staged:
+					if c.staged { // the file is moved aside, and the reissue writes where it was
+						if c.mode != "creds" {
+							reissue += " --out " + out
+						}
+						hint, more = "mv -n "+pending+" "+pending+".old && "+reissue, "; move that file aside, then get a new key with "+reissue
+					} else {
 						hint = reissue
-					case c.mode == "creds":
-						hint, more = "rm "+pending, "; remove that file, then get a new key with "+reissue
-					default:
-						hint, more = reissue, ""
 					}
 				}
 				if old {
@@ -121,10 +121,14 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				rev := h.issueRevision(pub)
 				before := epSnapshot(t, h, h.dir, dir)
 				runs := [][]string{args, append(slices.Clone(args), "--dry-run")}
-				for _, args := range runs {
+				for i, args := range runs {
 					so, se, code := h.run(args...)
 					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-					if code != 1 || so != "" || squeeze(se) != squeeze(want) {
+					wanted := want
+					if i == 1 && c.staged && c.named && c.verb == "create" && !old { // the hint of a dry run keeps --dry-run
+						wanted = strings.ReplaceAll(want, reissue, reissue+" --dry-run")
+					}
+					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(wanted) {
 						t.Fatalf("%v: %d %q %q", args, code, so, se)
 					}
 				}
@@ -145,10 +149,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 						t.Fatal(err)
 					}
 				case c.verb == "create" && c.named:
-					if c.staged {
-						mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
-					}
-					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
+					if so, se, code := followHint(t, h, hint); code != 0 || c.staged && !gone(t, pending) {
 						t.Fatalf("after the hint: %d %q %q", code, so, se)
 					}
 					return
@@ -158,10 +159,49 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 					_, file, _ := epKey(t, t.TempDir(), "new")
 					args[len(args)-1] = file
 				}
-				if so, se, code := h.run(args...); code != 0 || !gone(t, pending) || gone(t, out) {
+				so, se, code := h.run(args...)
+				if !old && c.verb == "reissue" && c.named && !c.staged {
+					// The marker of the stopped run is of the old key, so it is not this rotation's (ADR 0297): its
+					// hint moves it aside and runs again.
+					if code != 1 || !strings.Contains(flat(se), "staged file: it was kept") {
+						t.Fatalf("the earlier marker: %d %q %q", code, so, se)
+					}
+					so, se, code = followHint(t, h, hintLine(t, se))
+				}
+				if code != 0 || !gone(t, pending) || gone(t, out) {
 					t.Fatalf("after the hint: %d %q %q", code, so, se)
 				}
 			})
+		}
+	}
+}
+
+// When create cannot read the endpoint's record for its "no room" refusal, the staged key may be the endpoint's only
+// copy of its key: the refusal gives no advice to put the file away (#3158).
+func TestEndpointNoRoomWithTheRecordUnread(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	prev := epNoRoomUserOf
+	t.Cleanup(func() { epNoRoomUserOf = prev })
+	epNoRoomUserOf = func(*admin.Admin, context.Context, sap.Address) (string, string, error) {
+		return "", "", errors.New("mash: directory full: read failed")
+	}
+	a := ad("full")
+	pub, _, seed := epKey(t, t.TempDir(), "k")
+	h.noRoomKey(a, pub, false)
+	pending := h.creds(a) + ".pending"
+	mustWrite(t, pending, seed)
+	for _, more := range [][]string{nil, {"--dry-run"}} {
+		args := append([]string{"endpoint", "create", a.String()}, more...)
+		so, se, code := h.run(args...)
+		if code != 1 || so != "" || !strings.Contains(flat(se), "has no room for another entry") ||
+			!strings.Contains(flat(se), "could not be read (directory full: read failed), so run the same command again") ||
+			!hinted(se, "mashctl "+strings.Join(args, " ")) ||
+			strings.Contains(flat(se), "mv ") || strings.Contains(flat(se), "move that file") {
+			t.Errorf("%v: %d %q %q", args, code, so, se)
+		}
+		if gone(t, pending) {
+			t.Fatalf("%v: the pending file is gone", args)
 		}
 	}
 }
@@ -457,7 +497,7 @@ func TestEndpointReissuePublicKeyNeverOverwritesAnotherFile(t *testing.T) {
 			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
 			for _, extra := range [][]string{nil, {"--dry-run"}} {
 				so, se, code := h.run(append(slices.Clone(args), extra...)...)
-				if code != 1 || so != "" || se != want {
+				if code != 1 || so != "" || unhinted(se) != want {
 					t.Fatalf("%v: %d %q %q", extra, code, so, se)
 				}
 			}
@@ -811,13 +851,28 @@ func TestEndpointReissuePublicKeyStoppedOverAnOldJoinFile(t *testing.T) {
 	}
 }
 
-// A restore that was stopped before it wrote the issue record is not finished by a join file from before that holds the
-// key: the rerun signs, records and replaces the file. One stopped after its record and file records nothing more.
+// A rerun of a stopped restore tells its own join file from the one that was there before (#3158): the older one is
+// backed up and a new one is signed, the stopped run's own is kept and nothing more is recorded.
 func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
+	const (
+		beforeRecord = iota // nothing is written yet
+		afterRecord         // the issue record is written, the file is the older one
+		afterFile           // the run got as far as the file
+	)
 	for _, c := range []struct {
-		name            string
-		damaged, signed bool // the record is malformed rather than gone; the run got as far as the file
-	}{{name: "no record"}, {name: "malformed", damaged: true}, {name: "after the file", signed: true}} {
+		name                  string
+		stopped               int
+		damaged, noFile, bare bool // the old record is malformed; no file at --out; the marker is as 0.6.6 wrote it
+	}{
+		{name: "no record", stopped: beforeRecord},
+		{name: "malformed", stopped: beforeRecord, damaged: true},
+		{name: "after the record", stopped: afterRecord},
+		{name: "after the file", stopped: afterFile},
+		{name: "malformed, after the file", stopped: afterFile, damaged: true},
+		{name: "no file before, after the file", stopped: afterFile, noFile: true},
+		{name: "bare marker, after the record", stopped: afterRecord, bare: true},
+		{name: "bare marker, after the file", stopped: afterFile, bare: true},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newFleetEnv(t)
 			calls := fakeRevoke(t, nil)
@@ -832,18 +887,25 @@ func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
 				h.deleteIssued(pub)
 			}
 			old := userJWTOf(t, out).IssuedAt
+			if c.noFile {
+				mustMove(t, out, filepath.Join(t.TempDir(), "moved.join"))
+			}
 			time.Sleep(1100 * time.Millisecond) // a credential signed now has a later issue time
 			args := []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
 			var stop func()
 			hook := &epBeforeVerify
-			if !c.signed {
+			if c.stopped != afterFile {
 				prev := enrollReissue
 				t.Cleanup(func() { enrollReissue = prev })
 				enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+					if stop != nil && c.stopped == beforeRecord {
+						stop()
+					}
+					res, err := prev(ctx, d, a, pub)
 					if stop != nil {
 						stop()
 					}
-					return prev(ctx, d, a, pub)
+					return res, err
 				}
 				hook = &stop
 			}
@@ -853,43 +915,53 @@ func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
 			if _, restore := epMarkerMatches(out, pub, a); !restore {
 				t.Fatal("no restore marker")
 			}
-			was, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
+			if c.bare {
+				mustWrite(t, out+".pending", epMarker(pub, a, true))
 			}
+			if c.noFile && !strings.HasSuffix(string(mustRead(t, out+".pending")), "\nrestore none\n") {
+				t.Errorf("marker %q", mustRead(t, out+".pending"))
+			}
+			was := mustRead(t, out)
 			var rev uint64
-			if c.signed {
+			if c.stopped != beforeRecord {
 				rev = h.issueRevision(pub)
 			}
 			baks := bakFiles(t, out)
+			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
 			if so, se, code := h.run(append(slices.Clone(args), "--dry-run")...); code != 0 {
 				t.Fatalf("dry run: %d %q %q", code, so, se)
 			}
-			if got := bakFiles(t, out); !slices.Equal(got, baks) {
-				t.Errorf("the dry run made a backup: %v", got)
+			if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+				t.Errorf("the dry run changed:\n%s\nwas:\n%s", got, before)
 			}
 			so, se, code := h.run(args...)
 			if code != 0 || strings.Contains(so, "no longer work") || !gone(t, out+".pending") {
 				t.Fatalf("rerun: %d %q %q", code, so, se)
 			}
-			got, err := os.ReadFile(out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if c.signed {
+			got := mustRead(t, out)
+			if c.stopped == afterFile && !c.bare { // the file is the stopped run's own
 				if r := h.issueRevision(pub); r != rev || !bytes.Equal(got, was) {
 					t.Errorf("signed again: record %d, was %d", r, rev)
 				}
-				if got := bakFiles(t, out); !slices.Equal(got, baks) {
-					t.Errorf("the rerun made a backup: %v, was %v", got, baks)
+				if got := bakFiles(t, out); !slices.Equal(got, baks) || strings.Contains(se, "backed up") {
+					t.Errorf("the rerun made a backup: %v, was %v, %q", got, baks, se)
 				}
 				return
 			}
-			// The file from before is kept beside the new one, and said (ADR 0304).
-			if got := bakFiles(t, out); len(baks) != 0 || len(got) != 1 || !bytes.Equal(mustRead(t, got[0]), was) {
-				t.Errorf("backups: %v, before the rerun %v", got, baks)
-			} else if !strings.Contains(flat(se), flat("backed up "+out+" to "+got[0])) {
+			// The file from before is kept beside the new one, and said (ADR 0304, ADR 0307). A run stopped after it wrote the
+			// file had made a backup of its own.
+			want := 0
+			if c.stopped == afterFile {
+				want = 1
+			}
+			made := slices.DeleteFunc(bakFiles(t, out), func(p string) bool { return slices.Contains(baks, p) })
+			if len(baks) != want || len(made) != 1 || !bytes.Equal(mustRead(t, made[0]), was) {
+				t.Errorf("new backups: %v, before the rerun %v", made, baks)
+			} else if !strings.Contains(flat(se), flat("backed up "+out+" to "+made[0])) {
 				t.Errorf("the backup is not said: %q", se)
+			}
+			if c.stopped != beforeRecord && h.issueRevision(pub) <= rev {
+				t.Error("nothing more was recorded")
 			}
 			uc := userJWTOf(t, out)
 			rec, ok := h.issued()[pub]
@@ -903,6 +975,109 @@ func TestEndpointReissueStoppedRestoreRecordsTheKey(t *testing.T) {
 				t.Errorf("revoked %+v", *calls)
 			}
 		})
+	}
+}
+
+// A restore that cannot read the file at --out to name it in its marker changes nothing.
+func TestEndpointReissueRestoreUnreadableFile(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a, out := ad("sr-unread"), filepath.Join(t.TempDir(), "x.join")
+	pub, file, _ := epKey(t, t.TempDir(), "k")
+	if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
+		t.Fatalf("create: %d %q %q", code, so, se)
+	}
+	h.deleteIssued(pub)
+	epBeforeMarkerWrite = func() { // a directory cannot be read as a file, also not by root
+		mustMove(t, out, out+".moved")
+		if err := os.Mkdir(out, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { epBeforeMarkerWrite = nil })
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", file)
+	said := flat(se)
+	if code != 1 || so != "" || !strings.Contains(said, "cannot record the rotation in") ||
+		!strings.Contains(said, "nothing was changed") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if _, found := h.issued()[pub]; found || !gone(t, out+".pending") {
+		t.Error("something was written")
+	}
+}
+
+// What is a rotation marker, and which of them marks a restore.
+func TestEndpointMarkerForms(t *testing.T) {
+	a := ad("marker")
+	pub, _, _ := epKey(t, t.TempDir(), "k")
+	out := filepath.Join(t.TempDir(), "x.join")
+	base, sum := string(epMarker(pub, a, false)), strings.Repeat("0a", 32)
+	for _, c := range []struct {
+		third       string
+		ok, restore bool
+		saw         string
+	}{
+		{third: "", ok: true},
+		{third: "restore\n", ok: true, restore: true},
+		{third: "restore none\n", ok: true, restore: true, saw: "none"},
+		{third: "restore " + sum + "\n", ok: true, restore: true, saw: sum},
+		{third: "restore"},
+		{third: "restore \n"},
+		{third: "restore none"},
+		{third: "restore  none\n"},
+		{third: "restore " + sum[1:] + "\n"},
+		{third: "restore " + sum + "0\n"},
+		{third: "restore " + strings.ToUpper(sum) + "\n"},
+		{third: "restore none\nrestore\n"},
+		{third: "restored\n"},
+		{third: "\n"},
+	} {
+		mustWrite(t, out+".pending", []byte(base+c.third))
+		ok, restore, saw := epMarkerFor(out, pub, a)
+		if ok != c.ok || restore != c.restore || saw != c.saw {
+			t.Errorf("%q: ok %v, restore %v, saw %q", c.third, ok, restore, saw)
+		}
+		// Who reads the key and the address from it takes the same files for markers.
+		if p, at, is := epReadMarker(out + ".pending"); is != c.ok || is && (p != pub || at != a) {
+			t.Errorf("%q: read as %q %v %v", c.third, p, at, is)
+		}
+	}
+}
+
+// Another run takes the last room after this run has cancelled an earlier key: the refusal says what was cancelled,
+// not that nothing was changed (#3158).
+func TestEndpointReissueNoRoomAfterACancelledKey(t *testing.T) {
+	w := newAgainWorld(t)
+	args, _, old, creds := stoppedReissue(t, w, true)
+	cur, a := w.key(againAlice), againAddr(t, againAlice)
+	record := func() {
+		t.Helper()
+		hourAgo := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		if err := w.adm.RecordIssued(w.ctx, store.Issued{PublicKey: cur, Address: a.Flat(), Owner: "acme",
+			Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeRotation, IssuedAt: hourAgo}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range store.IssuedMinHistory - 3 { // the reissue wrote the first; room for one more
+		record()
+	}
+	unmarkIssued(t, w.js)
+	w.setRevocation(old, 0)
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev })
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		record()
+		return prev(ctx, d, a, pub)
+	}
+	r := w.run(args...)
+	did := "; this run cancelled an earlier key of " + againAlice + " again: a server still accepted it"
+	said := flat(r.errs)
+	if r.code != 1 || !strings.Contains(said, "has no room for another entry") || !strings.Contains(said, flat(did)) ||
+		strings.Contains(said, "nothing was changed") {
+		t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+	}
+	if w.accepts(creds) || w.key(againAlice) != cur {
+		t.Error("the earlier key must be cancelled and the endpoint keep its key")
 	}
 }
 

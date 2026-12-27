@@ -557,12 +557,12 @@ func TestResolveVersion(t *testing.T) {
 	}
 }
 
-// A release build stamps the version by ldflag: the binary prints it, and the SAP service version (endpoint.Version)
+// A release build stamps the version by ldflag: the binary prints it, and the SAP service version (version.Version)
 // is the same string, resolved before any command runs.
 func TestBuiltBinaryPrintsTheReleaseVersion(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "mash")
 	build := exec.Command("go", "build", "-o", bin,
-		"-ldflags", "-X github.com/bogworks/mash/internal/endpoint.Version=7.8.9 -X main.commit=abc1234", ".")
+		"-ldflags", "-X github.com/bogworks/mash/internal/version.Version=7.8.9 -X main.commit=abc1234", ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}

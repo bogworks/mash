@@ -60,6 +60,7 @@ type Received struct {
 type receiveEntry struct {
 	msg  jetstream.Msg // the newest delivery, until done
 	p    pending       // the mail, until done
+	at   time.Time     // when the stream stored it
 	done bool
 }
 
@@ -74,11 +75,14 @@ type Receiver struct {
 	ctx    context.Context // ends with Stop
 	cancel context.CancelFunc
 	freed  chan struct{} // the name was found free
+	remade chan struct{} // a delivery showed that the stream was made anew
 	quit   chan struct{}
 	exited chan struct{} // closed when run has returned
 	wg     sync.WaitGroup
 	stop   sync.Once
 	told   atomic.Bool // that the consumer cannot be read was logged
+	// identity is that of the stream received from (streamIdentity).
+	identity string
 
 	// Read once at the start, so that tests may change the package variables.
 	working, try, retry, tidy time.Duration
@@ -124,13 +128,18 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		return nil, notHeld
 	}
 	stream := e.ident.InboxStream()
+	st, err := e.js.Stream(ctx, stream) // before the consumer: one made anew in between is then found in step
+	if err != nil {
+		return nil, fmt.Errorf("mash: inbox stream: %w", err)
+	}
 	cons, err := e.js.Consumer(ctx, stream, store.Consumer)
 	if err != nil {
 		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
 	}
 	ci := cons.CachedInfo()
 	r := &Receiver{e: e, stream: stream, cons: cons, loss: lease, renew: renew,
-		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
+		freed: make(chan struct{}, 1), remade: make(chan struct{}, 1), identity: streamIdentity(st.CachedInfo()),
+		quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
 		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, changed: make(chan struct{}),
 		seen: newSeenSet(e.dupWindow()),
@@ -213,6 +222,9 @@ func (r *Receiver) run() {
 			}
 		case <-r.freed:
 			r.endPull()
+		case <-r.remade:
+			r.endPull() // first: what giveUp hands back is not pulled again
+			r.giveUp()
 		case <-closed:
 			ended := r.ending
 			r.mu.Lock()
@@ -283,6 +295,18 @@ func (r *Receiver) step() {
 	}
 	r.mu.Lock()
 	anew := !ci.Created.Equal(r.created)
+	r.mu.Unlock()
+	if anew { // the stream too? Its sequences would start again, and new mail pass for mail that is done.
+		st, err := e.js.Stream(ctx, r.stream)
+		if err != nil {
+			return // nothing is noted: the next tick asks again
+		}
+		if streamIdentity(st.CachedInfo()) != r.identity {
+			r.giveUp()
+			return
+		}
+	}
+	r.mu.Lock()
 	differs := anew || ci.Delivered.Consumer != r.top || r.gap != 0
 	if !free {
 		// Held since the last look: whatever was delivered and did not arrive was not another's.
@@ -549,13 +573,24 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 			return false
 		}
 		if en := r.list[meta.Sequence.Stream]; en != nil {
+			if !meta.Timestamp.Equal(en.at) { // the stream was made anew: another mail has this sequence now
+				r.err = &LeaseLostError{Key: e.key} // at once: nothing is taken or confirmed any more
+				r.wakeLocked()
+				r.mu.Unlock()
+				_ = m.Nak()
+				select { // giveUp waits, so not here: run does it
+				case r.remade <- struct{}{}:
+				default:
+				}
+				return false
+			}
 			done := en.done
 			if !done {
 				en.msg = m
 			}
 			r.mu.Unlock()
-			if done && e.mayAck(pending{}) {
-				_ = m.Ack()
+			if done {
+				r.ackDone(pending{}, m)
 			}
 			return false
 		}
@@ -588,7 +623,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		_ = m.Nak()
 		return false
 	}
-	en := &receiveEntry{msg: m, p: p}
+	en := &receiveEntry{msg: m, p: p, at: p.mail.At}
 	r.list[p.mail.Seq] = en
 	r.waitLocked(en)
 	r.open++
@@ -643,6 +678,19 @@ func (r *Receiver) nameHeld(ctx context.Context) bool {
 	return false
 }
 
+// ackDone acknowledges a delivery of mail that is done with, unless r has ended or its lease is no longer the one held.
+func (r *Receiver) ackDone(p pending, m interface{ Ack() error }) {
+	if !r.e.mayAck(p) {
+		return
+	}
+	r.mu.Lock()
+	ended := r.failedLocked() != nil
+	r.mu.Unlock()
+	if _, _, _, ok := r.startedFor(); ok && !ended {
+		_ = m.Ack()
+	}
+}
+
 // take hands out the oldest waiting mail. With none it is nil; blocked: mail waits, but the name is not confirmed held.
 func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err error) {
 	for {
@@ -675,14 +723,12 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 			go func() { // the log line first, then the ack; the caller does not wait for a log that blocks
 				defer r.wg.Done()
 				_ = r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
-				if r.e.mayAck(p) {
-					_ = p.msg.Ack()
-				}
+				r.ackDone(p, p.msg)
 			}()
 			continue
 		}
 		r.seen.mark(p)
-		m = &Received{Mail: p.mail, Subject: p.msg.Subject(), Sender: p.msg.Headers().Get(sap.HeaderName), r: r, en: en}
+		m = &Received{Mail: p.mail, Subject: en.msg.Subject(), Sender: en.msg.Headers().Get(sap.HeaderName), r: r, en: en}
 		if user, nonce, ok := strings.Cut(p.key, "\x00"); ok {
 			m.PublicKey, m.Nonce = user, nonce
 		}
@@ -811,7 +857,8 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		switch {
 		case lost != nil:
 			return nil, lost
-		case len(got) > 0:
+		case len(got) > 0: // mail that was sent again may have been taken after newer mail
+			slices.SortFunc(got, func(a, b *Received) int { return cmp.Compare(a.Mail.Seq, b.Mail.Seq) })
 			return got, nil
 		}
 		return nil, err

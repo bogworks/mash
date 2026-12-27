@@ -444,7 +444,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers;\n  it may still work on the others\n  tls://a:1  revoked") {
 		t.Errorf("headline: %q", se)
 	}
-	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
+	if !strings.Contains(unkept(se), "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
 		t.Errorf("rows or hint not as written:\n%s", se)
 	}
 	if !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) || strings.Contains(se, "--yes") {
@@ -496,7 +496,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key\nhint: mashctl endpoint reissue ",
 	} {
-		if !strings.Contains(se, want) {
+		if !strings.Contains(unkept(se), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
@@ -692,7 +692,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 		t.Errorf("want the headline %q in:\n%s", want, se)
 	}
 	for _, l := range lines {
-		if strings.HasPrefix(l, "  mashctl ") { // the command to type stands whole on a line of its own
+		if strings.HasPrefix(l, "  mashctl ") || strings.HasSuffix(l, ".pending") { // a command and a path stand whole
 			continue
 		}
 		if n := utf8.RuneCountInString(l); n > 80 {
@@ -906,6 +906,57 @@ func TestReissueUnderPolicyWithoutRotationCancelsALostEarlierKey(t *testing.T) {
 	}
 	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{firstPub}) || len(*calls) != 0 {
 		t.Errorf("writes %v, ordinary revocations %v; want one write of %s", fake.writes, *calls, firstPub)
+	}
+}
+
+// Under a policy too, a refusal for want of room after the write that cancelled an earlier key says so (#3158).
+func TestReissueUnderPolicyNoRoomAfterACancelledKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "lost")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("lost")
+	secondPub, secondFile, _ := epKey(t, dir, "second")
+	join := filepath.Join(dir, "second.join")
+	args := []string{"endpoint", "reissue", a.String(), "--out", join, "--public-key", secondFile}
+	if out, se, code := s.run(args...); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	// The run was stopped after the directory moved to the new key and before the join file was written.
+	if err := os.Rename(join, join+".done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(join+".pending", epMarker(secondPub, a, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for s.issuedHistory0(secondPub) < store.IssuedMinHistory-2 {
+		s.recordAt(a, secondPub, time.Now().Add(-time.Hour))
+	}
+	s.unmarkIssuedStream()
+	fake.writes = nil
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == secondPub {
+			return apply.KeyRevocationTimes{}, nil
+		}
+		return lost(p)
+	})
+	prev := enrollReissue
+	t.Cleanup(func() { enrollReissue = prev })
+	enrollReissue = func(ctx context.Context, d enroll.Deps, a sap.Address, pub string) (enroll.Result, error) {
+		s.recordAt(a, pub, time.Now().Add(-time.Hour))
+		return prev(ctx, d, a, pub)
+	}
+	out, se, code := s.run(args...)
+	did := "; this run cancelled an earlier key of " + a.String() + " again: a server still accepted it"
+	said := flat(se)
+	if code != 1 || out != "" || !strings.Contains(said, "has no room for another entry") ||
+		!strings.Contains(said, flat(did)) ||
+		strings.Contains(said, "nothing was changed") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{firstPub}) {
+		t.Errorf("writes %v, want one of %s", fake.writes, firstPub)
 	}
 }
 

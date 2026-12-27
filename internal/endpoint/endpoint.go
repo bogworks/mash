@@ -224,8 +224,8 @@ type Endpoint struct {
 }
 
 // deliveryState is the Endpoint's state of hook delivery: the spool, the wakes and the hook state. It is the part that is
-// to move to internal/delivery (ADR 0302). Its zero value is ready but for spoolReq and chanKick, which OpenClientWith
-// makes. It holds mutexes and atomics: never copy it.
+// to move to internal/delivery (ADR 0302). Its zero value is ready but for spoolReq, which OpenClientWith
+// makes, and rec, which it inits. It holds mutexes and atomics: never copy it.
 type deliveryState struct {
 	// The hook hand-over (hook.go): nil until SetSpool; since is when this session began, so only a hook run in this
 	// session switches delivery to the spool.
@@ -245,15 +245,8 @@ type deliveryState struct {
 	// hl is the hookless detector's state (delivery/hookless.go), guarded by its own mutex: tool calls and the read tool reach
 	// it from other goroutines than Run's.
 	hl delivery.HooklessDetector
-	// hookRecorded is what RecordHookState last wrote (hookstate.go), without its time.
-	hookRecorded atomic.Pointer[string]
-
-	// chanSnap is how many mail wakes serve has written to its client and when the last was, as one snapshot
-	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
-	// record write has been logged and none has succeeded since.
-	chanSnap      atomic.Pointer[chanWrites]
-	chanKick      chan struct{}
-	recFailLogged atomic.Bool
+	// rec writes the session record and counts the mail wakes (delivery/recorder.go).
+	rec delivery.Recorder
 
 	// wakeStart is when serve took the spool; lastWake when any wake (idle, urgent or backlog) last woke the session (zero: never). Neither
 	// survives a restart (hook.go, wakeBacklog).
@@ -629,8 +622,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		log: elog, noRecords: opts.NoRecords, instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook, down: down,
 		plainLog: plain, failBeforeAck: opts.BeforeAck, s5: newS5Hooks(opts.VerifyDiscovery), endDiscovery: opts.EndDiscoveryWithContext,
 		version: opts.Version, commit: opts.Commit,
-		delivery: deliveryState{spoolReq: make(chan spoolBind), chanKick: make(chan struct{}, 1)},
+		delivery: deliveryState{spoolReq: make(chan spoolBind)},
 		dir:      map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
+	e.delivery.rec.Init()
 	if opts.Presence {
 		// Asked before anything else, so the answers arrive while the rest of the open is under way.
 		e.pre.probe = e.startPresence()

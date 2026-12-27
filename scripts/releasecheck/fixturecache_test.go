@@ -68,8 +68,8 @@ func fixtureKey(t *testing.T, path, comment string) {
 }
 
 // buildKey is everything a target build depends on: the gate (and ourBuilds) build only a clean tree at commit
-// (release.CheckSource), so the commit stands for the source.
-type buildKey struct{ commit, goos, goarch, version, program, toolchain string }
+// (release.CheckSource), so the commit stands for the source. flags are the linker flags the build really gets.
+type buildKey struct{ commit, goos, goarch, version, program, toolchain, flags string }
 
 var (
 	buildsMu sync.Mutex
@@ -80,12 +80,17 @@ var (
 // wait for it.
 var buildLocks sync.Map
 
-func targetKey(out, goos, goarch, version, commit string) buildKey {
+func targetKey(src, out, goos, goarch, version, commit string) (buildKey, error) {
 	k := buildKey{commit: commit, goos: goos, goarch: goarch, version: version, program: filepath.Base(out)}
+	flags, err := release.SourceBuildFlags(src, version, commit)
+	if err != nil {
+		return k, err
+	}
+	k.flags = strings.Join(flags, " ")
 	env := release.BuildEnv(nil, goos, goarch)
 	i := slices.IndexFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GOTOOLCHAIN=") })
 	k.toolchain = env[i]
-	return k
+	return k, nil
 }
 
 // cachedBuild writes the earlier build for k to out, as its own file, and returns its hash; false when there is none.
@@ -111,7 +116,10 @@ func cachedBuild(k buildKey, out string) (string, bool, error) {
 // A test of the gate's own target builds calls realBuilds.
 func memoBuild(ctx context.Context, src, out, goos, goarch, version, commit string) (string, error) {
 	host := goos == "" && goarch == ""
-	k := targetKey(out, goos, goarch, version, commit)
+	k, err := targetKey(src, out, goos, goarch, version, commit)
+	if err != nil {
+		return "", err
+	}
 	if !host {
 		l, _ := buildLocks.LoadOrStore(k, &sync.Mutex{})
 		mu := l.(*sync.Mutex)

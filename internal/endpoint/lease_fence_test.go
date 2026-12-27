@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -392,36 +393,86 @@ func TestAwaitTakeoverLeaseLost(t *testing.T) {
 }
 
 // The sequence serve.go follows after a takeover: the SAP service is registered after AwaitTakeover, so a live prompt
-// sent inside the grace has no responder and one sent after it reaches onPrompt.
+// sent inside the grace has no responder and one sent after it reaches onPrompt. A host slow enough to send the early
+// prompt after the grace has tested nothing: that attempt is run again on a fresh pair.
 func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
+	const attempts = 5
+	for i := 1; i <= attempts; i++ {
+		tested := false
+		if !t.Run(fmt.Sprintf("attempt %d", i), func(t *testing.T) { tested = promptDuringGrace(t) }) || tested {
+			return
+		}
+	}
+	t.Fatalf("the grace was not tested: the early prompt was sent too late in all %d attempts", attempts)
+}
+
+// promptDuringGrace takes over once and sends a prompt early and one late. It reports whether the early one was sent
+// soon enough to be held to the grace.
+func promptDuringGrace(t *testing.T) (tested bool) {
+	t.Helper()
+	const grace = 600 * time.Millisecond
 	f := newFixture(t, "a", "snd")
-	_, second, _ := takeoverPair(t, f, "a", 600*time.Millisecond)
+	// Opened before the takeover: on a loaded host opening it can take longer than the grace.
+	snd := f.client(t, "snd")
+	_, second, _ := takeoverPair(t, f, "a", grace)
+	if second.graceUntil.IsZero() {
+		t.Fatal("no grace after a takeover from a live holder")
+	}
+	// The grace runs from after the takeover's lease write, so it ends at least grace after the server stored that. (A
+	// time taken before the second Open is too loose a bound: Open can take longer than what a short grace is missing.)
+	taken, err := second.leaseKV.Get(context.Background(), second.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taken.Revision() != second.leaseRev.Load() {
+		t.Fatalf("lease revision %d, the takeover's is %d", taken.Revision(), second.leaseRev.Load())
+	}
+	if d := second.graceUntil.Sub(taken.Created()); d < grace {
+		t.Fatalf("the grace ends %v after the takeover's lease write, want at least %v", d, grace)
+	}
+	// A prompt sent later than this is not held to the grace: the publish follows the clock read, so leave it room.
+	graceUntil := second.graceUntil
+	inside := graceUntil.Add(-100 * time.Millisecond)
 	got := make(chan PromptEvent, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan struct{})
+	var awaited time.Time // when AwaitTakeover returned nil; read after started is closed
 	go func() {
 		defer close(started)
 		if second.AwaitTakeover(ctx) == nil {
+			awaited = time.Now()
 			_ = second.StartService(ctx, func(p PromptEvent) {
 				got <- p
 				_ = second.Reply(p.RequestID, "ok", true)
 			})
 		}
 	}()
-	snd := f.client(t, "snd")
 	var out bytes.Buffer
 	short, c2 := context.WithTimeout(ctx, 2*time.Second)
 	defer c2()
-	if err := Prompt(short, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "early", &out); err == nil {
-		t.Fatal("a prompt inside the grace was answered")
-	}
-	select {
-	case p := <-got:
-		t.Fatalf("delivered inside the grace: %+v", p)
+	sent := time.Now()
+	err = Prompt(short, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "early", &out)
+	switch {
+	case !sent.Before(inside):
+		t.Logf("the early prompt was sent too late (%v before the grace's end): the grace was not tested", second.graceUntil.Sub(sent))
+		if err == nil {
+			<-got // rightly delivered; take it so the late prompt is the next one
+		}
+	case !errors.Is(err, nats.ErrNoResponders):
+		t.Fatalf("a prompt inside the grace: error %v, want %v", err, nats.ErrNoResponders)
 	default:
+		select {
+		case p := <-got:
+			t.Fatalf("delivered inside the grace: %+v", p)
+		default:
+		}
 	}
 	<-started
+	if !awaited.IsZero() && awaited.Before(graceUntil) {
+		t.Fatalf("AwaitTakeover returned %v before the grace's end", graceUntil.Sub(awaited))
+	}
+	tested = sent.Before(inside)
 	out.Reset()
 	if err := Prompt(ctx, snd.Conn(), snd.Identity(), tkey("snd"), mustSubj(taddr("a")).Prompt, "late", &out); err != nil {
 		t.Fatal(err)
@@ -429,6 +480,7 @@ func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
 	if p := <-got; p.Text != "late" {
 		t.Fatalf("got %+v", p)
 	}
+	return tested
 }
 
 // The takeover line names the address in its dotted form, this session's earlier serve as the subject, and whole seconds.

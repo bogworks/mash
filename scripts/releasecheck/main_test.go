@@ -87,10 +87,10 @@ func newFixture(t *testing.T) *fixture {
 	sumsKey := sharedSumsKey // TestMain set RELEASE_SIGNING_KEY to it: a t.Setenv here would bar t.Parallel
 	write(t, repo, signersPath, "release "+sumsKey.pub+"\n")
 	write(t, repo, "go.mod", "module github.com/bogworks/mash\n\ngo 1.27\n")
-	write(t, repo, "internal/endpoint/v.go", "package endpoint\n\nvar Version = \"0.0.0-dev\"\n")
-	write(t, repo, "cmd/mash/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nvar commit string\n\nfunc main() { fmt.Printf(\"mash v%s (%s)\\n\", endpoint.Version, commit[:7]) }\n")
-	write(t, repo, "cmd/mashctl/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nfunc main() { fmt.Printf(\"mashctl %s\\n\", endpoint.Version) }\n")
-	write(t, repo, "cmd/mash-mail/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nfunc main() { fmt.Printf(\"mash-mail %s\\n\", endpoint.Version) }\n")
+	write(t, repo, "internal/version/v.go", "package version\n\nvar Version = \"0.0.0-dev\"\n")
+	write(t, repo, "cmd/mash/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/version\"\n)\n\nvar commit string\n\nfunc main() { fmt.Printf(\"mash v%s (%s)\\n\", version.Version, commit[:7]) }\n")
+	write(t, repo, "cmd/mashctl/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/version\"\n)\n\nfunc main() { fmt.Printf(\"mashctl %s\\n\", version.Version) }\n")
+	write(t, repo, "cmd/mash-mail/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/version\"\n)\n\nfunc main() { fmt.Printf(\"mash-mail %s\\n\", version.Version) }\n")
 	write(t, repo, "plugin/.claude-plugin/plugin.json", "{\"name\": \"mash\", \"version\": \"0.1.0\"}\n")
 	write(t, repo, release.PluginHooks, hardenedHooks)
 	write(t, repo, renderContractPath, "contract v1\n")
@@ -268,7 +268,11 @@ func (f *fixture) ourBuilds() map[release.Binary]string {
 	h := map[release.Binary]string{}
 	for _, tg := range release.Binaries() {
 		out := filepath.Join(f.t.TempDir(), tg.Program)
-		sum, ok, err := cachedBuild(targetKey(out, tg.GOOS, tg.GOARCH, f.o.Version, f.x), out)
+		k, err := targetKey(f.repo, out, tg.GOOS, tg.GOARCH, f.o.Version, f.x)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		sum, ok, err := cachedBuild(k, out)
 		if err != nil {
 			f.t.Fatal(err)
 		}

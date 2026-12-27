@@ -266,7 +266,7 @@ func TestCloseWaitsForAConfirm(t *testing.T) {
 }
 
 // A DoubleAck that ignores its context holds Close up for ackTimeout and no longer. ackTimeout is long enough here that
-// a Close that waited a shorter time of its own would be seen; a load on the host only makes Close later.
+// a Close that waited a shorter time of its own would be seen. The upper bound leaves 5 s for a loaded host.
 func TestCloseDoesNotWaitForAStuckConfirm(t *testing.T) {
 	setVar(t, &ackTimeout, 3*time.Second)
 	e := confirmBlocked(t, context.Background())
@@ -274,6 +274,8 @@ func TestCloseDoesNotWaitForAStuckConfirm(t *testing.T) {
 	awaitClose(t, closing(e))
 	if d := time.Since(start); d < ackTimeout {
 		t.Fatalf("Close took %v, want at least %v", d, ackTimeout)
+	} else if d > ackTimeout+5*time.Second {
+		t.Fatalf("Close took %v, want at most %v", d, ackTimeout+5*time.Second)
 	}
 }
 
@@ -318,6 +320,10 @@ func TestCloseStopsWaitingWhenTheConfirmContextEnds(t *testing.T) {
 		t.Fatal("Close returned before the Confirm's context ended")
 	case <-time.After(3 * time.Second):
 	}
+	start := time.Now()
 	cancel()
 	awaitClose(t, closed)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Close took %v after the Confirm's context ended, want at most 5s", d)
+	}
 }

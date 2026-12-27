@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +13,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -63,8 +67,8 @@ var epLockWait = 10 * time.Second
 // errEpOldLock is returned by epLock when a directory is at the lock path: a lock left or held by an older mash.
 var errEpOldLock = errors.New("lock is a directory")
 
-// epLockPath is the lock of the output at outPath: the file beside the endpoint's creds path, else, with no config
-// directory, beside the output file.
+// epLockPath is the lock of the creds file of addr, which renew takes too; with no config directory it is the file
+// beside the output.
 func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
 	if cp, err := credsFileFor(cfg, addr); err == nil {
 		return cp + ".lock"
@@ -72,30 +76,215 @@ func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
 	return outPath + ".lock"
 }
 
-// epBusyDetail is the reissue_busy refusal text of reissue.
-func epBusyDetail(addr sap.Address, lockPath string, oldDir bool) string {
-	return epHeldDetail("another reissue of "+addr.String(), "no reissue is running", lockPath, oldDir)
+// epOutLockPath is the lock of the output at outPath: a file in the locks folder of the config directory, named by a
+// hash of the output's absolute path with the symlinks of its folder resolved, so that no file is made beside the
+// output and two spellings of one path share a lock. With no config directory it is <outPath>.lock.
+func epOutLockPath(cfg config.Config, outPath string) string {
+	if cfg.Dir == "" {
+		return outPath + ".lock"
+	}
+	dir, base := filepath.Split(outPath)
+	if !filepath.IsAbs(dir) {
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir // not Join: ".." after a symlink is resolved, not cut
+		}
+	}
+	sum := sha256.Sum256([]byte(filepath.Join(epRealDir(dir), base)))
+	return filepath.Join(cfg.Dir, "locks", hex.EncodeToString(sum[:])+".lock")
 }
 
-// epHeldDetail says that the lock is held: by names the holder, idle the condition for removing an older mash's
-// directory. The info line in the lock file is read for the message only.
-func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
-	if oldDir {
-		return fmt.Sprintf("%s holds the lock, or an older mash left the directory %s; if %s, remove it once", by, lockPath, idle)
+// epRealDir is dir with its symlinks resolved. The part of it that does not exist yet is kept as written.
+func epRealDir(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
 	}
-	head := by + " holds the lock"
-	if b, err := os.ReadFile(lockPath); err == nil {
-		f := map[string]string{}
-		for _, kv := range strings.Fields(string(b)) {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				f[k] = v
+	parent, name := filepath.Split(strings.TrimRight(dir, string(filepath.Separator)))
+	if parent == "" || parent == dir {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(epRealDir(parent), name)
+}
+
+// epLockOutputs takes the locks of a run that writes outPath for addr: the lock of the creds file of the address, then
+// the lock of the output. create and reissue take both, so two of their runs on one file meet on one lock. renew takes
+// only the creds lock of its own endpoint, so a run whose --out is another endpoint's own creds file does not meet that
+// endpoint's renew. One file is locked once: two locks of one file block each other. Nothing is written into a lock
+// file. The order is these two, then the name and key locks.
+func epLockOutputs(cfg config.Config, addr sap.Address, outPath string) (unlock func(), err error) {
+	var held []func()
+	unlock = func() {
+		for _, u := range slices.Backward(held) {
+			u()
+		}
+	}
+	var first os.FileInfo
+	for _, p := range []string{epLockPath(cfg, addr, outPath), epOutLockPath(cfg, outPath)} {
+		if fi, err := os.Stat(p); err == nil && first != nil && os.SameFile(first, fi) {
+			continue
+		}
+		var u func()
+		lerr := epPrepDir(filepath.Dir(p))
+		if lerr == nil {
+			u, lerr = ctlkeys.LockFile(p, epLockWait)
+		}
+		if lerr != nil {
+			unlock()
+			switch {
+			case errors.Is(lerr, syscall.EISDIR):
+				return nil, epOldLockFail(p)
+			case errors.Is(lerr, ctlkeys.ErrLockBusy):
+				return nil, pathFail("another run is writing %s; run this again later", "another run is writing this file; run this again later:", outPath)
+			}
+			return nil, cliframe.Failf("cannot take the lock %s: %s; nothing was changed", p, strings.TrimPrefix(lerr.Error(), "mashctl: ")).WithWrap()
+		}
+		held = append(held, u)
+		first, _ = os.Stat(p)
+	}
+	return unlock, nil
+}
+
+// epOldLockFail is the refusal of create and reissue for the directory lock of an earlier mash at lockPath.
+func epOldLockFail(lockPath string) error {
+	return pathFail("another run is writing, or an older mash left the directory %s; if no run is going, remove it once",
+		"another run is writing, or an older mash left a lock directory; if no run is going, remove it once:", lockPath)
+}
+
+// epStagedRevoked is the refusal for the staged key at pending that was revoked. The file is kept, and the hint moves it
+// aside and runs the same command (again).
+func epStagedRevoked(pending, again string) error {
+	return pathFail("the staged key %s was revoked; it was kept: move it aside and run again",
+		"the staged key was revoked; it was kept: move it aside and run again:", pending).WithHint(epAsideHint(pending, again))
+}
+
+// epOthersFile reports whether <out>.pending is there and is not the marker of a rotation of addr to pub.
+func epOthersFile(outPath string, addr sap.Address, pub string) bool {
+	if _, err := os.Lstat(outPath + ".pending"); err != nil {
+		return false
+	}
+	ok, _ := epMarkerMatches(outPath, pub, addr)
+	return !ok
+}
+
+// epOthersPending is the refusal of a create or reissue with --public-key beside a <out>.pending that is not the marker
+// of this rotation, or nil. A staged key is finished by a reissue that makes its own key (reissueOut), with a file at the
+// output path moved aside first. A marker holds no secret, and only the public key file of its run finishes it: it is
+// moved aside, and the same command (again) runs.
+// A create passes keyOf, the directory's user key of an address (a reissue passes nil): with no endpoint a staged key
+// is moved aside, and a marker whose key the directory names is left for its reissue, which is the hint.
+func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, keyOf func(sap.Address) (string, error)) error {
+	if !epOthersFile(outPath, addr, pub) {
+		return nil
+	}
+	pending := outPath + ".pending"
+	refusal := func(hint string) error {
+		return pathFail("%s is another run's staged key or marker; it was kept and nothing was changed",
+			"another run's staged file: it was kept and nothing was changed", pending).WithHint(hint)
+	}
+	unread := func(err error) error {
+		return cliframe.Failf("%s; nothing was changed", admin.RewordUnavailable(err.Error())).WithWrap().WithHint(again)
+	}
+	aside := epAsideHint(pending, again)
+	if staged := epStagedPub(pending); staged != "" {
+		if keyOf != nil {
+			switch key, err := keyOf(addr); {
+			case err != nil:
+				return unread(err)
+			case key == "":
+				return refusal(aside)
 			}
 		}
-		if f["pid"] != "" && f["host"] != "" {
-			head += fmt.Sprintf(" (pid %s on %s)", f["pid"], f["host"])
+		if _, err := os.Lstat(outPath); err == nil && !epOutHolds(outPath, addr, true, staged) {
+			return refusal(epAsideHint(outPath, reissueOut))
+		}
+		return refusal(reissueOut)
+	}
+	mpub, maddr, ok := epReadMarker(pending)
+	if !ok || keyOf == nil {
+		return refusal(aside)
+	}
+	key, err := keyOf(maddr)
+	switch {
+	case err != nil:
+		return unread(err)
+	case key != mpub:
+		return refusal(aside)
+	}
+	// reissueOut names addr once; the public key file's name is not known.
+	finish := strings.Replace(reissueOut, " "+addr.String(), " "+maddr.String(), 1) + " --public-key PATH"
+	if _, err := os.Lstat(outPath); err == nil {
+		if _, _, ours := epMarkedJoin(outPath, mpub, maddr); !ours {
+			finish = epAsideHint(outPath, finish)
 		}
 	}
-	return head + "; the lock is released when that run ends or is killed; run this again later"
+	return pathFail("%s is the file of a stopped reissue, which that reissue finishes; nothing was changed",
+		"a stopped reissue's file, that reissue finishes it; nothing was changed:", pending).WithHint(finish)
+}
+
+// epReadMarker is the public key and the address the rotation marker at pending names; ok is false for any other file.
+func epReadMarker(pending string) (pub string, addr sap.Address, ok bool) {
+	if fi, err := os.Lstat(pending); err != nil || !fi.Mode().IsRegular() {
+		return "", addr, false
+	}
+	b, err := os.ReadFile(pending)
+	if err != nil {
+		return "", addr, false
+	}
+	defer clear(b)
+	lines := strings.Split(string(b), "\n")
+	if len(lines) < 3 || !nkeys.IsValidPublicUserKey(lines[0]) {
+		return "", addr, false
+	}
+	if addr, err = sap.ParseAddress(lines[1]); err != nil {
+		return "", addr, false
+	}
+	rest, named := bytes.CutPrefix(b, epMarker(lines[0], addr, false))
+	if !named || !epRestoreLine.Match(rest) {
+		return "", addr, false
+	}
+	return lines[0], addr, true
+}
+
+// epPendingLeft is the failure of a create or reissue (done says which) that wrote the output and could not remove
+// <out>.pending. It is no success: the next reissue would finish with the key left there instead of making a new one.
+// bak is where the file that was at the output path went, if one was moved.
+func epPendingLeft(addr sap.Address, done, outPath, bak string, err error) error {
+	pending := outPath + ".pending"
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err // the path is named already
+	}
+	return cliframe.Failf("endpoint %s was %s and %s was written, but %s could not be removed: %v%s",
+		addr, done, outPath, pending, err, oldFileNote(bak)).WithWrap().WithHint(epAsideHint(pending, ""))
+}
+
+// epAtRemove is a test seam called right before epRemovePending removes the file (removed false) and right after.
+var epAtRemove func(removed bool)
+
+// epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
+// pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
+// true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
+// superseded run, whose key is dead, the file of its key. Else the run made or resumes the file, and it goes once the
+// output, read back, holds the key. Every other run keeps it. The error is that of the removal: a run that succeeded
+// reports it (epPendingLeft), and a refused one names the file that is still there (epNoteKept).
+func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) error {
+	pending := outPath + ".pending"
+	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
+		return nil
+	}
+	if !drop && !epOutHolds(outPath, addr, join, pub) {
+		return nil
+	}
+	if epAtRemove != nil {
+		epAtRemove(false)
+	}
+	err := os.Remove(pending)
+	if epAtRemove != nil {
+		epAtRemove(true)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // epOutHolds reports whether the file at path holds a credential of the key pub for addr: the creds file, or with join
@@ -134,9 +323,14 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	if err != nil {
 		var bare *epBare
 		if errors.As(err, &bare) {
+			err = epNoteKept(err, t.outPath+".pending")
 			return epReport(stdout, stderr, err, in.json)
 		}
-		return cliframe.ReportFold(stdout, stderr, headlined(err, t.outPath, in.values["--public-key"]), in.json)
+		err = headlined(err, t.outPath, in.values["--public-key"])
+		if t.outPath != "" {
+			err = epNoteKept(err, t.outPath+".pending")
+		}
+		return cliframe.ReportFold(stdout, stderr, err, in.json)
 	}
 	epPrint(stdout, "reissue", t, res, g.Detail, in.json)
 	return 0
@@ -151,7 +345,14 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	}
 	cfg, outPath, pub := t.cfg, t.outPath, t.pub
 	servers := serverCount(cfg)
-	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
+	// A refusal that leaves <out>.pending behind says how to finish or clear it.
+	refuse := func(r *epRefusal) (epTarget, epResult, error) {
+		e := epErrOf(addr, r.Code, r.Detail)
+		if hint := epKeptHint(t, r.Code, ""); hint != "" {
+			e = e.WithHint(hint)
+		}
+		return t, epResult{}, e
+	}
 	// Whether a file is at the output path is noted here, before the lock: one that appears since is left alone.
 	_, atOut := os.Lstat(outPath)
 	outExisted := atOut == nil
@@ -163,7 +364,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if _, perr := os.Lstat(outPath + ".pending"); perr == nil {
 			outFree = nil
 			if !t.makeKey {
-				if _, ours := epMarkedJoin(outPath, pub, addr); !ours {
+				if _, _, ours := epMarkedJoin(outPath, pub, addr); !ours {
 					outFree = epPathFree
 				}
 			}
@@ -197,12 +398,17 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, outExisted: outExisted, again: t.again,
-		reissueCmd: t.reissue, show: in.cmd("mashctl endpoint show", addr.String())}
+		reissueCmd: t.reissue, reissueOut: t.reissueOut, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
+		if f.hint == "" && !f.again || f.code == "creds_mismatch" || f.code == "creds_unreadable" {
+			if hint := epKeptHint(t, f.code, ""); hint != "" {
+				e = e.WithHint(hint)
+			}
+		}
 		if f.code == "endpoint_missing" {
 			e = e.WithHint(in.cmd("mashctl endpoint list"))
 		}
@@ -301,7 +507,7 @@ func policyReissuedLine(name string, pr *policyReissued) string {
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address, and for
 // the restore case (the directory already named the key) a third line, so that the rerun of a stopped run knows that
-// nothing was cancelled.
+// nothing was cancelled. The third line also names the file that was at out (epSawFile); 0.6.6 wrote it without.
 func epMarker(pub string, addr sap.Address, restore bool) []byte {
 	m := pub + "\n" + addr.String() + "\n"
 	if restore {
@@ -310,58 +516,67 @@ func epMarker(pub string, addr sap.Address, restore bool) []byte {
 	return []byte(m)
 }
 
-// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
-func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
+// epSawFile is what a restore marker says about the file at path: its sha256, or "none" when there is no file.
+func epSawFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "none", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer clear(b)
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
+// epRestoreLine is what may follow the key and the address in a rotation marker.
+var epRestoreLine = regexp.MustCompile(`^(?:(restore)(?: (none|[0-9a-f]{64}))?\n)?$`)
+
+// epMarkerFor reports whether the marker file for outPath names pub and addr, whether it marks a restore, and what it
+// says of the file that was at outPath then (epSawFile), "" when it does not say.
+func epMarkerFor(outPath, pub string, addr sap.Address) (ok, restore bool, saw string) {
 	fi, err := os.Lstat(outPath + ".pending")
 	if err != nil || !fi.Mode().IsRegular() {
-		return false, false
+		return false, false, ""
 	}
 	b, err := os.ReadFile(outPath + ".pending")
 	if err != nil {
-		return false, false
+		return false, false, ""
 	}
-	restore = bytes.Equal(b, epMarker(pub, addr, true))
-	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
+	rest, named := bytes.CutPrefix(b, epMarker(pub, addr, false))
+	m := epRestoreLine.FindSubmatch(rest)
+	if !named || m == nil {
+		return false, false, ""
+	}
+	return true, len(m[1]) > 0, string(m[2])
+}
+
+// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
+func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
+	ok, restore, _ = epMarkerFor(outPath, pub, addr)
+	return ok, restore
 }
 
 // epMarkedJoin reports whether the file at outPath is the join file of an earlier run for the supplied key pub: the
-// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat.
-func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
+// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat. sum is
+// the sha256 of the file, as a restore marker writes it.
+func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, sum string, ok bool) {
 	if marked, _ := epMarkerMatches(outPath, pub, addr); !marked {
-		return 0, false
+		return 0, "", false
 	}
 	raw, err := os.ReadFile(outPath)
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	j, err := joinfile.Parse(raw)
 	if err != nil || j.Address != addr.String() {
-		return 0, false
+		return 0, "", false
 	}
 	uc, err := jwt.DecodeUserClaims(j.UserJWT)
 	if err != nil || uc.Subject != pub || uc.Name != addr.String() {
-		return 0, false
+		return 0, "", false
 	}
-	return uc.IssuedAt, true
-}
-
-// epIsMarker reports whether <outPath>.pending is a rotation marker of addr, to whatever key.
-func epIsMarker(outPath string, addr sap.Address) bool {
-	fi, err := os.Lstat(outPath + ".pending")
-	if err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	b, err := os.ReadFile(outPath + ".pending")
-	if err != nil {
-		return false
-	}
-	defer clear(b)
-	pub, _, _ := bytes.Cut(b, []byte("\n"))
-	if !nkeys.IsValidPublicUserKey(string(pub)) {
-		return false
-	}
-	ok, _ := epMarkerMatches(outPath, string(pub), addr)
-	return ok
+	return uc.IssuedAt, fmt.Sprintf("%x", sha256.Sum256(raw)), true
 }
 
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
@@ -478,6 +693,7 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
 	reissueCmd, show string // the commands a refusal or failure names, with the global flags
+	reissueOut       string // the reissue that finishes with a staged key (epTarget.reissueOut)
 	ctx              context.Context
 	adm              *admin.Admin
 	cfg              config.Config
@@ -663,23 +879,12 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		// The one file that may be there and stays is the join file an earlier run of this command wrote before it was
 		// stopped. Any other is backed up (existed) or was put there since the command looked.
 		if there {
-			iat, ours := epMarkedJoin(outPath, pub, addr)
+			iat, sum, ours := epMarkedJoin(outPath, pub, addr)
 			switch {
 			case resume && ours:
-				// A restore that was stopped before it recorded the key did not write this file: it is from before, so it
-				// is backed up and a new one is signed and written (ADR 0304).
-				recorded := true
-				if _, restore := epMarkerMatches(outPath, pub, addr); restore {
-					var err error
-					recorded, err = epIssueRecorded(r.ctx, r.adm, pub)
-					switch {
-					case errors.Is(err, admin.ErrNotPlain): // the record is there, over one that was deleted
-						recorded = true
-					case err != nil:
-						return k, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
-					}
-				}
-				if !recorded {
+				// The file a restore found at the path is not the output of its stopped run, so it is backed up and a new one
+				// is signed and written (ADR 0307). A marker that does not say which file that was counts it as that one.
+				if _, restore, saw := epMarkerFor(outPath, pub, addr); restore && (saw == "" || saw == sum) {
 					k.existed = true
 					break
 				}
@@ -688,6 +893,10 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			case !k.existed:
 				return k, appearedFail(outPath)
 			}
+		}
+		// Only this rotation's own marker may be at the pending path: anything else is another run's.
+		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, nil); err != nil {
+			return k, &epFail{bare: err}
 		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
@@ -699,11 +908,6 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		} else {
 			k.rotating = old != pub
 			*r.restored = !k.rotating
-			// The live run replaces a marker of this address with its own; anything else at the path stays, and it
-			// refuses. Said here so that a dry run says it too.
-			if _, err := os.Lstat(pending); err == nil && !epIsMarker(outPath, addr) {
-				return k, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: it holds something that is not this address's rotation marker; nothing was changed", pending)}
-			}
 		}
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
@@ -784,11 +988,11 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 		return time.Time{}, epStagedUnknown(pending, err)
 	}
 	if unsure != epSure {
-		detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
+		detail, hint := epStagedUnsure(pending, unsure, r.reissueOut)
 		return cutoff, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom(), noRoom: unsure.noRoom()}
 	}
 	if revoked {
-		return time.Time{}, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
+		return time.Time{}, &epFail{bare: epStagedRevoked(pending, r.again)}
 	}
 	return cutoff, nil
 }
@@ -840,7 +1044,7 @@ func (r *epRun) noRoom(addr sap.Address, pub, pending string, staged bool) *epFa
 	if err == nil {
 		return nil
 	}
-	if f := epNoRoomFail(r.cfg, addr, err, pub, pending, staged, ""); f != nil {
+	if f := epNoRoomFail(err, pub, pending, staged, ""); f != nil {
 		ref, rerr := epIssuedRefusal(r.ctx, r.adm, addr, pub)
 		switch {
 		case rerr != nil:
@@ -908,18 +1112,25 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// step, so two runs cannot rotate the server key twice or leave the output on a key that is already revoked. The
 	// lock is a file beside the endpoint's creds path (keyed by the address), held with flock; with no config
 	// directory it sits beside the output file.
-	lockPath := epLockPath(r.cfg, addr, outPath)
-	if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
-		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err)}
+	if epBeforeReissueLock != nil {
+		epBeforeReissueLock()
 	}
-	unlock, lerr := epLock(lockPath)
-	if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
-		return "", 0, nil, &epFail{refused: true, code: "reissue_busy", detail: epBusyDetail(addr, lockPath, errors.Is(lerr, errEpOldLock))}
-	}
+	unlock, lerr := epLockOutputs(r.cfg, addr, outPath)
 	if lerr != nil {
-		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr)}
+		return "", 0, nil, &epFail{bare: lerr}
 	}
 	defer unlock()
+	// Asked before the lock too; the run that held it may have moved the directory or written the marker since.
+	if !makeKey {
+		ref, res, err := epKeyUnchanged(r.ctx, r.adm, addr, pub, outPath)
+		if err != nil {
+			return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+		}
+		if ref != nil {
+			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+		resume = res
+	}
 	k, f := r.look(addr, makeKey, pub, outPath, resume, cutoff, false)
 	if f != nil {
 		return "", 0, nil, f
@@ -943,23 +1154,32 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	marker := outPath + ".pending"
+	made := false // this run wrote the .pending file: the marker, or the staged key
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the directory record is confirmed: a
 		// run stopped in between is finished by the same command, which finds the marker.
 		if epBeforeMarkerWrite != nil {
 			epBeforeMarkerWrite()
 		}
-		// With a file at the join file's path there was no pending file, so there is no marker to clear: one that is
-		// there now is another run's, and the write below refuses. It refuses also where the file is not a rotation
-		// marker of this address (a staged seed, say), which stays.
-		if !k.existed && epIsMarker(outPath, addr) {
-			os.Remove(marker)
-		}
-		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
-			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
+		// A marker of this rotation that an earlier run left stays; look has refused anything else, and the write does not
+		// go over a file.
+		if ok, _ := epMarkerMatches(outPath, pub, addr); !ok {
+			m := epMarker(pub, addr, *r.restored)
+			var err error
+			if *r.restored {
+				var saw string
+				saw, err = epSawFile(outPath)
+				m = fmt.Appendf(bytes.TrimSuffix(m, []byte("\n")), " %s\n", saw)
+			}
+			if err == nil {
+				err = epWriteNew(marker, m)
+			}
+			if err != nil {
+				return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
+			}
+			made = true
 		}
 	}
-	made := false // this run wrote the staged key
 	if makeKey {
 		var err error
 		if epBeforeStage != nil {
@@ -977,18 +1197,12 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
-	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays, for the
-	// rerun to use.
+	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays.
 	keyRecorded := false
-	// undoStaged removes what this run recorded or staged when nothing was changed: the rotation marker, or a staged key
-	// this run made and did not record (a key an earlier run staged may be the directory's key already and stays).
-	undoStaged := func() {
-		if makeKey {
-			if made && !keyRecorded {
-				os.Remove(pending)
-			}
-		} else if !resume {
-			os.Remove(marker)
+	// undoMade: a run that is refused and leaves nothing to finish removes the .pending file it made.
+	undoMade := func() {
+		if made && !(makeKey && keyRecorded) {
+			epRemovePending(outPath, addr, r.join, pub, true)
 		}
 	}
 	if gen == 0 {
@@ -996,7 +1210,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// issue nor pushes without it (#2530). Under a policy the engine takes this lock (policyReissueRun).
 		release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
 		if herr != nil {
-			undoStaged()
+			undoMade()
 			var pend *policyPendingError
 			if errors.As(herr, &pend) {
 				return "", 0, nil, &epFail{code: "policy", wrap: true, detail: "not reissued: " + pend.Error() + "; nothing was changed", hint: "mashctl policy apply --finish"}
@@ -1071,8 +1285,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		r.ctx = r.limit.next()
 		err := cancelLost(revoke)
 		var fi *epFutureIssuedError
-		if (errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning)) && !makeKey && !resume {
-			os.Remove(marker)
+		if errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning) {
+			undoMade() // nothing was revoked
 		}
 		switch {
 		case errors.As(err, &fi):
@@ -1204,7 +1418,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return issue()
 			})
 		if perr != nil { // stopped before anything was signed or pushed
-			undoStaged()
+			undoMade()
 			return "", 0, nil, &epFail{bare: perr}
 		}
 		err = runErr
@@ -1221,24 +1435,18 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		var fi *epFutureIssuedError
 		if errors.As(err, &fi) {
-			switch {
-			case makeKey && rotating:
-				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
-			case makeKey: // the staged key is the endpoint's key already, and this may be the only copy of its seed
-			case !resume:
-				os.Remove(marker)
-			}
+			undoMade()
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
 		}
 		if errors.Is(err, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
-			undoStaged()
+			undoMade()
 			return "", 0, nil, epApplyRunning()
 		}
 		if writeErr != nil && errors.Is(err, writeErr) {
-			// The account write failed: a write that pushed nothing leaves nothing to finish; one that may be on some
-			// servers keeps the marker or the staged key, and the rerun finds them.
+			// The account write failed. One that may be on some servers keeps the marker or the staged key, and the rerun
+			// finds it.
 			if policyReissueNothingPushed(writeErr) {
-				undoStaged()
+				undoMade()
 			}
 			earlier, also := 0, together
 			if !rotating { // the write was for the earlier keys alone
@@ -1252,28 +1460,26 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		// Another run took the last room since look asked. The write refused: the old key is not cancelled. A staged key
 		// stays: it may be the only copy of the live key's seed.
-		if f := epNoRoomFail(r.cfg, addr, err, pub, pending, makeKey, ""); f != nil {
-			if !makeKey && !resume {
-				os.Remove(marker)
+		if f := epNoRoomFail(err, pub, pending, makeKey, ""); f != nil {
+			if !makeKey {
+				undoMade()
+			}
+			if n := *r.cancelled; n > 0 { // the earlier keys were cancelled before the write refused
+				did := strings.Join(strings.Fields(reissueAgain("this run cancelled", n, addr.String(), "accepted")), " ")
+				f.detail = strings.Replace(f.detail, "nothing was changed", did, 1)
 			}
 			return "", 0, nil, f
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
-				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
-				// The marker of a rotation that did not start is removed.
-				if !makeKey && !resume && rotating {
-					os.Remove(marker)
+				// A staged key stays: it may be the only copy of the live key's seed. The marker of a rotation that did not
+				// start goes.
+				if !makeKey && rotating {
+					undoMade()
 				}
 				return "", 0, nil, r.clockBehind(ref.Code, ref.Detail)
 			}
-			if makeKey {
-				if !keyRecorded {
-					os.Remove(pending) // a refusal changed nothing: the staged key is not needed
-				}
-			} else if !resume {
-				os.Remove(marker)
-			}
+			undoMade()
 			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		}
 		if apply.Unapplied(err) {
@@ -1295,16 +1501,16 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	case written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
-		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
+		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace)
 	case makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
+		werr = epPublishStaged(res.JWT, seed, outPath, pending, true)
 	default:
 		if epAfterEnroll != nil {
 			epAfterEnroll()
 		}
 		if replace {
 			// Only the file that look saw is written over, not another one that is there now.
-			iat, ours := epMarkedJoin(outPath, res.PublicKey, addr)
+			iat, _, ours := epMarkedJoin(outPath, res.PublicKey, addr)
 			replace = ours && iat == k.iat
 		}
 		if j := r.base.withJWT(addr.String(), res.JWT); replace {
@@ -1353,35 +1559,33 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written%s, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, old, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
-		// Another run may have written either path since: only what still holds this run's key is removed.
+		// Another run may have written the path since: it is removed only while it holds this run's key.
 		fate := "they were removed"
 		if epOutHolds(outPath, addr, r.join, res.PublicKey) {
 			os.Remove(outPath)
 		} else {
 			fate = fmt.Sprintf("%s does not hold them now and was left", outPath)
 		}
-		if makeKey {
-			if epStagedPub(pending) == res.PublicKey { // staged by this run or by the stopped one it finishes
-				os.Remove(pending)
-			}
-		} else if ok, _ := epMarkerMatches(outPath, res.PublicKey, addr); ok {
-			os.Remove(marker)
-		}
+		// This run's key is dead: the file that holds it goes, so that the next reissue does not find it.
+		epRemovePending(outPath, addr, r.join, res.PublicKey, true)
 		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; %s%s", addr, fate, oldFileNote(bak)), again: true}
 	}
-	// The readback confirmed the key: the staged seed, or the marker of a supplied key, is not needed any more. Removed
-	// only now, so a run stopped before this point is finished by the same command, without revoking the key it
-	// installed. With a supplied key a file there that is not this run's marker stays.
-	if makeKey {
-		os.Remove(pending)
-	} else if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
-		os.Remove(pending)
+	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run
+	// stopped before this point finds it and finishes without revoking the key it installed.
+	if err := epRemovePending(outPath, addr, r.join, res.PublicKey, false); err != nil {
+		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, err)}
 	}
 	if bak != "" {
 		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error
 	}
 	return res.PublicKey, acked, pol, nil
 }
+
+// epNoRoomUserOf is create's read of the endpoint's record for its "no room" refusal; a test seam.
+var epNoRoomUserOf = (*admin.Admin).UserOf
+
+// epBeforeReissueLock is a test seam called before a reissue takes its locks.
+var epBeforeReissueLock func()
 
 // epBeforeMarkerWrite is a test seam called before the rotation marker is written.
 var epBeforeMarkerWrite func()
@@ -1437,14 +1641,14 @@ func epReadStaged(path string) (pub string, seed []byte, err error) {
 		return "", nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("%s is not a regular file; remove it", path)
+		return "", nil, fmt.Errorf("%s is not a regular file; move it aside", path)
 	}
 	if !epOwnedByCaller(fi) {
-		return "", nil, fmt.Errorf("%s is owned by another user; remove it and run the command again", path)
+		return "", nil, fmt.Errorf("%s is owned by another user; move it aside and run the command again", path)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		// A staged seed that others can read is not a secret: never revoke a working key for it.
-		return "", nil, fmt.Errorf("%s has mode %04o and exposes the seed; remove it and run the command again", path, fi.Mode().Perm())
+		return "", nil, fmt.Errorf("%s has mode %04o and exposes the seed; move it aside and run the command again", path, fi.Mode().Perm())
 	}
 	b, err := ctlkeys.ReadOwnedFile(path, "staged seed")
 	if err != nil {
@@ -1454,7 +1658,7 @@ func epReadStaged(path string) (pub string, seed []byte, err error) {
 	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		clear(b)
-		return "", nil, fmt.Errorf("%s does not hold a seed; remove it", path)
+		return "", nil, fmt.Errorf("%s does not hold a seed; move it aside", path)
 	}
 	defer kp.Wipe()
 	pub, err = kp.PublicKey()
@@ -1486,12 +1690,12 @@ func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 			return "", nil, false, werr
 		}
 	}
-	return "", nil, false, fmt.Errorf("%s keeps appearing; remove it and run again", path)
+	return "", nil, false, fmt.Errorf("%s keeps appearing; move it aside and run again", path)
 }
 
-// epPublishStaged writes the creds file for jwtText and seed and then, with removePending, removes the pending file.
+// epPublishStaged writes the creds file for jwtText and seed; pending names the staged key in an error.
 // With replace the file at path is replaced, else it is never overwritten.
-func epPublishStaged(jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
+func epPublishStaged(jwtText string, seed []byte, path, pending string, replace bool) error {
 	if epAfterEnroll != nil {
 		epAfterEnroll()
 	}
@@ -1512,9 +1716,6 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 	// with the seed gone. A failed sync keeps the pending file.
 	if err := epSyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("the creds file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
-	}
-	if removePending {
-		os.Remove(pending)
 	}
 	return nil
 }

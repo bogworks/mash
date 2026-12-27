@@ -86,14 +86,15 @@ func (w againWorld) takeLockDuringReads(addr sap.Address, nth int) (free func(),
 
 const lostLockText = "the lock of acme_demo_alice was lost or is about to expire; nothing further was changed; try again: the lock was lost or is about to expire"
 
-// lostLockRun checks the run that lost its lock: exit 1 and the error (all space run together) with its hint.
+// lostLockRun checks the run that lost its lock: exit 1 and the error (all space run together) with its hint. The
+// note that a .pending file was kept is left out; a test whose run stages a key checks it.
 func lostLockRun(t *testing.T, r confRan, taken bool, want string) {
 	t.Helper()
 	t.Logf("exit %d\n%s%s", r.code, r.out, r.errs)
 	if !taken {
 		t.Fatal("the lock was not lost during the reads, so this proves nothing")
 	}
-	if r.code != 1 || r.out != "" || !strings.HasSuffix(flat(r.errs), "error: "+want) {
+	if r.code != 1 || r.out != "" || !strings.HasSuffix(unkept(flat(r.errs)), "error: "+want) {
 		t.Errorf("%d %q %q, want it to end with %q", r.code, r.out, flat(r.errs), want)
 	}
 }
@@ -209,6 +210,9 @@ func TestEndpointReissueLosesTheLockBeforeThePush(t *testing.T) {
 			r := w.run(args...)
 			lostLockRun(t, r, *taken, "enroll: this run did not cancel the old key "+key[:8]+"...: mash: "+lostLockText+
 				"; the endpoint may be partly reissued hint: mashctl "+strings.Join(args, " "))
+			if !strings.Contains(flat(r.errs), ".pending file was kept:") {
+				t.Error("the .pending file is not named")
+			}
 			if w.key(againAlice) != key || !w.accepts(creds) {
 				t.Fatal("the key was changed or cancelled")
 			}
@@ -230,6 +234,9 @@ func TestEndpointReissueResumedLosesTheLockBeforeThePush(t *testing.T) {
 	free, taken := w.takeLockDuringReads(againAddr(t, againAlice), 1)
 	r := w.run(args...)
 	lostLockRun(t, r, *taken, "an earlier key of "+againAlice+" may not be cancelled: mash: "+lostLockText+" hint: mashctl endpoint reissue "+againAlice)
+	if !strings.Contains(flat(r.errs), ".pending file was kept:") {
+		t.Error("the .pending file is not named")
+	}
 	if !w.accepts(creds) {
 		t.Fatal("the key was cancelled")
 	}

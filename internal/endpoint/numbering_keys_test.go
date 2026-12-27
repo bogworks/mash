@@ -6,6 +6,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -16,7 +18,7 @@ func gHeld() *held {
 	return &held{msgs: map[spool.Ref]pending{}, at: map[spool.Ref]time.Time{}, rung: map[spool.Ref]bool{}, fails: map[spool.Ref]int{}}
 }
 func gHeldHas(h *held, seq uint64) bool { _, ok := h.msgs[spool.Ref{Seq: seq}]; return ok }
-func gHeldMsg(h *held, seq uint64) jetstream.Msg {
+func gHeldMsg(h *held, seq uint64) delivery.Handle {
 	return h.msgs[spool.Ref{Seq: seq}].msg
 }
 func gDrain(t *testing.T, s spool.Spool, seqs ...uint64) {
@@ -36,3 +38,7 @@ func gAdd(w *wakingTracker, seq uint64, wakes bool) { w.add(spool.Ref{Seq: seq},
 func gDone(w *wakingTracker, seq uint64)            { w.done(spool.Ref{Seq: seq}) }
 func gListedW(w *wakingTracker, seq uint64)         { w.listed(spool.Ref{Seq: seq}) }
 func gReceived(w *wakingTracker, seq uint64)        { w.received(spool.Ref{Seq: seq}) }
+
+func gPending(m jetstream.Msg, mail render.Mail) pending {
+	return pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), mail: mail}
+}

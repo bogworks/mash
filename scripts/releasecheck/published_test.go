@@ -13,7 +13,7 @@ import (
 // declareRelease writes what a release's commit declares about itself, which re-verifying it once published reads.
 func declareRelease(t *testing.T, repo string, targets []release.Target) (build, checks string) {
 	t.Helper()
-	build = "package release\n\nconst Toolchain = \"" + release.Toolchain + "\"\n\nvar Programs = []string{\"mash\", \"mashctl\", \"mash-mail\"}\n"
+	build = "package release\n\nconst Toolchain = \"" + release.Toolchain + "\"\n\nconst VersionVar = \"" + release.VersionVar + "\"\n\nvar Programs = []string{\"mash\", \"mashctl\", \"mash-mail\"}\n"
 	checks = "package release\n\nvar Targets = []Target{"
 	for _, tg := range targets {
 		checks += "{\"" + tg.GOOS + "\", \"" + tg.GOARCH + "\"}, "
@@ -88,6 +88,7 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	setAssets(t, f, nil) // while the source can still be built: a build reads its declarations too
 	gitT(t, f.repo, "rm", "-q", "-r", "internal/release")
 	gitT(t, f.repo, "commit", "-q", "-m", "no declarations")
 	gitT(t, f.repo, "push", "-q", "origin", "main")
@@ -96,7 +97,6 @@ func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
 	gitT(t, f.repo, "push", "-q", "-f", "origin", "v0.1.0")
 	write(t, filepath.Dir(f.o.GH), "x", f.x)
 	f.o.X = f.x
-	setAssets(t, f, nil)
 	f.editAssets(t, func(s string) string { return strings.Replace(s, `"isDraft":true`, `"isDraft":false`, 1) })
 	if err := checkAssets(context.Background(), f.o); exitCode(err) != 4 {
 		t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
