@@ -2334,6 +2334,14 @@
         "note": "What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
        },
        {
+        "case": "The connection is lost and no more of the answer comes",
+        "text": "error: the connection was lost and no more of the answer came; part of it may be missing. The other side may have the prompt and may have acted on it",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#3167",
+        "note": "In place of the timeout, when the connection was made anew during the prompt and the end of the answer did not come. The prompt itself may have been lost, so it says `may have`. What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
+       },
+       {
         "case": "The answering side could not confirm its answer",
         "text": "error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it",
         "stream": "stderr",

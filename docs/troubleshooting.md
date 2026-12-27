@@ -169,6 +169,8 @@ On the machine that runs `mashctl`, `mashctl doctor` checks the server, mash's s
 
 `error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it`, or `error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it`: a connection broke on your side or on the answering side, and the answer that was printed may have a gap. The other side has the prompt and may have acted on it, so look at what it did before asking again: a second prompt is a new one, and the work may be done twice. An agent whose `reply` tool says that the answer, or a part of it, could not be confirmed, or that the end of the answer was not sent, sends the whole answer as mail: the asker's prompt ends with an error, whatever follows.
 
+`error: the connection was lost and no more of the answer came; part of it may be missing. The other side may have the prompt and may have acted on it`: your connection broke and was made again, and the end of the answer did not come. `mash prompt` says this where it would have reported a timeout. The prompt itself may have been lost with the connection, so check what the other side did before asking again.
+
 ## A peer shows `offline` in `who`
 
 `mash who` prints each endpoint's address and `online` or `offline`. `who` asks every running endpoint at that moment (the `who` tool inside a session reuses an answer for 30 seconds); a peer is online when it answered the latest probe with a registration that verifies. A peer that answers slower than 2 seconds can show offline for that `who`; run it again.

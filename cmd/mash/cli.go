@@ -14,6 +14,13 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
+// What mash prompt says of an answer when the connection was lost during the prompt: its end came, or it did not. In the
+// second case the prompt itself may have gone with the connection.
+const (
+	answerGapped  = "the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it"
+	answerStopped = "the connection was lost and no more of the answer came; part of it may be missing. The other side may have the prompt and may have acted on it"
+)
+
 // cli runs the one-shot commands that are not on the command table (prompt) as the endpoint (MASH_ENDPOINT, owner.group.name), without taking its lease.
 func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if args[0] == "prompt" && len(args) < 3 { // before anything is opened, as send's usage errors are
@@ -53,14 +60,22 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 			return fail(err)
 		}
 		_, was := ep.ClientState()
-		if err := ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout); err != nil {
+		err = ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout)
+		var silent *endpoint.PromptSilentError
+		if err != nil && !errors.As(err, &silent) {
+			return fail(err)
+		}
+		// Pieces of the answer can go with a lost connection, its end too or not. No second prompt.
+		_, now := ep.ClientState()
+		if err != nil && now == was {
 			return fail(err)
 		}
 		fmt.Fprintln(stdout)
-		// Pieces of the answer can go with a lost connection although its end arrives. No second prompt.
-		if _, now := ep.ClientState(); now != was {
-			return fail(errors.New("the connection was lost while the answer came in; part of it may be missing. " +
-				"The other side has the prompt and may have acted on it"))
+		switch {
+		case err != nil:
+			return fail(errors.New(answerStopped))
+		case now != was:
+			return fail(errors.New(answerGapped))
 		}
 	}
 	return 0

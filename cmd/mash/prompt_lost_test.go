@@ -188,7 +188,23 @@ func promptTarget(t *testing.T) (*world, *nats.Conn, micro.Service, string) {
 // A connection lost while the answer comes in can take pieces with it although the end arrives: the command says so
 // and fails. What arrived stays on stdout.
 func TestPromptReplyWithALostConnectionFails(t *testing.T) {
+	promptLost(t, false, "", "The connection is lost while the answer comes in", "one three\n")
+}
+
+// The end of the answer can go with the connection too: the silence that follows is told as a lost connection, not as
+// a timeout. The command's deadline shortens the 60 s wait.
+func TestPromptReplyWithItsEndLostFails(t *testing.T) {
+	promptLost(t, true, "10s", "The connection is lost and no more of the answer comes", "one \n")
+}
+
+// promptLost runs a prompt whose connection is lost after the first piece of the answer. endLost: the rest of the
+// answer and its end are sent while the asker is away, else its last piece and end after it is back.
+func promptLost(t *testing.T, endLost bool, deadline, specCase, out string) {
+	t.Helper()
 	w, target, svc, subj := promptTarget(t)
+	if deadline != "" {
+		w.env["alpha"]["MASH_CLI_TIMEOUT"] = deadline
+	}
 	asked := make(chan string, 1)
 	if err := svc.AddEndpoint("prompt", micro.HandlerFunc(func(r micro.Request) { asked <- r.Reply() }),
 		micro.WithEndpointSubject(subj), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
@@ -231,7 +247,20 @@ func TestPromptReplyWithALostConnectionFails(t *testing.T) {
 	say("one ")
 	wait("the first piece", func() bool { return stdout.String() == "one " })
 	proxy.setDown(true)
+	end := func() {
+		t.Helper()
+		say("three")
+		if err := target.Publish(reply, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := target.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	say("two ") // the asker is away: nobody gets it
+	if endLost {
+		end()
+	}
 	back := proxy.subscribed(reply)
 	proxy.setDown(false)
 	select {
@@ -239,9 +268,8 @@ func TestPromptReplyWithALostConnectionFails(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the asker's subscription did not come back")
 	}
-	say("three")
-	if err := target.Publish(reply, nil); err != nil {
-		t.Fatal(err)
+	if !endLost {
+		end()
 	}
 	var code int
 	select {
@@ -249,11 +277,11 @@ func TestPromptReplyWithALostConnectionFails(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the command did not end")
 	}
-	c, ok := specCases(t, "prompt")["The connection is lost while the answer comes in"]
+	c, ok := specCases(t, "prompt")[specCase]
 	if !ok {
-		t.Fatal("spec/mash.json has no case for a connection lost while the answer comes in")
+		t.Fatalf("spec/mash.json has no case %q", specCase)
 	}
-	if c.Stream != "stderr" || code != c.Exit || stdout.String() != "one three\n" || !strings.HasSuffix(stderr.String(), c.Text+"\n") {
+	if c.Stream != "stderr" || code != c.Exit || stdout.String() != out || !strings.HasSuffix(stderr.String(), c.Text+"\n") {
 		t.Errorf("want exit %d, stderr %q; got exit %d, stdout %q, stderr %q", c.Exit, c.Text, code, stdout.String(), stderr.String())
 	}
 }
@@ -274,5 +302,23 @@ func TestPromptReplyWithoutABreakIsQuiet(t *testing.T) {
 	code := run([]string{"prompt", tTo("beta"), "hello"}, envFrom(w.env["alpha"]), strings.NewReader(""), &stdout, &stderr)
 	if errs := withoutPlainWarning(stderr.String()); code != 0 || stdout.String() != "whole\n" || errs != "" {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout.String(), errs)
+	}
+}
+
+// With no break, an answer that does not come is still told as a timeout.
+func TestPromptSilenceWithoutABreakIsATimeout(t *testing.T) {
+	w, target, svc, subj := promptTarget(t)
+	if err := svc.AddEndpoint("prompt", micro.HandlerFunc(func(micro.Request) {}),
+		micro.WithEndpointSubject(subj), micro.WithEndpointQueueGroup(sap.QueueGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	w.env["alpha"]["MASH_CLI_TIMEOUT"] = "10s"
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"prompt", tTo("beta"), "hello"}, envFrom(w.env["alpha"]), strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || stdout.String() != "" || !strings.Contains(stderr.String(), "error: prompt: no reply chunk within ") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
