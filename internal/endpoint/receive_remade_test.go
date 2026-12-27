@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,7 +59,8 @@ func TestReceiveStreamMadeAnew(t *testing.T) {
 		t.Errorf("%d acknowledgements, want none", n)
 	}
 	wantLost(t, "Next", err)
-	untilWithin(t, 10*time.Second, "the name given back", func() bool { return p.ep.leaseGone.Load() }, nil)
+	untilWithin(t, 10*time.Second, "the name lost", func() bool { return p.ep.leaseGone.Load() }, nil)
+	g.wantNameFree()
 	g.wantUnconfirmed(1)
 	if err := tap.Flush(); err != nil {
 		t.Fatal(err)
@@ -66,6 +68,16 @@ func TestReceiveStreamMadeAnew(t *testing.T) {
 	if n := acks.Load(); n != 0 {
 		t.Errorf("%d acknowledgements, want none", n)
 	}
+}
+
+// wantNameFree fails unless the server holds no entry for the name: given back, and not only marked as lost here.
+func (g *rig) wantNameFree() {
+	g.t.Helper()
+	kv := putLeaseKV(g.t, g.f)
+	untilWithin(g.t, 3*time.Second, "the name free on the server", func() bool { // much less than the entry lives
+		_, err := kv.Get(context.Background(), tkey("a"))
+		return errors.Is(err, jetstream.ErrKeyNotFound)
+	}, nil)
 }
 
 // remadeMsg is a delivery of sequence seq stored at at.
@@ -99,7 +111,8 @@ func TestReceiveOtherStoreTime(t *testing.T) {
 	}
 	_, err := p.r.Next(ctxFor(t, 10*time.Second))
 	wantLost(t, "Next", err)
-	untilWithin(t, 10*time.Second, "the name given back", func() bool { return p.ep.leaseGone.Load() }, nil)
+	untilWithin(t, 10*time.Second, "the name lost", func() bool { return p.ep.leaseGone.Load() }, nil)
+	g.wantNameFree()
 }
 
 // The same reference stored at another time is another message.
@@ -117,7 +130,8 @@ func TestSeenSetOtherStoreTime(t *testing.T) {
 		t.Error("the delivery shown is not known")
 	}
 	s.forget(mail("u\x00one", at.Add(time.Hour))) // not the one shown: it stays
-	if _, ok := s.seqs[msgref.Ref{Seq: 1}]; !ok || !s.dup(mail("u\x00one", at)) {
+	ref := msgref.Ref{Seq: 1}
+	if _, ok := s.seqs[ref]; !ok || s.m["u\x00one"].ref != ref || len(s.m["u\x00one"].tss) != 1 {
 		t.Error("forget took a delivery that was not shown")
 	}
 }

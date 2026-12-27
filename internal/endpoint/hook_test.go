@@ -313,7 +313,7 @@ func TestDedupeNeverAcksASecondDeliveryInTheBatch(t *testing.T) {
 }
 
 // A nonce seen before is a new send when its stream sequence differs and it was stored more than a window after the
-// one shown; inside the window it is a replay; with the same sequence it is always a redelivery.
+// one shown; inside the window it is a replay; with the same sequence and store time it is a redelivery.
 func TestSeenSetWindowAndSequence(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	w := 2 * time.Minute

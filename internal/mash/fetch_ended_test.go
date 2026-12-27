@@ -54,10 +54,15 @@ func TestFetchPartialThenNameLost(t *testing.T) {
 			t.Fatalf("delivered and unacknowledged: %d, want %d", ci.NumAckPending, n+1)
 		}
 	}
+	for start := time.Now(); e.rcv.Held() < n; time.Sleep(10 * time.Millisecond) { // until it has taken what is there
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("taken: %d, want %d", e.rcv.Held(), n)
+		}
+	}
 	select {
-	case <-time.After(500 * time.Millisecond): // for it to take what is there
 	case <-done:
 		t.Fatalf("Fetch did not wait: %d, %v", len(got), err)
+	default:
 	}
 	d.takeOver(t)
 	<-done

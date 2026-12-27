@@ -160,12 +160,11 @@ type Endpoint struct {
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
 	live liveLease
-	// loss is the loss of the lease held now, for any number of readers, and renew asks for its renewal at once (both set
-	// by keepLease). Only a Receiver reads them (receive.go).
-	loss  *leaseLoss
+	// renew asks for the renewal of the lease held now at once (set by keepLease). Only a Receiver reads it (receive.go).
 	renew chan struct{}
-	// receivable is loss while a Receiver may be started for the lease, nil once stopLease has begun. receiveMu guards
-	// it, renew where StartReceiving reads it, and the registering of a Receiver.
+	// receivable is the loss of the lease held now, for any number of readers, while a Receiver may be started for it
+	// (set by keepLease), nil once stopLease has begun. receiveMu guards it, renew where StartReceiving reads it, and the
+	// registering of a Receiver.
 	receiveMu  sync.Mutex
 	receivable *leaseLoss
 	// receiver is the Receiver of the lease held now, if any. nameFree is set from when a refresh found the name free
@@ -1033,7 +1032,7 @@ func (e *Endpoint) keepLease() {
 	e.confirmMu.Unlock()
 	renew := make(chan struct{}, 1)
 	e.receiveMu.Lock()
-	e.loss, e.renew, e.receivable = told, renew, told
+	e.renew, e.receivable = renew, told
 	e.receiver.Store(nil)
 	e.receiveMu.Unlock()
 	e.nameFree.Store(false)

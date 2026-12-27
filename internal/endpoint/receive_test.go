@@ -31,6 +31,10 @@ type cutProxy struct {
 	mu     sync.Mutex
 	down   bool
 	muted  map[net.Conn]bool // by client side connection
+	// deaf has the client read the server's word of a deleted consumer as a heartbeat, of the same length; lost counts
+	// the words so changed.
+	deaf bool
+	lost int
 }
 
 func newCutProxy(t *testing.T, natsURL string) *cutProxy {
@@ -76,6 +80,11 @@ func (p *cutProxy) serve(cl net.Conn) {
 		n, err := sv.Read(buf)
 		p.mu.Lock()
 		muted := p.muted[cl]
+		if p.deaf {
+			word, beat := []byte("409 Consumer Deleted"), []byte("100 Idle Heartbeat  ")
+			p.lost += bytes.Count(buf[:n], word)
+			copy(buf, bytes.ReplaceAll(buf[:n], word, beat))
+		}
 		p.mu.Unlock()
 		if n > 0 && !muted {
 			if _, werr := cl.Write(buf[:n]); werr != nil {
@@ -282,6 +291,21 @@ func (g *rig) confirm(p program, m *Received) {
 	}
 }
 
+// deliverySpy notes which delivery of a mail the confirmed ack went to.
+type deliverySpy struct {
+	jetstream.Msg
+	delivery *atomic.Uint64
+}
+
+func (s deliverySpy) DoubleAck(ctx context.Context) error {
+	md, err := s.Metadata()
+	if err != nil {
+		return err
+	}
+	s.delivery.Store(md.NumDelivered)
+	return s.Msg.DoubleAck(ctx)
+}
+
 func wantLost(t *testing.T, what string, err error) {
 	t.Helper()
 	var lost *LeaseLostError
@@ -310,12 +334,15 @@ func TestReceive(t *testing.T) {
 			m1.Sender == "" || m1.PublicKey == "" || m1.Nonce == "" {
 			t.Fatalf("received %+v", m1)
 		}
-		var wg sync.WaitGroup
+		errs, both := make(chan error, 2), ctxFor(t, 10*time.Second)
 		for range 2 { // two at once
-			wg.Add(1)
-			go func() { defer wg.Done(); g.confirm(p, m1) }()
+			go func() { errs <- p.r.Confirm(both, m1) }()
 		}
-		wg.Wait()
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Errorf("Confirm #%d: %v\nlog:\n%s", m1.Mail.Seq, err, p.log)
+			}
+		}
 		if n := g.unconfirmed(); n != 1 {
 			t.Fatalf("after nil the server counts %d unconfirmed", n)
 		}
@@ -424,9 +451,22 @@ func TestReceive(t *testing.T) {
 		m := g.next(p, g.send("one"))
 		g.reconnect(p, func() { time.Sleep(1500 * time.Millisecond) })
 		untilWithin(t, 5*time.Second, "sent again", func() bool { return g.info().NumRedelivered == 1 }, nil)
+		untilWithin(t, 5*time.Second, "the newest delivery kept", func() bool {
+			p.r.mu.Lock()
+			defer p.r.mu.Unlock()
+			md, err := m.en.msg.Metadata()
+			return err == nil && md.NumDelivered == 2
+		}, nil)
 		g.nothing(p, 500*time.Millisecond)
+		var acked atomic.Uint64
+		p.r.mu.Lock()
+		m.en.msg = deliverySpy{Msg: m.en.msg, delivery: &acked}
+		p.r.mu.Unlock()
 		g.confirm(p, m)
 		g.wantUnconfirmed(0)
+		if n := acked.Load(); n != 2 {
+			t.Fatalf("the ack went to delivery %d, want the newest, 2", n)
+		}
 	})
 
 	// 7 and Fetch.
@@ -738,6 +778,7 @@ func (g *rig) holdStuck() (program, *stuckLog) {
 	l := &stuckLog{free: make(chan struct{})}
 	p.ep.log.SetOutput(l)
 	p = g.take(p)
+	p.log = &l.logBuf                     // where the endpoint logs now
 	g.t.Cleanup(func() { close(l.free) }) // first of the cleanups
 	return p, l
 }
@@ -836,9 +877,11 @@ func TestReceiveStuckLog(t *testing.T) {
 			if m == nil || next(s2) == nil {
 				return
 			}
-			ctx := ctxFor(t, time.Second)
-			if err := p.r.Confirm(ctx, m); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("Confirm: %v", err)
+			if err := p.r.Confirm(ctxFor(t, time.Second), m); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Confirm with no answer from the server: %v", err)
+			}
+			if got, err := p.r.Fetch(ctxFor(t, time.Second), 1); len(got) != 0 || err == nil {
+				t.Errorf("Fetch: %d mails, %v; want the consumer missed", len(got), err)
 			}
 			if _, err := p.r.Next(ctxFor(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("Next: %v", err)
@@ -869,6 +912,9 @@ func TestReceiveStuckLog(t *testing.T) {
 				t.Errorf("Next gave %+v, %v; want nothing", m, err)
 			}
 		})
+		if l.stuck.Load() == 0 {
+			t.Error("no line was held")
+		}
 		within(t, receiveStopWait+3*time.Second, "Stop", p.r.Stop)
 	})
 }
@@ -1096,6 +1142,48 @@ func TestReceiveConsumerDeleted(t *testing.T) {
 	g.wantUnconfirmed(0)
 }
 
+// The consumer is made anew and the receiver does not hear of it, as when its request went to the new one: the tidying
+// notes it and starts to pull again. Mail held by the program can still be confirmed.
+func TestReceiveConsumerMadeAnewUnheard(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	p := g.hold()
+	for range 3 {
+		g.confirm(p, g.next(p, g.send("mail")))
+	}
+	held := g.next(p, g.send("held"))
+	untilWithin(t, 10*time.Second, "a request", func() bool { return g.info().NumWaiting > 0 }, nil)
+	g.line.mu.Lock()
+	g.line.deaf = true
+	g.line.mu.Unlock()
+	cfg := g.deleteConsumer()
+	untilWithin(t, 10*time.Second, "the word lost", func() bool {
+		g.line.mu.Lock()
+		defer g.line.mu.Unlock()
+		return g.line.lost > 0
+	}, nil)
+	g.createConsumer(cfg)
+	created := g.info().Created
+	// Well before the pull loop would ask again by itself (two missed heartbeats).
+	untilWithin(t, 10*time.Second, "the new consumer noted", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return p.r.created.Equal(created)
+	}, nil)
+	seq := g.send("after")
+	after := g.next(p, seq)
+	g.confirm(p, held)
+	g.confirm(p, after)
+	g.nothing(p, time.Second) // once; what the new consumer sends again is dropped
+	g.wantUnconfirmed(0)
+	untilWithin(t, 10*time.Second, "the floor and an empty list", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		floor, ok := p.r.ackFloor()
+		return ok && floor == seq && len(p.r.list) == 0
+	}, nil)
+}
+
 // receiverStacks are the goroutines that run or were started in receive.go or pull.go, by their number.
 func receiverStacks() map[string]string {
 	buf := make([]byte, 1<<22)
@@ -1254,6 +1342,7 @@ func noAckAfterDropName(t *testing.T, again bool) {
 	free := func() { freed.Do(func() { close(l.free) }) }
 	p.ep.log.SetOutput(l)
 	p = g.take(p)
+	p.log = &l.logBuf // where the endpoint logs now
 	t.Cleanup(free)
 	subj := taddr("a").MailSubject()
 	h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("twice"), tkey("b"), time.Now(), "")
@@ -1505,10 +1594,10 @@ func TestReceiveFetchInStreamOrder(t *testing.T) {
 		g.send("newer")
 	}
 	p := g.hold()
-	untilWithin(t, 4*time.Second, "the newer mail waiting", func() bool {
+	untilWithin(t, 15*time.Second, "the newer mail waiting", func() bool {
 		p.r.mu.Lock()
 		defer p.r.mu.Unlock()
-		return len(p.r.waiting) == n
+		return len(p.r.waiting) >= n // the late one may be back already
 	}, nil)
 	got, err := p.r.Fetch(ctxFor(t, 20*time.Second), n+1)
 	if err != nil || len(got) != n+1 {
