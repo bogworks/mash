@@ -3,6 +3,10 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -149,19 +153,23 @@ func TestRefusalEndsOnceErrorFirst(t *testing.T) {
 	}
 }
 
-// A stopped service, and one with all the waits it may have, starts none: the error goes out alone.
-func TestRefusalWithoutAWaitSendsTheErrorAlone(t *testing.T) {
-	for name, block := range map[string]func(*testing.T, *asked){
-		"stopped": func(_ *testing.T, q *asked) { q.a.StopService() },
-		"full":    func(t *testing.T, _ *asked) { setVar(t, &maxEndWaits, int32(0)) },
+// A service with all the waits it may have starts none: the error goes out alone. A stopped one whose connection is
+// open still ends with the empty message.
+func TestRefusalAfterStopServiceAndWithoutAWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		block func(*testing.T, *asked)
+		want  []string
+	}{
+		"stopped": {func(_ *testing.T, q *asked) { q.a.StopService() }, []string{"503 not today", "end"}},
+		"full":    {func(t *testing.T, _ *asked) { setVar(t, &maxEndWaits, int32(0)) }, []string{"503 not today"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := ask(t)
-			block(t, q)
+			c.block(t, q)
 			q.a.RefusePrompt(q.id, "not today")
 			q.a.svc().ending.Wait()
-			if got := q.ends(t, q.wire.Subject); len(got) != 1 || got[0] != "503 not today" {
-				t.Errorf("on the reply subject: %q, want the error alone", got)
+			if got := q.ends(t, q.wire.Subject); !slices.Equal(got, c.want) {
+				t.Errorf("on the reply subject: %q, want %q", got, c.want)
 			}
 			var refused *PromptRefusedError
 			if err := <-q.err; !errors.As(err, &refused) || refused.Code != "503" {
@@ -169,4 +177,98 @@ func TestRefusalWithoutAWaitSendsTheErrorAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// next is the next error or empty end on the reply subject, as ends writes them; "" when none comes within d. It
+// needs nothing of q.a, which may be closed.
+func (q *asked) next(d time.Duration) string {
+	m, err := q.wire.NextMsg(d)
+	switch {
+	case err != nil:
+		return ""
+	case emptyEnd(m):
+		return "end"
+	}
+	return m.Header.Get("Nats-Service-Error-Code") + " " + m.Header.Get("Nats-Service-Error")
+}
+
+// The wait is slowed, so that Close is there before the server has confirmed the error.
+func TestRefusalThenCloseEndsWithTheEmptyMessage(t *testing.T) {
+	q := ask(t)
+	hook := func() { time.Sleep(300 * time.Millisecond) }
+	answerSentHook.Store(&hook)
+	t.Cleanup(func() { answerSentHook.Store(nil) })
+	q.a.RefusePrompt(q.id, "not today")
+	q.a.Close()
+	want := []string{"503 not today", "end"}
+	if got := []string{q.next(10 * time.Second), q.next(10 * time.Second)}; !slices.Equal(got, want) {
+		t.Errorf("on the reply subject: %q, want %q", got, want)
+	}
+}
+
+// endWaitStacks is how many goroutines of endBeside there are.
+func endWaitStacks() int {
+	buf := make([]byte, 1<<22)
+	n := 0
+	for _, s := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(s, "(*Endpoint).endBeside.func") {
+			n++
+		}
+	}
+	return n
+}
+
+// The release is made short, so that the limit seen is the one of the waits.
+func TestCloseWithASilentServerGivesTheWaitsUpAtTheLimit(t *testing.T) {
+	setVar(t, &ackTimeout, 2*time.Second)
+	setVar(t, &releaseTimeout, 100*time.Millisecond)
+	setVar(t, &answerFlushLimit, time.Minute)
+	q := ask(t)
+	resume := q.proxy.pause()
+	t.Cleanup(resume)
+	q.a.RefusePrompt(q.id, "not today")
+	start := time.Now()
+	within(t, 30*time.Second, "Close", q.a.Close)
+	if d := time.Since(start); d < ackTimeout || d > ackTimeout+3*time.Second {
+		t.Errorf("Close took %v, want about %v", d, ackTimeout)
+	}
+	pollFor(t, "the wait to end", func() bool { return endWaitStacks() == 0 })
+	resume()
+	if got := q.next(10 * time.Second); got != "503 not today" {
+		t.Errorf("on the reply subject: %q, want the error", got)
+	}
+	if got := q.next(time.Second); got != "" {
+		t.Errorf("after the error: %q, want nothing", got)
+	}
+}
+
+// Refusals that come beside Close and after it leave no goroutine, and add to no Wait under way.
+func TestCloseLeavesNoWait(t *testing.T) {
+	q := ask(t)
+	s := q.a.svc()
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(time.Millisecond):
+					q.a.endBeside(s, q.wire.Subject, "503", "not today")
+				}
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	within(t, 30*time.Second, "Close", q.a.Close)
+	q.a.endBeside(s, q.wire.Subject, "503", "after")
+	if n := s.waits.Load(); n != 0 {
+		t.Errorf("%d waits after Close", n)
+	}
+	close(stop)
+	wg.Wait()
+	pollFor(t, "no goroutine of endBeside", func() bool { return endWaitStacks() == 0 })
 }
