@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -113,9 +114,9 @@ func TestRunReturnsWithTheSessionRecordStuckInALogLine(t *testing.T) {
 		{"recorded", time.Hour, 50 * time.Millisecond},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			oldTraffic, oldRecord := trafficEvery, recordEvery
-			trafficEvery, recordEvery = c.traffic, c.record
-			t.Cleanup(func() { trafficEvery, recordEvery = oldTraffic, oldRecord })
+			oldTraffic, oldRecord := trafficEvery, delivery.RecordEvery
+			trafficEvery, delivery.RecordEvery = c.traffic, c.record
+			t.Cleanup(func() { trafficEvery, delivery.RecordEvery = oldTraffic, oldRecord })
 			sp := spool.Spool{Dir: t.TempDir() + "/spool"}
 			f, ep := runUntilStuck(t, &sp, "", func(*fixture, *Endpoint) {
 				// A folder where the record's file belongs: no write of the record succeeds.
