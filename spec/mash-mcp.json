@@ -644,6 +644,13 @@
    ],
    "errors": [
     {
+     "case": "No text",
+     "note": "text is absent or null. Nothing is sent and the prompt stays open. An empty string is an answer.",
+     "text": "error: text is required",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
      "case": "A part could not be confirmed as sent",
      "note": "done was false. The prompt is still open; at its end the asker is told that the answer may be missing. The text is for a broken connection; the last words name the cause.",
      "text": "mash: this part of the answer could not be confirmed as sent; at its end the asker is told that the answer may be missing: nats: connection closed",

@@ -768,15 +768,18 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 				"done": flag("End the answer. Default true; false sends a partial answer.")}, "request_id", "text"),
 			Call: call(func(_ context.Context, ep *endpoint.Endpoint, raw json.RawMessage) (string, error) {
 				var a struct {
-					RequestID string `json:"request_id"`
-					Text      string `json:"text"`
-					Done      *bool  `json:"done"`
+					RequestID string  `json:"request_id"`
+					Text      *string `json:"text"`
+					Done      *bool   `json:"done"`
 				}
 				if err := json.Unmarshal(raw, &a); err != nil {
 					return "", err
 				}
+				if a.Text == nil { // absent or null; "" is an answer. Refused before the prompt is touched.
+					return "", cmdcore.ToolError(cliframe.Usagef("text is required"))
+				}
 				done := a.Done == nil || *a.Done
-				if err := ep.Reply(a.RequestID, a.Text, done); err != nil {
+				if err := ep.Reply(a.RequestID, *a.Text, done); err != nil {
 					return "", err
 				}
 				if done {
