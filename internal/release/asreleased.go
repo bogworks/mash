@@ -39,9 +39,9 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	tc, err := stringLit(decl["Toolchain"])
-	if err != nil || !toolchainRE.MatchString(tc) {
-		return nil, fmt.Errorf("no readable Toolchain (got %q)", tc)
+	tc, err := declaredToolchain(decl)
+	if err != nil {
+		return nil, err
 	}
 	programs, err := stringList(decl["Programs"])
 	if err != nil {
@@ -104,6 +104,15 @@ func declarations(srcs ...[]byte) (map[string]ast.Expr, error) {
 		}
 	}
 	return decl, nil
+}
+
+// declaredToolchain is the toolchain a release with these declarations is built with.
+func declaredToolchain(decl map[string]ast.Expr) (string, error) {
+	tc, err := stringLit(decl["Toolchain"])
+	if err != nil || !toolchainRE.MatchString(tc) {
+		return "", fmt.Errorf("no readable Toolchain (got %q)", tc)
+	}
+	return tc, nil
 }
 
 // declaredVersionVar is the variable a release with these declarations stamps.

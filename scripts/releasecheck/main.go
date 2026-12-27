@@ -486,6 +486,7 @@ func check(ctx context.Context, o Options) error {
 	// And this one is above the latest published release.
 	r.step("the version is above the latest published release", aboveLatestPublished(o))
 
+	r.step(ourToolchainStep, ourToolchain(o, x))
 	// Reproducible: two fresh clones in different directories give the same bytes, and the binary says what it is.
 	r.step("X builds reproducibly and reports its version", reproducible(ctx, o, x))
 	// The plugin manifest, as committed at X, names the release: Claude Code updates an installed plugin only when
@@ -970,6 +971,9 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 	}
 	if published == *resp.IsDraft { // what we built to was chosen by the first read: the two must agree (published.go)
 		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
+	}
+	if *resp.IsDraft { // a published release is re-verified with its own toolchain
+		r.step(ourToolchainStep, ourToolchain(o, x))
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
 	// From 0.5.7 a draft's body is docs/release-notes/<version>.md at X.

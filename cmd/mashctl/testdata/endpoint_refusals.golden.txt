@@ -283,13 +283,13 @@ stdout:
 exit 1
 stderr:
 error: the creds file <TMP>/o.g.a.creds is not this endpoint's current creds: its JWT is named "o.g.b", not o.g.a; nothing was changed
-hint: mv <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a
 stdout:
 == reissue_creds_unreadable
 exit 1
 stderr:
 error: the creds file <TMP>/o.g.a.creds exists but holds a JWT that is not a user JWT; nothing was changed
-hint: mv <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old
+hint: mv -n <TMP>/o.g.a.creds <TMP>/o.g.a.creds.old && mashctl endpoint reissue o.g.a
 stdout:
 == reissue_servers_short
 exit 1

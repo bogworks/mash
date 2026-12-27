@@ -40,11 +40,13 @@ func TestReceiveFetchPartialThenEnded(t *testing.T) {
 				defer p.r.mu.Unlock()
 				return len(p.r.list) == n && len(p.r.waiting) == 0
 			}, nil)
+			var next program
 			if how == "Stop" {
 				p.r.Stop()
 			} else {
 				g.freeName()
-				if err := g.open(g.line.url()).ep.TakeName(ctxFor(t, 10*time.Second)); err != nil {
+				next = g.open(g.line.url())
+				if err := next.ep.TakeName(ctxFor(t, 10*time.Second)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -54,6 +56,24 @@ func TestReceiveFetchPartialThenEnded(t *testing.T) {
 			}
 			if how == "name lost" {
 				wantLost(t, "Fetch", err)
+				r, err := next.ep.StartReceiving(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(r.Stop)
+				next.r = r
+			} else {
+				p.ep.Close()
+				next = g.hold()
+			}
+			// Handed back, so here long before the server's 30 s are over.
+			again, back := ctxFor(t, 10*time.Second), 0
+			for back < n {
+				got, err := next.r.Fetch(again, n)
+				if err != nil {
+					t.Fatalf("the next holder got %d of %d: %v", back, n, err)
+				}
+				back += len(got)
 			}
 		})
 	}
@@ -238,6 +258,22 @@ func TestReceiveFetchCredentialHandedBack(t *testing.T) {
 	}
 }
 
+// The receiver ends while Fetch's first question to the server fails: Fetch returns why it ended.
+func TestReceiveFetchEndedWhileAsking(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.hold()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fetchCounted = func() {
+		p.r.Stop()
+		cancel() // the question fails
+	}
+	t.Cleanup(func() { fetchCounted = nil })
+	if got, err := p.r.Fetch(ctx, 1); len(got) != 0 || !errors.Is(err, errReceiverStopped) {
+		t.Fatalf("Fetch: %d mails, %v; want the receiver's own error", len(got), err)
+	}
+}
+
 // Handed-back mail counts towards the most the server leaves unconfirmed: when it fills that, Fetch returns none.
 func TestReceiveFetchHandedBackFills(t *testing.T) {
 	g := newRig(t, 0)
@@ -273,6 +309,7 @@ func (deafAck) Ack() error { return errors.New("not sent") }
 // What the Receiver holds as handed back is counted once, and leaves when it passes, is acknowledged or is below the
 // floor.
 func TestReceiveFetchAside(t *testing.T) {
+	setVar(t, &leaseConfirmFor, time.Hour) // a forced verdict holds as long as the test needs it
 	for _, then := range []string{"passed", "acknowledged", "ack failed", "below the floor"} {
 		t.Run(then, func(t *testing.T) {
 			g := newRig(t, 0)

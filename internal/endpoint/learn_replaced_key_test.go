@@ -133,7 +133,7 @@ func TestReloadSenderReplacedKeyClearsLastSeen(t *testing.T) {
 	a.mu.Lock()
 	a.lastSeen[tkey("b")] = time.Now()
 	a.mu.Unlock()
-	if !a.reloadSender(sap.SenderHeader{V: 1, User: cur.User, Name: tkey("b")}) {
+	if ok, _, _ := a.reloadSender(sap.SenderHeader{V: 1, User: cur.User, Name: tkey("b")}); !ok {
 		t.Fatal("the reload did not install the new record")
 	}
 	a.mu.RLock()

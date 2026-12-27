@@ -283,7 +283,7 @@ func TestEndpointReissueReadsOnce(t *testing.T) {
 					}
 					out[k] = rev
 				}
-				if c.moved { // as another reissue does it: the key it replaces is cancelled by it
+				if c.moved && len(reads) == 1 { // as another reissue does it: the key it replaces is cancelled by it
 					_, acct, err := w.adm.UserOf(w.ctx, addr)
 					if err == nil {
 						err = w.adm.RecordIssuedChecked(w.ctx, store.Issued{PublicKey: movedTo, Address: addr.Flat(), Owner: addr.Owner,
@@ -313,8 +313,12 @@ func TestEndpointReissueReadsOnce(t *testing.T) {
 			if c.moved {
 				cancelled[0] = movedTo
 			}
-			if lists != 1 || further != 0 || len(reads) != 1 || !slices.Equal(reads[0], read) {
-				t.Errorf("%d lists, reads %v and %d further ones, want one list and one read of %v", lists, reads, further, read)
+			want := [][]string{read}
+			if !c.staged { // a supplied key is read again, alone, once the locks are held
+				want = append(want, []string{pub})
+			}
+			if lists != 1 || further != 0 || !slices.EqualFunc(reads, want, slices.Equal) {
+				t.Errorf("%d lists, reads %v and %d further ones, want one list and the reads %v", lists, reads, further, want)
 			}
 			if warned := strings.Contains(flat(r.errs), "warning: earlier keys of "+againAlice+" were not checked: the list failed"); warned != c.unlisted {
 				t.Errorf("warned %v: %q", warned, r.errs)

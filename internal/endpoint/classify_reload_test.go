@@ -74,3 +74,40 @@ func TestClassifySenderInstalledByALoad(t *testing.T) {
 		})
 	}
 }
+
+// A full load that listed the directory before the sender was added is installed just after the sender's look-up, and
+// drops the sender again: the mail is judged by what the look-up found. NEEDS A NATS SERVER (testenv.Start, in process).
+func TestClassifySenderDroppedByAnOlderLoad(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	held := newHeldAt(t)
+	hold := held.pass
+	rereadHook.Store(&hold)
+	t.Cleanup(func() { rereadHook.Store(nil) })
+	full := held.start(t, func() error { return a.loadDirectory(ctx) }) // it has listed, without c
+	f.add(t, "c")
+	install := func() {
+		held.release()
+		if err := <-full; err != nil {
+			t.Errorf("the full load: %v", err)
+		}
+		if listed(a, "c") {
+			t.Error("test setup: the older load did not drop c")
+		}
+	}
+	lookedUpHook.Store(&install)
+	t.Cleanup(func() { lookedUpHook.Store(nil) })
+	subj, body := taddr("a").MailSubject(), []byte("hello")
+	h, err := identity(t, f.creds["c"]).Sign(subj, body, tkey("c"), time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, trust, _, ok, unread := a.classifyRead(subj, []string{h.Encode()}, body, time.Now())
+	if !ok || trust != sap.TrustVerified || unread != nil {
+		t.Errorf("classify: %q %v, ok %v, unread %v; want verified", from, trust, ok, unread)
+	}
+}

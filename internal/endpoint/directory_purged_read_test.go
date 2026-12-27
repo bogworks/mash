@@ -193,6 +193,7 @@ func TestFullLoadPassedEveryTimeGivesUp(t *testing.T) {
 	}
 	a.mu.Lock()
 	a.markLearnedOutside(tkey("b"))
+	loads := a.fullLoads
 	a.mu.Unlock()
 	rounds := 0
 	hook := func() {
@@ -212,6 +213,9 @@ func TestFullLoadPassedEveryTimeGivesUp(t *testing.T) {
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	if a.fullLoads != loads {
+		t.Errorf("%d loads installed, want none", a.fullLoads-loads)
+	}
 	if _, marked := a.learnedOutside[tkey("b")]; !marked {
 		t.Error("a marker was cleared")
 	}

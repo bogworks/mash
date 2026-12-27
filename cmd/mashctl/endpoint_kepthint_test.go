@@ -373,8 +373,12 @@ func TestEndpointStagedRevokedHint(t *testing.T) {
 	}
 }
 
-// No mashctl hint removes a file: none begins with rm, in the source or in the golden refusals.
+// No mashctl hint removes or overwrites a file: none begins with rm, and a suggested mv has -n, in the source and in
+// the golden refusals.
 func TestEndpointNoHintRemovesAFile(t *testing.T) {
+	// a step of a hint, its first or one after &&
+	removes := regexp.MustCompile(`(^|&& *)(rm|remove|delete) `)
+	movesOver := regexp.MustCompile(`(^|&& *)mv ([^-]|-[^n])`)
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +394,7 @@ func TestEndpointNoHintRemovesAFile(t *testing.T) {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
-				if s, err := strconv.Unquote(l.Value); err == nil && (s == "rm" || strings.HasPrefix(s, "rm ")) {
+				if s, err := strconv.Unquote(l.Value); err == nil && (s == "rm" || removes.MatchString(s) || movesOver.MatchString(s)) {
 					t.Errorf("%s: %q", fset.Position(l.Pos()), s)
 				}
 			}
@@ -401,7 +405,9 @@ func TestEndpointNoHintRemovesAFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if regexp.MustCompile(`(hint: |"hint": *")rm `).Match(golden) {
-		t.Error("a golden hint begins with rm")
+	for _, m := range regexp.MustCompile(`(?m)(?:hint: |"hint": *")([^"\n]*)`).FindAllSubmatch(golden, -1) {
+		if hint := string(m[1]); removes.MatchString(hint) || movesOver.MatchString(hint) {
+			t.Errorf("a golden hint removes or writes over a file: %q", hint)
+		}
 	}
 }

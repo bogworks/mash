@@ -418,7 +418,8 @@ func TestEndpointRevokedKeyOfAnUntaggedLaterRecord(t *testing.T) {
 						t.Fatal(err)
 					}
 					want = "the staged key was revoked; it was kept: move it aside and run again: " + pending
-					hint = "mv -n " + pending + " " + pending + ".old && mashctl " + strings.Join(args, " ")
+					// the endpoint exists, so a new key comes from a reissue, also after a create
+					hint = "mv -n " + pending + " " + pending + ".old && mashctl endpoint reissue " + a.String()
 					extras = [][]string{nil}
 				} else {
 					args = append(args, "--out", out, "--public-key", pubFile(t, pub))

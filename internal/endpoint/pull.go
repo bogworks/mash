@@ -123,6 +123,15 @@ func (p *inboxPull) Taken(n int) {
 	}
 }
 
+// full reports whether nothing is asked for and enough is open, so that the server sends nothing until Taken.
+func (p *inboxPull) full() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fullLocked()
+}
+
+func (p *inboxPull) fullLocked() bool { return p.asked <= 0 && p.open >= pullMessages/2 }
+
 // end stops the asking. It may be called more than once.
 func (p *inboxPull) end() {
 	p.mu.Lock()
@@ -220,7 +229,7 @@ func (p *inboxPull) silent() {
 	defer p.mu.Unlock()
 	// With nothing asked for and enough open, the server has no request to send heartbeats for: that is no fault, and Taken
 	// starts the asking and the timer again.
-	if p.ended || p.asked <= 0 && p.open >= pullMessages/2 {
+	if p.ended || p.fullLocked() {
 		return
 	}
 	p.askAnew()
@@ -244,6 +253,8 @@ func (p *inboxPull) watch() {
 }
 
 // askAnew counts on nothing that was asked for before. What is open stays counted. The caller holds mu.
+// Messages of the old request that are still on their way make asked too low, so that for a moment a little more than
+// pullMessages can be under way.
 func (p *inboxPull) askAnew() {
 	p.asked = 0
 	p.ask(pullMessages - p.open)

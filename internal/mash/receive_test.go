@@ -165,6 +165,32 @@ func saidNothingInternal(t *testing.T, err error) {
 	}
 }
 
+// An error that the server answered with is not told as no answer.
+func TestReceiveErrorSaysWhatTheServerSaid(t *testing.T) {
+	_, a, _, _ := holdPair(t)
+	e := openOK(t, a)
+	said := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "system temporarily unavailable"}
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"an answer", fmt.Errorf("mash: inbox: %w", said),
+			"mash: the server answered with an error while Fetch asked for mail: system temporarily unavailable; try again"},
+		{"no answer", fmt.Errorf("mash: inbox: %w", context.DeadlineExceeded),
+			"mash: the server did not answer while Fetch asked for mail; try again"},
+	} {
+		got := e.receiveError(context.Background(), c.err, "Fetch asked for mail")
+		if got.Error() != c.want || !errors.Is(got, c.err) {
+			t.Errorf("%s: %v, want %q", c.name, got, c.want)
+		}
+	}
+	var api *jetstream.APIError
+	if got := e.receiveError(context.Background(), said, "Fetch asked for mail"); !errors.As(got, &api) || api != said {
+		t.Errorf("errors.As finds %v", api)
+	}
+}
+
 func TestReceiveEveryField(t *testing.T) {
 	_, a, _, other := holdPair(t)
 	e := openOK(t, a)
@@ -415,8 +441,9 @@ func TestReceiveAfterCloseWithUnconfirmed(t *testing.T) {
 		sendOK(t, other, alice, fmt.Sprint(i), SendOptions{})
 	}
 	var got []*Mail
+	all := within(t, 20*time.Second)
 	for len(got) < 5 {
-		more, err := e.Fetch(within(t, 10*time.Second), 5-len(got))
+		more, err := e.Fetch(all, 5-len(got))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -708,16 +735,30 @@ func TestReceiveChild(t *testing.T) {
 				stop()
 			}
 			say("save", m.Key, m.Text)
+			var first chan error // the Confirm that is under way, "in Confirm" only
 			switch mode {
 			case "after saving":
 				say("at", m.Key)
 				stop()
 			case "in Confirm":
 				_, _ = bufio.NewReader(os.Stdin).ReadString('\n') // the line is cut now
-				go func() { time.Sleep(300 * time.Millisecond); say("at", m.Key) }()
+				first = make(chan error, 1)
+				go func() { first <- e.Confirm(ctx, m) }()
+				select {
+				case err := <-first:
+					say("failed", "Confirm returned:", err)
+					os.Exit(2)
+				case <-time.After(300 * time.Millisecond):
+					say("at", m.Key)
+				}
 			}
 			for {
-				err := e.Confirm(ctx, m)
+				var err error
+				if first != nil {
+					err, first = <-first, nil
+				} else {
+					err = e.Confirm(ctx, m)
+				}
 				if err == nil {
 					break
 				}
