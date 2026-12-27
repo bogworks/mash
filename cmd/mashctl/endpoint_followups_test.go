@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,6 +57,55 @@ func TestEndpointReissueLeavesALiveMarkerToItsReissue(t *testing.T) {
 			}
 			_, se, code = followHint(t, h, strings.Replace(want, "--public-key PATH", "--public-key "+live, 1))
 			finished(t, h, b, out, livePub, se, code)
+		})
+	}
+}
+
+// A create or reissue whose output, read back, does not hold the run's key is no success: it keeps <out>.pending and
+// names the output, and the same command leads to an end.
+func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
+	for _, c := range []string{"create", "create-rerun", "reissue"} {
+		t.Run(c, func(t *testing.T) {
+			h, _, _ := keptEnv(t)
+			a := ad("unverified")
+			verb, done := "create", "created"
+			args, out := []string{"endpoint", "create", a.String()}, h.creds(a)
+			spoil := func() { mustWrite(t, out, []byte("not creds\n")) }
+			switch c {
+			case "create":
+				epSyncDir = func(string) error { spoil(); return nil }
+			case "create-rerun":
+				args, out = stoppedRun(t, h, "create", a, false)
+				epBeforeKeepCheck = spoil
+			case "reissue":
+				verb, done, args[1] = "reissue", "reissued", "reissue"
+				h.seed(a)
+				epBeforeVerify = spoil
+			}
+			t.Cleanup(func() { epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil })
+			so, se, code := h.run(args...)
+			want := "endpoint " + a.String() + " was " + done + ", but " + out + ", read back, does not hold its key, so " +
+				out + ".pending was kept"
+			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
+				t.Fatalf("%d %q %q", code, so, se)
+			}
+			if hint := hintLine(t, se); hint != "mashctl endpoint "+verb+" "+a.String() {
+				t.Fatalf("hint %q", hint)
+			}
+			if _, err := os.Lstat(out + ".pending"); err != nil {
+				t.Fatal("the pending file is gone")
+			}
+			epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil
+			// The junk at the output path is in the way: each hint is followed until a run succeeds.
+			for range 3 {
+				_, se, code = followHint(t, h, hintLine(t, se))
+				if code == 0 {
+					break
+				}
+			}
+			if code != 0 || !gone(t, out+".pending") {
+				t.Fatalf("after the hints: %d %q", code, se)
+			}
 		})
 	}
 }

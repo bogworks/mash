@@ -242,11 +242,19 @@ func epReadMarker(pending string) (pub string, addr sap.Address, ok bool) {
 	return lines[0], addr, true
 }
 
-// epPendingLeft is the failure of a create or reissue (done says which) that wrote the output and could not remove
-// <out>.pending. It is no success: the next reissue would finish with the key left there instead of making a new one.
-// bak is where the file that was at the output path went, if one was moved.
-func epPendingLeft(addr sap.Address, done, outPath, bak string, err error) error {
+// errEpUnverified is epRemovePending's error when the output, read back, does not hold the key.
+var errEpUnverified = errors.New("the output does not hold the key")
+
+// epPendingLeft is the failure of a create or reissue (done says which) that wrote the output and kept <out>.pending:
+// the output, read back, does not hold the key, and the same command (again) finishes; or the file could not be
+// removed. It is no success: the next reissue would finish with the key left there instead of making a new one. bak is
+// where the file that was at the output path went, if one was moved.
+func epPendingLeft(addr sap.Address, done, outPath, bak, again string, err error) error {
 	pending := outPath + ".pending"
+	if errors.Is(err, errEpUnverified) {
+		return cliframe.Failf("endpoint %s was %s, but %s, read back, does not hold its key, so %s was kept%s",
+			addr, done, outPath, pending, oldFileNote(bak)).WithWrap().WithHint(again)
+	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		err = pe.Err // the path is named already
@@ -262,15 +270,16 @@ var epAtRemove func(removed bool)
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock. drop is
 // true when nothing is left to finish with the file (ADR 0297): a refused run removes the .pending file it made, and a
 // superseded run, whose key is dead, the file of its key. Else the run made or resumes the file, and it goes once the
-// output, read back, holds the key. Every other run keeps it. The error is that of the removal: a run that succeeded
-// reports it (epPendingLeft), and a refused one names the file that is still there (epNoteKept).
+// output, read back, holds the key; when it does not, the error is errEpUnverified. Every other run keeps it. Else the
+// error is that of the removal: a run that succeeded reports either (epPendingLeft), and a refused one names the file
+// that is still there (epNoteKept).
 func epRemovePending(outPath string, addr sap.Address, join bool, pub string, drop bool) error {
 	pending := outPath + ".pending"
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
 		return nil
 	}
 	if !drop && !epOutHolds(outPath, addr, join, pub) {
-		return nil
+		return errEpUnverified
 	}
 	if epAtRemove != nil {
 		epAtRemove(false)
@@ -1582,7 +1591,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run
 	// stopped before this point finds it and finishes without revoking the key it installed.
 	if err := epRemovePending(outPath, addr, r.join, res.PublicKey, false); err != nil {
-		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, err)}
+		return "", 0, nil, &epFail{bare: epPendingLeft(addr, "reissued", outPath, bak, r.again, err)}
 	}
 	if bak != "" {
 		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error

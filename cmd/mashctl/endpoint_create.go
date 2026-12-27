@@ -876,7 +876,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			if good {
 				if err := epRemovePending(outPath, addr, t.join, pendingKey, false); err != nil {
-					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", err)
+					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", t.again, err)
 				}
 				return t, epResult{userPub: pendingKey}, nil
 			}
@@ -1082,7 +1082,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		if t.makeKey {
 			if err := epRemovePending(outPath, addr, t.join, res.PublicKey, false); err != nil {
-				return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, err)
+				return t, epResult{}, epPendingLeft(addr, "created", outPath, bak, t.again, err)
 			}
 		}
 		if bak != "" {
