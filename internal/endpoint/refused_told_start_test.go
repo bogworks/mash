@@ -173,3 +173,32 @@ func TestClaimedSenderIsWrittenBeforeTheRefusalIsListed(t *testing.T) {
 		t.Fatalf("after a lost list: senders %q, want %q", got, want)
 	}
 }
+
+// Listed refusals that have all expired out of the inbox stream are taken as told: an upgrade says nothing of them,
+// whether newer mail is stored or the stream is empty.
+func TestStartTakesExpiredRefusalsAsTold(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		e, _, _, send := toldRig(t, 2)
+		refuseNamed(t, e, 1)
+		refuseNamed(t, e, 2)
+		if newer {
+			send()
+		}
+		s, err := e.js.Stream(context.Background(), e.ident.InboxStream())
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := *e.bindInfo.Load()
+		info.State = s.CachedInfo().State
+		// What expiry leaves: the two refused messages are gone, and FirstSeq is past them.
+		info.State.FirstSeq = 3
+		if !newer {
+			info.State.Msgs, info.State.LastSeq = 0, 2
+		}
+		e.bindInfo.Store(&info)
+		e.markOldRefusalsTold(context.Background())
+		if r, ok := UntoldRefusals(e.cfg, time.Now()); ok {
+			t.Fatalf("newer mail %v: expired refusals are announced: %+v", newer, r)
+		}
+	}
+}
