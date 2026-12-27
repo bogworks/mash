@@ -169,9 +169,9 @@ func epOthersFile(outPath string, addr sap.Address, pub string) bool {
 // of this rotation, or nil. A staged key is finished by a reissue that makes its own key (reissueOut), with a file at the
 // output path moved aside first. A marker holds no secret, and only the public key file of its run finishes it: it is
 // moved aside, and the same command (again) runs.
-// keyOf is the directory's user key of an address: with no endpoint a staged key is moved aside, and a marker whose key
+// join reports whether reissueOut names --out. keyOf is the directory's user key of an address: with no endpoint a staged key is moved aside, and a marker whose key
 // the directory names is left for its reissue, which is the hint.
-func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, keyOf func(sap.Address) (string, error)) error {
+func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, join bool, keyOf func(sap.Address) (string, error)) error {
 	if !epOthersFile(outPath, addr, pub) {
 		return nil
 	}
@@ -210,7 +210,7 @@ func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut st
 	// reissueOut names addr once; the public key file's name is not known.
 	finish := strings.Replace(reissueOut, " "+addr.String(), " "+maddr.String(), 1)
 	// The marker is beside the creds file, so the command has no --out, and --public-key needs one.
-	if !strings.Contains(finish, " --out ") {
+	if !join {
 		finish += " " + flagWord("--out", outPath, "PATH")
 	}
 	finish += " --public-key PATH"
@@ -427,7 +427,9 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 				e = e.WithHint(hint)
 			}
 		}
-		e = epMovedMarker(t, f.code, f.hint, e)
+		if !f.noHint || f.noRoom { // else no command helps, with another key either
+			e = epMovedMarker(t, f.code, f.hint, e)
+		}
 		if f.code == "endpoint_missing" {
 			e = e.WithHint(in.cmd("mashctl endpoint list"))
 		}
@@ -924,7 +926,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			}
 		}
 		// Only this rotation's own marker may be at the pending path: anything else is another run's.
-		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, r.keyOf); err != nil {
+		if err := epOthersPending(outPath, addr, pub, r.again, r.reissueOut, r.join, r.keyOf); err != nil {
 			return k, &epFail{bare: err}
 		}
 		if resume {
@@ -1693,7 +1695,7 @@ func (r *epRun) markerFail(addr sap.Address, outPath string) *epFail {
 	if epAtMarker != nil {
 		epAtMarker()
 	}
-	if err := epOthersPending(outPath, addr, "", r.again, r.reissueOut, r.keyOf); err != nil {
+	if err := epOthersPending(outPath, addr, "", r.again, r.reissueOut, r.join, r.keyOf); err != nil {
 		return &epFail{bare: err}
 	}
 	return nil

@@ -572,9 +572,9 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 	h := newFleetEnv(t)
 	calls := fakeRevoke(t, nil)
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
-	out := filepath.Join(t.TempDir(), "x.join")
 	for _, k := range recordKinds(t, h, at) {
 		t.Run(k.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "x.join")
 			a := ad("d-" + k.name)
 			pub := h.seedNoRecord(a)
 			k.spoil(a, pub)
@@ -603,6 +603,15 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 			}
 			if got := epSnapshot(t, h, h.dir); got != before {
 				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+			}
+			if !k.plain() { // the marker of this rotation gets no hint either: another key would be refused too
+				mustWrite(t, out+".pending", epMarker(pub, a, false))
+				for _, verb := range []string{"create", "reissue"} {
+					so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+					if code != 1 || so != "" || !strings.Contains(flat(se), want) || !hinted(se, "") {
+						t.Errorf("%s with a marker: %d %q %q", verb, code, so, se)
+					}
+				}
 			}
 			if k.plain() {
 				if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {

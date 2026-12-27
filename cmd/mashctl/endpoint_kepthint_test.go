@@ -153,6 +153,32 @@ func TestEndpointKeptPendingHintsOfCreate(t *testing.T) {
 			t.Error("the file in the way was not kept")
 		}
 	})
+	// The same with an endpoint that is there: the file is moved aside and reissue takes the staged key.
+	t.Run("output-in-the-way-of-an-endpoint", func(t *testing.T) {
+		h, pub, seed := keptEnv(t)
+		a, out := ad("way-there"), filepath.Join(t.TempDir(), "w.join")
+		h.seed(a)
+		mustWrite(t, out+".pending", seed)
+		mustWrite(t, out, []byte("keep me\n"))
+		hint := "mv -n " + out + " " + out + ".old && mashctl endpoint reissue " + a.String() + " --out " + out
+		keptRefusal(t, h, "already exists", out+".pending", hint, "endpoint", "create", a.String(), "--out", out)
+		_, se, code := followHint(t, h, hint)
+		finished(t, h, a, out, pub, se, code)
+	})
+	// The endpoint has the staged key: the same create finishes.
+	t.Run("output-in-the-way-of-its-own-key", func(t *testing.T) {
+		h, pub, seed := keptEnv(t)
+		a, out := ad("way-own"), filepath.Join(t.TempDir(), "w.join")
+		if _, err := enrollCreateFor(h, a, pub); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, out+".pending", seed)
+		mustWrite(t, out, []byte("keep me\n"))
+		hint := "mv -n " + out + " " + out + ".old && mashctl endpoint create " + a.String() + " --out " + out
+		keptRefusal(t, h, "already exists", out+".pending", hint, "endpoint", "create", a.String(), "--out", out)
+		_, se, code := followHint(t, h, hint)
+		finished(t, h, a, out, pub, se, code)
+	})
 	// The address has another key: reissue takes the staged one.
 	for _, join := range []bool{false, true} {
 		t.Run(map[bool]string{false: "taken", true: "taken-join"}[join], func(t *testing.T) {
@@ -317,6 +343,61 @@ func TestEndpointCreatePublicKeyKeepsAnothersPending(t *testing.T) {
 				finished(t, h, a, out, want, se, code)
 			})
 		}
+	}
+}
+
+// The endpoint already has the key given to create, so a reissue would refuse it: once another run's marker is moved
+// aside the same create finishes.
+func TestEndpointCreateWithTheEndpointsOwnKeyBesideAnothersMarker(t *testing.T) {
+	h, other, _ := keptEnv(t)
+	a, out := ad("own-key"), filepath.Join(t.TempDir(), "p.join")
+	pub, file, _ := epKey(t, t.TempDir(), "mine")
+	if _, err := enrollCreateFor(h, a, pub); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, out+".pending", epMarker(other, a, false))
+	args := []string{"endpoint", "create", a.String(), "--out", out, "--public-key", file}
+	_, se, code := h.run(args...)
+	hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl " + strings.Join(args, " ")
+	if code != 1 || hintLine(t, se) != hint {
+		t.Fatalf("%d %q, want hint %q", code, se, hint)
+	}
+	_, se, code = followHint(t, h, hint)
+	finished(t, h, a, out, pub, se, code)
+}
+
+// The hint that finishes a stopped reissue names --out once, and names it when the marker is beside the creds file,
+// whatever text the values of the other flags hold.
+func TestEndpointStoppedReissueHintNamesOutOnce(t *testing.T) {
+	for _, what := range []string{"dash-join-file", "out-in-a-global-flag"} {
+		t.Run(what, func(t *testing.T) {
+			h := newFleetEnvAt(t, filepath.Join(t.TempDir(), "work --out folder"))
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("once")
+			h.seed(a)
+			_, file, _ := epKey(t, t.TempDir(), "mine")
+			args := []string{"endpoint", "reissue", a.String()}
+			var out, want string
+			if what == "dash-join-file" {
+				t.Chdir(t.TempDir())
+				out = "-x.join"
+				args = append(args, "--public-key", file, "--out=-x.join")
+				want = "mashctl endpoint reissue " + a.String() + " --out=-x.join --public-key PATH"
+			} else {
+				// The join file is at the creds path, so the marker is beside the creds file.
+				out = h.creds(a)
+				args = append(args, "--config-dir", h.dir)
+				mustMove(t, out, out+".was")
+				want = " --out " + shellQuote(out) + " --public-key PATH"
+			}
+			mustWrite(t, out+".pending", epMarker(userOf(t, h, a), a, false))
+			_, se, code := h.run(args...)
+			got := hintLine(t, se)
+			if code != 1 || (what == "dash-join-file" && got != want) || !strings.HasSuffix(got, want) {
+				t.Fatalf("%d hint %q, want %q", code, got, want)
+			}
+		})
 	}
 }
 

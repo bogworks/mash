@@ -156,17 +156,20 @@ func (t epTarget) othersPending(pub string, keyOf func(sap.Address) (string, err
 	if t.verb == "create" {
 		again = t.createNext(keyOf, t.again)
 	}
-	return epOthersPending(t.outPath, t.addr, pub, again, t.reissueOut, keyOf)
+	return epOthersPending(t.outPath, t.addr, pub, again, t.reissueOut, t.join, keyOf)
 }
 
 // createNext is the command a create names once a file in its way is moved aside: the same command, the reissue of an
-// endpoint that is there (with the public key file it was given), or none for a deleted address, which cannot be used
-// again. unread is the answer when the directory cannot be read.
+// endpoint that is there with another key (with the public key file it was given), or none for a deleted address, which
+// cannot be used again. An endpoint that has t.pub already is finished by the same command: a reissue refuses that key.
+// unread is the answer when the directory cannot be read.
 func (t epTarget) createNext(keyOf func(sap.Address) (string, error), unread string) string {
 	key, err := keyOf(t.addr)
 	switch {
 	case err != nil:
 		return unread
+	case key != "" && key == t.pub:
+		return t.again
 	case key != "":
 		if t.pubFile != "" {
 			return t.reissueOut + " " + flagWord("--public-key", t.pubFile, "PATH")
@@ -727,6 +730,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	}
 	// refused is the refusal of f, a key that cannot be signed.
 	refused := func(f *epFail) (epTarget, epResult, error) {
+		if f.noHint && !f.noRoom { // no command helps, with another key either
+			return t, epResult{}, f.err(addr)
+		}
 		return t, epResult{}, epMovedMarker(t, f.code, f.hint, f.err(addr))
 	}
 	fail := func(code, detail string) (epTarget, epResult, error) {
@@ -1251,7 +1257,15 @@ func epKeptHint(t epTarget, code, stale string) string {
 				}
 			}
 		}
-		return epAsideHint(t.outPath, t.again)
+		again := t.again
+		if t.verb == "create" {
+			own := t
+			if stale != "" {
+				own.pub = stale // an endpoint with the staged key is this run's own
+			}
+			again = own.createNext(t.keyOf, t.again)
+		}
+		return epAsideHint(t.outPath, again)
 	case "creds_mismatch", "creds_unreadable": // a reissue: the creds file is in the way of the run that finishes
 		return epAsideHint(t.outPath, t.again)
 	case enroll.CodeAddressTaken:
