@@ -188,6 +188,12 @@ Another cause is an agent hosted by another SAP SDK whose session id is outside 
 
 By default `mash serve` delivers only mail whose trust is `verified`. Mail that is unsigned (`[absent]`), signed by an unknown key (`[unknown-signer]`), `[claimed]` or `[stale]` is not delivered and is counted as `not verified`; serve writes one line to its log for each: `refused message 12 from acme.demo.x: not verified (absent)`. The sender is not told. The `refused` row of `mash doctor` shows the count and a count for each class, and its state is `ok`: it reports mail, it is not a fault of this machine. `mash inbox` lists the message as a `refused` row with the sender `?` and the class as the reason, and `mash read 12` says `error: message 12 was refused: it was not verified` with the hint `mash doctor`. Neither shows the text. See "A refused message" above for the other classes. Find out why the sender is not verified (below). To receive such mail anyway, with its label, start the session with `MASH_ACCEPT_UNVERIFIED=1` (or set `accept_unverified` in `config.json`, or run `mash serve --accept-unverified`). Mail refused earlier is not delivered afterwards.
 
+## `refused  not verified` in the inbox after the sender was reissued
+
+`mash inbox` shows a `refused` row with the sender `?`, the reason `not verified` and no text, and there is no other notice. One cause: the sender's endpoint was given a new key (`mashctl endpoint reissue`) after it sent the message and before you read it. The message was signed with the old key, which is no longer known, and refusing it is intended: a reissue can follow a stolen key. It is not delivered afterwards, also not with `accept_unverified`. Ask the sender to send it again.
+
+To avoid it, whoever runs `mashctl` lets the receivers read the sender's mail before a reissue, or, when the key itself may stay, uses `mashctl endpoint renew` (0.6.7 on). A reissue after a stolen key should not wait for that.
+
 ## Mail arrives labelled `[unknown-signer]`, `[claimed]`, `[absent]` or `[stale]`
 
 These labels appear only when `accept_unverified` is set (above); otherwise that mail is refused and counted.
