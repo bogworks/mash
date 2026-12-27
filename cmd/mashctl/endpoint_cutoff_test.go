@@ -528,6 +528,9 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 					hint := ""
 					if old {
 						hint = setupFix
+					} else if mode == "public-key" && verb == "reissue" {
+						// no remedy of its own, but the marker goes: another key would be sent back to this one
+						hint = "mv -n " + pending + " " + pending + ".old && mash key create --out NAME.seed"
 					}
 					for _, extra := range [][]string{nil, {"--json"}} {
 						so, se, code := h.run(append(args, extra...)...)

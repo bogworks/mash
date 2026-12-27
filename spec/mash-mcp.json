@@ -642,8 +642,44 @@
      "exit": 0
     }
    ],
-   "errors": [],
-   "note": "Unchanged from 0.5.5. It has no mash command of its own; it is the answering half of mash prompt."
+   "errors": [
+    {
+     "case": "A part could not be confirmed as sent",
+     "note": "done was false. The prompt is still open; at its end the asker is told that the answer may be missing. The text is for a broken connection; the last words name the cause.",
+     "text": "mash: this part of the answer could not be confirmed as sent; at its end the asker is told that the answer may be missing: nats: connection closed",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
+     "case": "The end of the answer could not be confirmed as sent",
+     "note": "The prompt has ended, and the asker is told that the answer may be missing. Nothing is sent a second time.",
+     "text": "mash: the answer could not be confirmed as sent; it may be missing; the prompt has ended",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
+     "case": "The answer ended without a confirmed end",
+     "note": "The prompt has ended for this session: do not call reply again. The asker's prompt ends with an error, at the latest by its own time limit. Send the answer as mail.",
+     "text": "mash: the answer could not be confirmed as sent; it may be missing; the prompt has ended without a confirmed end",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
+     "case": "The end of the answer was not sent",
+     "note": "The prompt has ended for this session: do not call reply again. The asker's prompt ends by its own time limit with an error. Send the answer as mail. The last words name the cause.",
+     "text": "mash: the end of the answer was not sent: nats: outbound buffer limit exceeded",
+     "stream": "stderr",
+     "exit": 1
+    },
+    {
+     "case": "The answer is over the server's message size",
+     "note": "Nothing of it was sent. The prompt is still open; a shorter answer can follow.",
+     "text": "mash: the answer was not sent: nats: maximum payload exceeded",
+     "stream": "stderr",
+     "exit": 1
+    }
+   ],
+   "note": "The parameters and the result of a call that succeeds are those of 0.5.5. It has no mash command of its own; it is the answering half of mash prompt."
   }
  ],
  "server": [
