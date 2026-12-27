@@ -52,20 +52,21 @@ func (e *Endpoint) StatusNotes(ctx context.Context, now time.Time) (n Notes) {
 	}
 	n.Lost = ev.Unread
 	n.NewLost = e.untoldLost(streamIdentity(info), ev.Unread)
-	if ci == nil {
-		return n
-	}
-	waiting := int(ci.NumPending) + ci.NumAckPending
-	for seq := range classes {
-		if seq > ci.Delivered.Stream {
-			waiting--
+	// An inbox with no consumer has acknowledged nothing: every message not refused is waiting, as ReadInbox counts.
+	waiting, floor := int(info.State.Msgs)-len(classes), uint64(0)
+	if ci != nil {
+		waiting, floor = int(ci.NumPending)+ci.NumAckPending, ci.AckFloor.Stream
+		for seq := range classes {
+			if seq > ci.Delivered.Stream {
+				waiting--
+			}
 		}
 	}
 	if waiting <= 0 {
 		return n
 	}
 	var oldest time.Time
-	for seq := max(ci.AckFloor.Stream+1, info.State.FirstSeq); seq <= info.State.LastSeq; seq++ {
+	for seq := max(floor+1, info.State.FirstSeq); seq <= info.State.LastSeq; seq++ {
 		if _, refused := classes[seq]; refused {
 			continue
 		}

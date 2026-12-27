@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // What a session and its person are told of mail that is refused, waiting or dropped (ADR 0319; #3098, #3223).
@@ -318,6 +319,25 @@ func TestStatusNotesWaitingMail(t *testing.T) {
 	out, _ = w.cli(t, "a", "status", "--detail")
 	if !strings.Contains(ageless(out), "\nwaiting:        2 messages, the oldest for AGE\n") {
 		t.Fatalf("status --detail:\n%s", out)
+	}
+}
+
+// #3098: an inbox with no consumer has acknowledged nothing, so all it holds is waiting, as inbox counts it.
+func TestStatusNotesWaitingMailWithNoConsumer(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.env["a"]["MASH_WAKE_COUNT"] = "1"
+	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteConsumer(context.Background(), tAddr("a").InboxStream(), store.Consumer); err != nil {
+		t.Fatal(err)
+	}
+	w.cli(t, "b", "send", tTo("a"), "one")
+	w.cli(t, "b", "send", tTo("a"), "two")
+	out, code := w.cli(t, "a", "status")
+	if want := tTo("a") + ": ready, offline\n  waiting: 2 messages, the oldest for AGE (mash inbox)\n"; code != 0 || ageless(out) != want {
+		t.Fatalf("status %d:\n%q\nwant\n%q", code, out, want)
 	}
 }
 
