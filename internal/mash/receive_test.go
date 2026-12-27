@@ -1000,3 +1000,61 @@ func TestReceiveAllTogether(t *testing.T) {
 	}
 	t.Logf("%d kills, %d cuts, %d mails came again", kills, cuts, doubles)
 }
+
+// A mail that a program refused is not mail that mash serve kept, also when serve ran on the endpoint before (#3203).
+func TestReceiveRefusedMailIsNotShownAfterAServe(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	cfg, err := a.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.StateDir = t.TempDir() // of mash serve and mash read: the package writes nothing there
+	kept := sendOK(t, other, alice, "kept", SendOptions{})
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	serve, err := endpoint.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	go func() {
+		_ = serve.Run(ctx, func(string, map[string]string) error { return nil })
+		close(ran)
+	}()
+	eventually(t, "serve has the mail", func() bool { return d.unconfirmed(t) == 0 })
+	stop()
+	<-ran
+	serve.Close()
+
+	refused := sendOK(t, other, alice, "refused", SendOptions{})
+	b := address(t, peer)
+	if err := d.adm[b.Owner].Deprovision(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	var log syncBuf
+	a.Log = slog.New(slog.NewTextHandler(&log, nil))
+	e := openOK(t, a)
+	holdOK(t, e)
+	eventually(t, "the refused mail confirmed", func() bool { return d.unconfirmed(t) == 0 })
+	nothingWaits(t, e)
+	if got, want := log.String(), fmt.Sprintf("refused message %d from ", refused); !strings.Contains(got, want) {
+		t.Fatalf("the log: %s", got)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := endpoint.OpenClient(context.Background(), cfg) // as mash read does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if m, err := read.Read(context.Background(), kept); err != nil || string(m.Body) != "kept" {
+		t.Errorf("read of what serve kept: %+v %v", m, err)
+	}
+	var no *endpoint.RefusedMessageError
+	if m, err := read.Read(context.Background(), refused); !errors.As(err, &no) {
+		t.Errorf("read of what the program refused: %q %v", m.Body, err)
+	}
+}

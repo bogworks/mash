@@ -364,7 +364,7 @@ func TestALostListDropsOlderRanges(t *testing.T) {
 			if err := e.markJudging("s", func() uint64 { return 3 }); err != nil {
 				t.Fatal(err)
 			}
-			if j, _ := readJudgedSince(p); len(j.older) != 0 || j.to != 9 || j.from < 4 || !j.two {
+			if j, _ := readJudgedSince(p); len(j.older) != 0 || j.to != 9 || j.from < 9 || j.covers(5) || j.covers(9) || !j.two {
 				t.Fatalf("after the loss of %s: %+v", lost, j)
 			}
 		})
