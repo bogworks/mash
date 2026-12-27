@@ -6,6 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -36,3 +37,5 @@ func gAdd(w *wakingTracker, seq uint64, wakes bool) { w.add(spool.Ref{Seq: seq},
 func gDone(w *wakingTracker, seq uint64)            { w.done(spool.Ref{Seq: seq}) }
 func gListedW(w *wakingTracker, seq uint64)         { w.listed(spool.Ref{Seq: seq}) }
 func gReceived(w *wakingTracker, seq uint64)        { w.received(spool.Ref{Seq: seq}) }
+
+func gPending(m jetstream.Msg, mail render.Mail) pending { return pending{msg: m, mail: mail} }
