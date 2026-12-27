@@ -85,6 +85,7 @@ func TestLostAnswerPartMatchesSpec(t *testing.T) {
 		s.call(t, 41, "reply", `{"request_id":"`+id+`","text":"LOSTPART","done":false}`))
 	replyErrorCase(t, "The end of the answer could not be confirmed as sent",
 		s.call(t, 42, "reply", `{"request_id":"`+id+`","text":"the rest"}`))
+	proxy.setDown(false) // the last part and the end were kept while cut off
 	c, ok := specCases(t, "prompt")["The answering side could not confirm its answer"]
 	if !ok {
 		t.Fatal("spec/mash.json has no case for an answer that was not confirmed")
@@ -135,12 +136,6 @@ func TestUnsentEndMatchesSpec(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	id, _ := livePrompt(t, w, s) // as above, the asker is not waited for
 	proxy.setDown(true)
-	// A new try to connect shows that serve knows the connection is gone.
-	for end := time.Now().Add(testWait); !proxy.turnedAway(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("serve did not try to connect again")
-		}
-	}
 	// Ten parts of 800,000 bytes are under the client's 8 MiB; the eleventh goes over it.
 	part := `{"request_id":"` + id + `","text":"` + strings.Repeat("x", 800_000) + `","done":`
 	for i := range 10 {

@@ -16,20 +16,30 @@ import (
 	"github.com/bogworks/mash/internal/sapsdk"
 )
 
-// breakable is a proxy that breaks its connections and takes no new one while it is down. It tells when the server has
-// a subscription it was asked to watch for: it follows that SUB line with a PING of its own and waits for the PONG.
+// breakable is a proxy that breaks its connections and takes no new one while it is down. Nothing listens then, so a
+// try to connect is refused: nats.go counts one that is accepted and closed as a reconnect. It tells when the server
+// has a subscription it was asked to watch for: it follows that SUB line with a PING of its own and waits for the PONG.
 type breakable struct {
+	t       *testing.T
 	url     string
+	addr    string
+	server  string
 	mu      sync.Mutex
-	down    bool
-	conns   []net.Conn
+	ln      net.Listener // nil while down
+	conns   []link
 	watch   string        // the subject watched for; "" for none
 	sent    bool          // its SUB line and the PING went to the server
 	has     chan struct{} // closed on the PONG after them
 	trap    string        // a client line holding it is lost, and the connection with it; "" for none
 	lose    bool          // the trapped line came: what follows is lost too, up to the PING that breaks the connection
 	stalled bool          // the connections stay up and nothing is passed on, either way
-	turned  int           // connections turned away while down
+}
+
+// link is one connection through the proxy.
+type link struct {
+	c    *net.TCPConn  // to the client
+	s    net.Conn      // to the server
+	read chan struct{} // closed when no more is read from the client
 }
 
 func newBreakable(t *testing.T, url string) *breakable {
@@ -38,41 +48,51 @@ func newBreakable(t *testing.T, url string) *breakable {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &breakable{url: "nats://" + ln.Addr().String()}
-	t.Cleanup(func() { _ = ln.Close(); p.setDown(true) })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
-			if err != nil {
-				_ = c.Close()
-				continue
-			}
-			p.mu.Lock()
-			if p.down {
-				p.turned++
-				_, _ = c.Close(), s.Close()
-			} else {
-				p.conns = append(p.conns, c, s)
-				go p.lines(s, c, p.fromClient)
-				go p.lines(c, s, p.fromServer)
-			}
-			p.mu.Unlock()
-		}
-	}()
+	p := &breakable{t: t, url: "nats://" + ln.Addr().String(), addr: ln.Addr().String(),
+		server: strings.TrimPrefix(url, "nats://"), ln: ln}
+	t.Cleanup(func() { p.setDown(true) })
+	go p.accept(ln)
 	return p
 }
 
-// lines copies src to dst a line at a time, each through pass.
+func (p *breakable) accept(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		s, err := net.Dial("tcp", p.server)
+		if err != nil {
+			_ = c.Close()
+			continue
+		}
+		p.mu.Lock()
+		if p.ln != ln { // down since it was accepted
+			_, _ = c.Close(), s.Close()
+		} else {
+			l := link{c.(*net.TCPConn), s, make(chan struct{})}
+			p.conns = append(p.conns, l)
+			go func() {
+				p.lines(l.s, l.c, p.fromClient)
+				_, _ = l.c.Close(), l.s.Close()
+				close(l.read)
+			}()
+			go func() {
+				p.lines(l.c, l.s, p.fromServer)
+				_, _ = l.c.CloseWrite(), l.s.Close()
+			}()
+		}
+		p.mu.Unlock()
+	}
+}
+
+// lines copies src to dst a line at a time, each through pass, until src ends.
 func (p *breakable) lines(dst, src net.Conn, pass func([]byte) []byte) {
-	defer func() { _, _ = dst.Close(), src.Close() }()
 	r := bufio.NewReader(src)
 	for {
 		line, err := r.ReadBytes('\n')
-		if _, werr := dst.Write(pass(line)); err != nil || werr != nil {
+		_, _ = dst.Write(pass(line))
+		if err != nil {
 			return
 		}
 	}
@@ -91,6 +111,7 @@ func (p *breakable) fromClient(line []byte) []byte {
 		// The break waits for the PING of the client's flush, so that the flush is under way when it comes.
 		if string(line) == "PING\r\n" {
 			p.lose = false
+			p.stopListening()
 			p.cut()
 		}
 		return nil
@@ -123,30 +144,74 @@ func (p *breakable) subscribed(subject string) <-chan struct{} {
 	return p.has
 }
 
+// setDown true breaks every connection and returns when each client knows it; false listens again.
 func (p *breakable) setDown(down bool) {
+	p.t.Helper()
+	if !down {
+		p.listen()
+		return
+	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.down = down
-	if down {
-		p.cut()
+	p.stopListening()
+	conns := p.conns
+	p.conns = nil
+	p.mu.Unlock()
+	for _, l := range conns {
+		_, _ = l.s.Close(), l.c.CloseWrite()
+	}
+	// nats.go v1.56.0 processOpErr sets RECONNECTING and closes the connection under the client's lock: once the
+	// client's side is closed, the client says that it is not connected.
+	limit := time.After(30 * time.Second)
+	for _, l := range conns {
+		select {
+		case <-l.read:
+		case <-limit:
+			for _, l := range conns {
+				_ = l.c.Close()
+			}
+			p.t.Fatal("a client did not close its connection")
+		}
+	}
+}
+
+func (p *breakable) listen() {
+	p.t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		ln, err := net.Listen("tcp", p.addr)
+		if err == nil {
+			p.mu.Lock()
+			p.ln = ln
+			p.mu.Unlock()
+			go p.accept(ln)
+			return
+		}
+		if time.Now().After(end) {
+			p.t.Fatal(err)
+		}
+	}
+}
+
+// stopListening refuses every new try to connect; p.mu is held.
+func (p *breakable) stopListening() {
+	if p.ln != nil {
+		_ = p.ln.Close()
+		p.ln = nil
 	}
 }
 
 // cut breaks every connection; p.mu is held.
 func (p *breakable) cut() {
-	for _, c := range p.conns {
-		_ = c.Close()
+	for _, l := range p.conns {
+		_, _ = l.c.Close(), l.s.Close()
 	}
 	p.conns = nil
 }
 
-// swallow loses the next client line that holds at, and breaks the connection at the PING that follows it.
+// swallow loses the next client line that holds at, and at the PING that follows it breaks the connection and goes
+// down.
 func (p *breakable) swallow(at string) { p.mu.Lock(); defer p.mu.Unlock(); p.trap = at }
 
 func (p *breakable) stall() { p.mu.Lock(); defer p.mu.Unlock(); p.stalled = true }
-
-// turnedAway says whether a client has tried to connect again while the proxy was down.
-func (p *breakable) turnedAway() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.turned > 0 }
 
 type outBuf struct {
 	mu sync.Mutex
@@ -192,9 +257,10 @@ func TestPromptReplyWithALostConnectionFails(t *testing.T) {
 }
 
 // The end of the answer can go with the connection too: the silence that follows is told as a lost connection, not as
-// a timeout. The command's deadline shortens the 60 s wait.
+// a timeout. The command's deadline shortens the 60 s wait and leaves room for two of the client's 2 to 7 s waits
+// between tries to connect.
 func TestPromptReplyWithItsEndLostFails(t *testing.T) {
-	promptLost(t, true, "10s", "The connection is lost and no more of the answer comes", "one \n")
+	promptLost(t, true, "30s", "The connection is lost and no more of the answer comes", "one \n")
 }
 
 // promptLost runs a prompt whose connection is lost after the first piece of the answer. endLost: the rest of the

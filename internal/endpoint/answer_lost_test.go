@@ -16,14 +16,18 @@ import (
 )
 
 // cutter is a proxy that can break its connections: once when the client sends a line holding trap, which is
-// swallowed, or for as long as it is down. Once stalled it stays connected and passes nothing on, either way.
+// swallowed, or for as long as it is down. While down nothing listens, so a try to connect is refused: nats.go counts
+// one that is accepted and closed as a reconnect. Once stalled it stays connected and passes nothing on, either way.
 type cutter struct {
-	url   string
-	mu    sync.Mutex
-	trap  string
-	down  bool
-	conns []net.Conn
-	cut   chan struct{} // closed when the trap broke the connection
+	t      *testing.T
+	url    string
+	addr   string
+	server string
+	ln     net.Listener // nil while down
+	mu     sync.Mutex
+	trap   string
+	conns  []net.Conn
+	cut    chan struct{} // closed when the trap broke the connection
 	// stalled, and held: what the client sent since.
 	stalled bool
 	held    bytes.Buffer
@@ -55,31 +59,34 @@ func newCutter(t *testing.T, url string) *cutter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &cutter{url: "nats://" + ln.Addr().String(), cut: make(chan struct{})}
-	t.Cleanup(func() { _ = ln.Close(); p.setDown(true) })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			s, err := net.Dial("tcp", strings.TrimPrefix(url, "nats://"))
-			p.mu.Lock()
-			if err != nil || p.down {
-				p.mu.Unlock()
-				_ = c.Close()
-				if err == nil {
-					_ = s.Close()
-				}
-				continue
-			}
-			p.conns = append(p.conns, c, s)
-			p.mu.Unlock()
-			go func() { _, _ = io.Copy(gate{p, c}, s); _ = c.Close() }()
-			go p.upstream(c, s)
-		}
-	}()
+	p := &cutter{t: t, url: "nats://" + ln.Addr().String(), addr: ln.Addr().String(),
+		server: strings.TrimPrefix(url, "nats://"), ln: ln, cut: make(chan struct{})}
+	t.Cleanup(func() { p.setDown(true) })
+	go p.accept(ln)
 	return p
+}
+
+func (p *cutter) accept(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		s, err := net.Dial("tcp", p.server)
+		p.mu.Lock()
+		if err != nil || p.ln != ln { // no server, or down since it was accepted
+			p.mu.Unlock()
+			_ = c.Close()
+			if err == nil {
+				_ = s.Close()
+			}
+			continue
+		}
+		p.conns = append(p.conns, c, s)
+		p.mu.Unlock()
+		go func() { _, _ = io.Copy(gate{p, c}, s); _ = c.Close() }()
+		go p.upstream(c, s)
+	}
 }
 
 func (p *cutter) upstream(c, s net.Conn) {
@@ -115,14 +122,37 @@ func (p *cutter) swallow(at string) { p.mu.Lock(); p.trap = at; p.mu.Unlock() }
 
 // setDown true breaks every connection and takes no new one until setDown false.
 func (p *cutter) setDown(down bool) {
+	p.t.Helper()
+	if !down {
+		p.listen()
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.down = down
-	if down {
-		for _, c := range p.conns {
-			_ = c.Close()
+	if p.ln != nil { // first, so that no try after the cut is accepted
+		_ = p.ln.Close()
+		p.ln = nil
+	}
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
+}
+
+func (p *cutter) listen() {
+	p.t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		ln, err := net.Listen("tcp", p.addr)
+		if err == nil {
+			p.mu.Lock()
+			p.ln = ln
+			p.mu.Unlock()
+			go p.accept(ln)
+			return
 		}
-		p.conns = nil
+		if time.Now().After(end) {
+			p.t.Fatal(err)
+		}
 	}
 }
 
@@ -148,10 +178,17 @@ func pollFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// anew makes nc's connection, broken or not, come up again now and waits for it.
+// anew makes nc's connection, broken or not, come up again now and waits for it. It may drop one that has just come
+// back, so it is not for a client that may still be sending what it kept: that one is left to back.
 func anew(t *testing.T, nc *nats.Conn, was uint64) {
 	t.Helper()
 	_ = nc.ForceReconnect()
+	back(t, nc, was)
+}
+
+// back waits until nc is connected, and has been made anew since it had been so was times.
+func back(t *testing.T, nc *nats.Conn, was uint64) {
+	t.Helper()
 	pollFor(t, "a new connection", func() bool { return nc.Stats().Reconnects > was && nc.IsConnected() })
 }
 
@@ -275,7 +312,7 @@ func TestAnswerPartLostThenEndedWhileCutOff(t *testing.T) {
 	pollFor(t, "serve cut off", func() bool { return !q.a.nc.IsConnected() })
 	last := q.a.Reply(q.id, "second", true)
 	q.proxy.setDown(false)
-	anew(t, q.a.nc, was)
+	back(t, q.a.nc, was)
 	q.wantUnconfirmed(t, "second")
 	// The 503 and the end are both kept while cut off, so the text claims no more than it did.
 	if last == nil || !strings.HasSuffix(last.Error(), "; the prompt has ended") {
@@ -328,7 +365,7 @@ func TestAnswerWhileCutOffArrivesLater(t *testing.T) {
 		t.Error(err)
 	}
 	q.proxy.setDown(false)
-	anew(t, q.a.nc, was)
+	back(t, q.a.nc, was)
 	q.wantWhole(t, "all of it")
 }
 
@@ -343,8 +380,11 @@ func TestAnswerKeptPartLostWithTheNextConnection(t *testing.T) {
 	}
 	q.proxy.swallow("LOSTPART")
 	q.proxy.setDown(false)
-	_ = q.a.nc.ForceReconnect()
-	<-q.proxy.cut
+	select {
+	case <-q.proxy.cut:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the kept part did not go out")
+	}
 	anew(t, q.a.nc, was+1)
 	last := q.a.Reply(q.id, "second", true)
 	q.wantUnconfirmed(t, "second")
@@ -363,7 +403,7 @@ func TestAnswerKeptPartConfirmedByTheNextReply(t *testing.T) {
 		t.Error(err)
 	}
 	q.proxy.setDown(false)
-	anew(t, q.a.nc, was)
+	back(t, q.a.nc, was)
 	if err := q.a.Reply(q.id, "two ", false); err != nil {
 		t.Error(err)
 	}
@@ -486,12 +526,16 @@ func TestAnswerOverMaxPayloadLeavesThePromptOpen(t *testing.T) {
 }
 
 // The prompt's timeout passes while the last chunk is being confirmed: the prompt still ends once, without the 500.
+// Reply has to be called within that timeout, so it is not a short one.
 func TestAnswerTimeoutDuringTheFlush(t *testing.T) {
 	oldT := PromptTimeout
-	PromptTimeout = 500 * time.Millisecond
+	PromptTimeout = 5 * time.Second
 	t.Cleanup(func() { PromptTimeout = oldT })
+	oldF := answerFlushLimit
+	answerFlushLimit = 3 * PromptTimeout // the sleep in the hook counts against it
+	t.Cleanup(func() { answerFlushLimit = oldF })
 	q := ask(t)
-	hook := func() { time.Sleep(2 * PromptTimeout) }
+	hook := func() { time.Sleep(PromptTimeout) }
 	answerSentHook.Store(&hook)
 	t.Cleanup(func() { answerSentHook.Store(nil) })
 	if err := q.a.Reply(q.id, "in time", true); err != nil {
