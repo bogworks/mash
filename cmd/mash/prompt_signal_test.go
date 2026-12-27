@@ -331,45 +331,21 @@ func TestPromptSecondSignalEndsTheProcess(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			w := newWorld(t, "alpha", "beta")
-			// more than a pipe holds, and no end
-			answeringPeer(t, w, "beta", func(target *nats.Conn, r micro.Request) {
-				_ = target.Publish(r.Reply(), []byte(`{"type":"response","data":"`+strings.Repeat("x", 512<<10)+`"}`))
-			})
+			answeringPeer(t, w, "beta", endlessAnswer)
+			heedSignals(t)
 			cmd := exec.Command(mashBinary(t), "prompt", tTo("beta"), "hello")
 			for k, v := range w.env["alpha"] {
 				cmd.Env = append(cmd.Env, k+"="+v)
 			}
-			stdout, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			exited := make(chan struct{})
-			t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
-			_, readErr := io.ReadFull(stdout, make([]byte, 1)) // the answer is being written; no more is read
-			go func() { _, _ = cmd.Process.Wait(); close(exited) }()
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
+			exited := heldUp(t, cmd)
+			staysUp(t, cmd, exited, sig) // the first signal does not end it: the output holds the command up
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
 			select {
 			case <-exited:
-				t.Fatal("the first signal ended it: the test no longer holds the command up")
-			case <-time.After(500 * time.Millisecond):
-			}
-			for end := time.After(signalStop); ; {
-				_ = cmd.Process.Signal(sig)
-				select {
-				case <-exited:
-					return
-				case <-end:
-					t.Fatalf("mash prompt still runs after a second %s", sig)
-				case <-time.After(100 * time.Millisecond):
-				}
+			case <-time.After(signalStop):
+				t.Fatalf("mash prompt still runs after a second %s", sig)
 			}
 		})
 	}
