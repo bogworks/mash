@@ -57,7 +57,8 @@ This amends ADR 0300 twice:
 ### Confirmation
 
 * A test compares the exported names of the public package with a list in the repository.
-* A test compares the door's methods and options, and the packages under `cmd/` that import it, with a list.
+* A test compares the door's methods and options, and the packages under `cmd/` that import it, with a list. It reads the whole tree, so it joins the tests
+  of ADR 0291 that a push always runs.
 * A test shows that a handle opened through the door refuses `Hold`, `Receive`, `Fetch` and `NextPrompt`.
 
 ## Pros and Cons of the Options
