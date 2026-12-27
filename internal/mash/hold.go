@@ -157,6 +157,9 @@ func (e *Endpoint) holding() error {
 	if e.closed.Load() {
 		return errClosed
 	}
+	if e.door {
+		return errThroughDoor // not errNotHeld: Hold would go on to take the name
+	}
 	e.holdMu.Lock()
 	defer e.holdMu.Unlock()
 	switch {

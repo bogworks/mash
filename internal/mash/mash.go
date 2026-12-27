@@ -82,6 +82,8 @@ type Endpoint struct {
 	rcv      *endpoint.Receiver // set with kept
 	lost     error              // why the name was lost
 
+	door bool // opened through internal/mashdoor: held and received from through the core only; set before use
+
 	beforeAskedAfter func() // set only by tests: runs before Ask asks the client about the connection after a prompt
 }
 
@@ -218,7 +220,12 @@ type Prompt struct {
 
 // NextPrompt waits for the next live prompt. It needs Hold. Until a program first calls it, prompts
 // are refused, and the asker reads that this program takes none.
-func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { panic(notBuilt) }
+func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) {
+	if e.door {
+		return nil, errThroughDoor
+	}
+	panic(notBuilt)
+}
 
 // Answer sends the answer. The asker is told that work goes on until then, for at most 10 minutes.
 func (p *Prompt) Answer(ctx context.Context, text string) error { panic(notBuilt) }

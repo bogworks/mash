@@ -26,6 +26,8 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/mailmode"
+	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
+	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -86,7 +88,8 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 	// This program is never a session's own newer serve: it opens with no session
 	// identity, so a name that is held is always refused, never taken over.
 	reports, plainReports := loggers(cfg)
-	ep, err := endpoint.OpenSessionWith(openCtx, cfg, endpoint.SessionIdent{}, endpoint.ClientOptions{Log: reports, PlainLog: plainReports})
+	h, err := mashdoor.Open(openCtx, mashdoor.Spec{Config: cfg, TakeName: true,
+		Options: endpoint.ClientOptions{Log: reports, PlainLog: plainReports}})
 	cancel()
 	if err != nil {
 		var held *endpoint.LeaseHeldError
@@ -103,7 +106,7 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		}
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}
-	return newBox(ctx, ep, cfg.Owner), 0
+	return newBox(ctx, h, cfg.Owner), 0
 }
 
 // loggers are the loggers the endpoint is opened with. The core prints nothing by itself: its reports go to standard
@@ -149,11 +152,11 @@ func down(err error) bool {
 
 // box is an open endpoint as a mailbox.
 type box struct {
-	ep       *endpoint.Endpoint
+	ep       mashdoor.Core
 	read     func(context.Context, endpoint.MsgRef) (render.Mail, error)            // ep.ReadRef; a seam for tests
 	inbox    func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) // ep.ReadInbox; the same
 	lease    func(context.Context) (endpoint.LeaseInfo, bool)                       // ep.OwnLease; the same
-	release  func()                                                                 // ep.Close; the same
+	release  func()                                                                 // closes the handle; the same
 	owner    string
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -166,9 +169,10 @@ type box struct {
 	closed  sync.Once
 }
 
-func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
+func newBox(parent context.Context, h mashdoor.Endpoint, owner string) *box {
+	ep := mashdoor.Of(h)
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, lease: ep.OwnLease, release: ep.Close, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
+	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, lease: ep.OwnLease, release: func() { _ = h.Close() }, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
