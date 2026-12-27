@@ -213,8 +213,8 @@ func TestHoldLeavesMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := c.CachedInfo(); i.NumPending != 2 || i.Delivered.Consumer != 0 || i.NumAckPending != 0 {
-		t.Errorf("%d mails wait, %d were delivered, %d not confirmed; want 2, 0, 0", i.NumPending, i.Delivered.Consumer, i.NumAckPending)
+	if i := c.CachedInfo(); int(i.NumPending)+i.NumAckPending != 2 {
+		t.Errorf("%d mails wait and %d are not confirmed; want 2 together", i.NumPending, i.NumAckPending)
 	}
 }
 
@@ -432,6 +432,55 @@ func TestHoldFailures(t *testing.T) {
 	}
 }
 
+// A context that ends while the connection is up says nothing of the server: no kind, as with Who and Ask.
+func TestHoldContextEndsOnAHealthyServer(t *testing.T) {
+	for _, tc := range []struct{ name, at string }{
+		{"taking the name", "$KV." + store.LeaseBucket + "."},
+		{"starting the service", "SUB $SRV.PING"},
+	} {
+		for _, how := range []string{"deadline", "cancel", "call_timeout"} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
+				d := start(t, testenv.Options{})
+				a, _ := d.add(t, alice)
+				addr, stalled, release := gated(t, d.env.URL, tc.at)
+				a.Servers = []string{addr}
+				if how == "call_timeout" {
+					a.callTimeout = time.Second
+				}
+				e := openOK(t, a)
+				t.Cleanup(release) // before Close
+				ctx, want := context.Background(), context.DeadlineExceeded
+				switch how {
+				case "deadline":
+					ctx = within(t, time.Second)
+				case "cancel":
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					t.Cleanup(cancel)
+					want = context.Canceled
+					go func() {
+						<-stalled
+						cancel()
+					}()
+				}
+				err := holdFails(t, e, ctx, nil)
+				select {
+				case <-stalled:
+				default:
+					t.Fatal("Hold did not stall")
+				}
+				says := "mash: the context ended while Hold took the name: " + want.Error()
+				if !errors.Is(err, want) || err.Error() != says {
+					t.Errorf("%q, want %q", err, says)
+				}
+				wantKind(t, e.holding(), ErrNotHeld)
+				release()
+				noneAbandoned(t)
+			})
+		}
+	}
+}
+
 // A context that has ended is an error every time, also while the name is held, and the name stays held.
 func TestHoldWithAnEndedContext(t *testing.T) {
 	d := start(t, testenv.Options{})
@@ -560,5 +609,28 @@ func TestHoldWritesNoFile(t *testing.T) {
 	}
 	if after := files(t, home, state, cwd); !reflect.DeepEqual(before, after) {
 		t.Errorf("files before:\n%v\nafter:\n%v", before, after)
+	}
+}
+
+// A loss with no holder named says only that another may have had the name: nobody may have taken it.
+func TestLossWithoutAHolderNamed(t *testing.T) {
+	_, a, _, _ := holdPair(t)
+	e := openOK(t, a)
+	for _, c := range []struct {
+		lost endpoint.LeaseLostError
+		says string
+	}{
+		{endpoint.LeaseLostError{Key: "k"},
+			"mash: the name " + alice + " was given up because another program may have used it; " +
+				"Close this Endpoint and Open a new one"},
+		{endpoint.LeaseLostError{Key: "k", Host: "h", PID: "1"},
+			"mash: another program took the name " + alice + " over; Close this Endpoint and Open a new one"},
+	} {
+		err := e.lossError(&c.lost)
+		wantKind(t, err, ErrNameHeld)
+		if err.Error() != c.says {
+			t.Errorf("host %q, pid %q: %q, want %q", c.lost.Host, c.lost.PID, err, c.says)
+		}
+		saidNothingInternal(t, err)
 	}
 }

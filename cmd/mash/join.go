@@ -24,6 +24,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/sap"
@@ -45,8 +46,9 @@ var (
 )
 
 type joinSvc struct {
-	env  func(string) string
-	home string
+	env    func(string) string
+	home   string
+	stderr io.Writer // where a backup of an overwritten file is said
 }
 
 // notJoinFile is the failure for a file that is not a join file this mash reads. It never carries any of the file.
@@ -298,6 +300,9 @@ func (s joinSvc) folderCA(dir string, cfg map[string]json.RawMessage, wantCA boo
 	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(path); !errors.Is(lerr, fs.ErrNotExist) {
+			return false, nil, s.leadsNowhere(path, lerr)
+		}
 		if named != "" && wantCA {
 			return false, nil, cliframe.Failf("cannot read %s: it is missing", s.shown(path)).WithHint("mash doctor")
 		}
@@ -316,8 +321,12 @@ func (s joinSvc) folderCA(dir string, cfg map[string]json.RawMessage, wantCA boo
 // Join installs the join file into the configuration folder. Everything is checked before anything is written, under a
 // lock on the folder; the files are written whole to temporary files and renamed or linked into place, the creds file
 // first, then ca.pem, then config.json, so a run whose creds step fails has installed nothing, and a run that fails
-// later removes what it made.
-func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome, error) {
+// later removes what it made. A config.json or creds file it overwrites is first saved beside it as <name>.bak.<time>
+// (decision 330) and said on stderr; a run that fails removes the backups it made and says nothing of them. Only a path
+// that does not exist counts as nothing there: a link that leads nowhere, or a file that cannot be read, stops the run
+// before anything is written. --replace never replaces a private key that is not part of a creds file, and it holds the
+// creds lock (credswap.Lock) from before it looks at the old creds to the end of the run or of its rollback (ADR 0316).
+func (s joinSvc) Join(ctx context.Context, req cmds.JoinRequest) (cmds.JoinOutcome, error) {
 	j, err := readJoinFile(req.File)
 	if err != nil {
 		return cmds.JoinOutcome{}, err
@@ -386,6 +395,10 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 	if haveCA && (j.CA == nil || !slices.Equal(folderDers, joinDers)) {
 		return cmds.JoinOutcome{}, otherFolder("ca")
 	}
+	// A config.json that leads nowhere is not an empty folder: writing it would lose the link.
+	if _, err := os.Lstat(cfgPath); cfgRaw == nil && !errors.Is(err, fs.ErrNotExist) {
+		return cmds.JoinOutcome{}, s.leadsNowhere(cfgPath, err)
+	}
 	address := j.Address
 	credsPath := filepath.Join(dir, address+".creds")
 	// This address's own creds, when they are an installed endpoint (a regular file of ours, mode 0600): a half-done
@@ -422,9 +435,25 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 
 	out := cmds.JoinOutcome{Endpoint: address, Servers: strings.Split(config.RedactURL(strings.Join(j.Servers, ",")), ","), Creds: s.shown(credsPath), CredsPath: absPath(credsPath), Finished: finishing}
 	_, lerr := os.Lstat(credsPath)
+	if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+		return cmds.JoinOutcome{}, s.cannotReadCreds(req, credsPath, lerr)
+	}
 	credsExist := lerr == nil
+	// A renewal replaces the creds too: it waits, or this run does, from before the old creds are looked at.
+	if req.Replace && credsExist && !req.DryRun {
+		unlock, err := s.lockCreds(ctx, req, credsPath)
+		if err != nil {
+			return cmds.JoinOutcome{}, err
+		}
+		defer unlock()
+	}
 	if credsExist && !req.Replace && !finishing {
 		return cmds.JoinOutcome{}, cliframe.Failf("%s is already installed here", address).WithHint("mash join " + req.File + " --replace")
+	}
+	if req.Replace && credsExist {
+		if err := s.replaceable(req, credsPath); err != nil {
+			return cmds.JoinOutcome{}, err
+		}
 	}
 
 	// What else is written: --replace of installed creds replaces the creds and writes only what a half-done join
@@ -449,6 +478,9 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		writeCA = halfDone && missCA
 		writeCfg = halfDone
 	}
+
+	// --replace with the creds that are already installed changes nothing in them: no write, and no backup.
+	keepCreds := finishing || req.Replace && ownCreds && readableCredsEqual(credsPath, creds)
 
 	if req.DryRun {
 		return out, nil
@@ -505,8 +537,43 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		}
 	}
 	var credsTmp string
-	if !finishing {
+	if !keepCreds {
 		if credsTmp, err = stage(creds, 0o600); err != nil {
+			return fail(err)
+		}
+	}
+
+	// What is about to be overwritten is saved first (decision 330). Unless the run succeeds its backups go again: the
+	// files are then as they were, or, when a rollback failed, the old creds are where the error says.
+	var saved [][2]string // a file and its backup
+	installed := false
+	defer func() {
+		if installed {
+			return
+		}
+		for _, b := range saved {
+			os.Remove(b[1]) // the backups this run made, by their recorded names
+		}
+	}()
+	save := func(path string) error {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return nil // nothing there: there are no bytes to keep
+		} else if err != nil {
+			return err
+		}
+		bak, err := config.BackupCopy(path)
+		if bak != "" {
+			saved = append(saved, [2]string{path, bak})
+		}
+		return err
+	}
+	if cfgTmp != "" {
+		if err := save(cfgPath); err != nil {
+			return fail(err)
+		}
+	}
+	if !keepCreds && replaceCreds {
+		if err := save(credsPath); err != nil {
 			return fail(err)
 		}
 	}
@@ -514,7 +581,7 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 	// The creds first. A replaced creds file is kept under a temporary name until the run is whole, so a later failure
 	// can put it back.
 	var backup string
-	if finishing {
+	if keepCreds {
 		// the creds stay as they are
 	} else if replaceCreds {
 		backup = filepath.Join(dir, ".join-backup-"+filepath.Base(credsTmp))
@@ -531,12 +598,12 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 	}
 	var made []string // what this run created, by exact path, removed if a later step fails
 	var wrote *joinWrote
-	if !finishing {
+	if !keepCreds {
 		wrote = recordJoinWrote(credsPath, creds)
 	}
 	// undo puts the folder back as it was and returns what it could not: the exact paths a rollback step failed on.
 	undo := func() (left []string, kept string) {
-		if finishing {
+		if keepCreds {
 			// the creds were there before this run: only what this run wrote is removed
 			return joinRemoveAll(made), ""
 		}
@@ -564,6 +631,10 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		if err := joinRename(cfgTmp, cfgPath); err != nil {
 			return rollback(err)
 		}
+	}
+	installed = true
+	for _, b := range saved {
+		cliframe.NoteBackup(s.stderr, b[0], b[1])
 	}
 	return out, nil
 }
@@ -600,6 +671,84 @@ func readableCredsEqual(path string, want []byte) bool {
 	got, err := io.ReadAll(io.LimitReader(f, int64(len(want))+1))
 	defer clear(got)
 	return err == nil && bytes.Equal(got, want)
+}
+
+// replaceable refuses, before anything is written, what --replace does not replace at the creds path: what cannot be
+// read, what is not a file or a link to one, and a private key that is not part of a creds or join file. They are the
+// refusals of mashctl endpoint create (ADR 0213).
+func (s joinSvc) replaceable(req cmds.JoinRequest, path string) error {
+	taken := cliframe.Failf("%s already exists", s.shown(path))
+	fi, err := os.Stat(path)
+	if err != nil {
+		return s.cannotReadCreds(req, path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return taken
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return s.cannotReadCreds(req, path, err)
+	}
+	defer clear(raw)
+	if joinfile.BarePrivateKey(raw) {
+		return taken
+	}
+	return nil
+}
+
+// again is the command that runs this join once more, with what this one was given.
+func (s joinSvc) again(req cmds.JoinRequest) string {
+	cmd := "mash join " + cliframe.ShellWord(req.File, "FILE")
+	if req.Key != "" {
+		cmd += " --key " + cliframe.ShellWord(req.Key, "SEED")
+	}
+	if req.Replace {
+		cmd += " --replace"
+	}
+	if dir := s.env("MASH_CONFIG_DIR"); dir != "" {
+		cmd += " --config-dir " + cliframe.ShellWord(dir, "FOLDER")
+	}
+	return cmd
+}
+
+// cannotReadCreds is the refusal of creds that cannot be read; the hint moves them aside and runs the join again.
+func (s joinSvc) cannotReadCreds(req cmds.JoinRequest, path string, err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return cliframe.Failf("cannot read %s: %v;\n       nothing was changed", s.shown(path), err).WithHint(cliframe.MoveAside(path, s.again(req)))
+}
+
+// leadsNowhere is the refusal of a file of the folder that is there and reads as missing, or cannot be looked up (err).
+func (s joinSvc) leadsNowhere(path string, err error) error {
+	why := "a link to a missing file"
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		why = pe.Err.Error()
+	}
+	return cliframe.Failf("cannot read %s: %s;\n       nothing was changed", s.shown(path), why).WithHint("mash doctor")
+}
+
+// lockCreds takes the creds lock of path (credswap.Lock). A lock held too long, or one that cannot be taken, changes
+// nothing.
+func (s joinSvc) lockCreds(ctx context.Context, req cmds.JoinRequest, path string) (unlock func(), err error) {
+	_, unlock, err = credswap.Lock(ctx, path)
+	var re *credswap.ResolveError
+	switch {
+	case err == nil:
+		return unlock, nil
+	case errors.As(err, &re):
+		return nil, s.cannotReadCreds(req, path, re.Err)
+	case errors.Is(err, credswap.ErrLockTimeout):
+		return nil, cliframe.Failf("%s is locked by another writer;\n       nothing was changed", s.shown(path)).
+			WithHint(s.again(req))
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return nil, cliframe.Failf("cannot lock %s: %v;\n       nothing was changed", s.shown(path), err).WithHint("mash doctor")
 }
 
 // joinWrote is what a join run installed at the creds path: the file's identity and a hash of its bytes.

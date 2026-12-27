@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -104,14 +105,23 @@ func senderMarks(hdr nats.Header, trust sap.Trust, h sap.SenderHeader) (replyTo 
 // Agent-Sender value of the message. storedAt is when the stream stored it. ok is false for forged or malformed
 // mail, which is never shown.
 func (e *Endpoint) classify(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool) {
+	from, trust, h, ok, _ = e.classifyRead(subject, values, data, storedAt)
+	return from, trust, h, ok
+}
+
+// lookedUpHook, set only by tests, runs after classifyRead looked a sender up and before it goes on.
+var lookedUpHook atomic.Pointer[func()]
+
+// classifyRead is classify. unread is why the sender's record could not be read: unknown-signer is then no verdict.
+func (e *Endpoint) classifyRead(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool, unread error) {
 	h, trust = sapsdk.VerifyStored(values, subject, data)
 	switch trust {
 	case sap.TrustForged, sap.TrustMalformed:
-		return "", trust, h, false
+		return "", trust, h, false, nil
 	case sap.TrustAbsent:
-		return "?", trust, h, true
+		return "?", trust, h, true, nil
 	case sap.TrustClaimed:
-		return shownName(h), trust, h, true
+		return shownName(h), trust, h, true, nil
 	}
 	e.mu.RLock()
 	name := e.byUser[h.User]
@@ -119,44 +129,53 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 	if name == "" || (h.Name != "" && h.Name != name) {
 		// The directory cache may predate the sender (it is re-read every DirectoryPoll): read that one record now,
 		// once, before the message is called unknown-signer and, by default, dropped for good.
-		if e.reloadSender(h) {
+		// What the look-up found counts, also when a load drops it again. With nothing found the cache is asked again: a
+		// load may have installed the sender meanwhile.
+		_, name, unread = e.reloadSender(h)
+		if hp := lookedUpHook.Load(); hp != nil {
+			(*hp)()
+		}
+		if name == "" {
 			e.mu.RLock()
 			name = e.byUser[h.User]
 			e.mu.RUnlock()
 		}
 	}
 	if name == "" || (h.Name != "" && h.Name != name) {
-		return shownName(h), sap.TrustUnknownSigner, h, true
+		return shownName(h), sap.TrustUnknownSigner, h, true, unread
 	}
 	if signed, err := time.Parse(time.RFC3339Nano, h.TS); err == nil {
 		if age := storedAt.Sub(signed); age > MaxSignedAge || age < -sap.LiveSkew {
-			return name, sap.TrustStale, h, true
+			return name, sap.TrustStale, h, true, nil
 		}
 	}
-	return name, sap.TrustVerified, h, true
+	return name, sap.TrustVerified, h, true, nil
 }
 
 // seenSet is the recipient's memory of signed mail already shown, keyed by (user, nonce) with the stream sequence and
-// store time it was shown at. It serves two purposes. A redelivery (a lost ack, a nak) has the same stream sequence as
-// the delivery shown: it is dropped. A second message with the same (user, nonce) and a different sequence is either a
-// replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window it is dropped (the
-// stream would have dropped a genuine re-send itself, so this is a replay). Stored more than a window after the one
-// shown, it is a new send and is shown, unless it carries the same signed timestamp: a genuine re-send is signed
+// store time it was shown at. It serves two purposes. A redelivery (a lost ack, a nak) has the same stream sequence and
+// store time as the delivery shown (a stream made anew starts its sequences again): it is dropped. A second message
+// with the same (user, nonce) and a different sequence is either a replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window of one shown, before
+// or after it, it is dropped (the stream would have dropped a genuine re-send itself, so this is a replay). Stored a
+// window or more away from every one shown, it is a new send and is shown (mail does not always come in stream order:
+// what was not acknowledged is sent again), unless it carries the same signed timestamp: a genuine re-send is signed
 // afresh with a new timestamp, so the same one means the same signed bytes copied. Such a copy is dropped for as long
 // as its signature could still be shown as verified, so the two windows line up. Every signed timestamp shown for a
-// (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped. Each
-// timestamp is kept for the longer of the duplicate window and MaxSignedAge plus sap.LiveSkew after its store time,
-// then forgotten (and the entry with its last one). The shown
-// stream sequences are kept separately for the whole session, so a redelivery whose nonce entry was pruned is still
-// dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack floor has passed it: a
-// sequence at or below the floor is acknowledged and is never redelivered, while one above it (a lost ack, a nak) may
-// be, however many later messages have been shown. The floor is asked for only when the set has reached seqPruneAt,
-// at most once per seqPruneEvery. If it cannot be read or has not moved, nothing is pruned and the set grows; there is
-// no cap, as an unbounded set of 8-byte keys grows slowly and forgetting an unacknowledged sequence would show mail twice.
+// (user, nonce) is remembered, not just the latest, so a copy of the original after a re-send is still dropped, and so
+// is a copy of a mail that was itself dropped as a repeat (which opens no window). The timestamps are kept as long as
+// the key is in the set, seenPerKey of each kind at most. When the set is large, a key leaves it once everything
+// remembered of it, the dropped repeats too, is past the duplicate window and its signatures could no longer be shown
+// as verified. The shown stream sequences are kept separately for the whole session, so a redelivery whose nonce entry
+// was pruned is still dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack
+// floor has passed it: a sequence at or below the floor is acknowledged and is never redelivered, while one above it (a
+// lost ack, a nak) may be, however many later messages have been shown. The floor is asked for only when the set has
+// reached seqPruneAt, at most once per seqPruneEvery. If it cannot be read or has not moved, nothing is pruned and the
+// set grows; there is no cap, as an unbounded set of 8-byte keys grows slowly and forgetting an unacknowledged sequence
+// would show mail twice.
 type seenSet struct {
 	window time.Duration
 	m      map[string]seenEntry
-	seqs   map[msgref.Ref]struct{} // (stream, sequence) of signed mail shown
+	seqs   map[msgref.Ref]time.Time // (stream, sequence) of signed mail shown -> its store time
 
 	// ackFloors is each stream's consumer's ack floor (stream sequence); false when unknown. A stream with none is never
 	// pruned. Each stream's shown sequences are pruned by its own floor only; the (user, nonce) keys are global.
@@ -170,16 +189,21 @@ type seenSet struct {
 const (
 	seqPruneAt    = 1 << 17
 	seqPruneEvery = 30 * time.Second
+	// seenPerKey bounds the signed timestamps of one key. Deliveries shown are at least a window (2 minutes) apart, so
+	// this many span more than 34 hours.
+	seenPerKey = 1024
 )
 
 type seenEntry struct {
-	ref msgref.Ref
-	at  time.Time            // the store time of the latest delivery shown
+	ref msgref.Ref           // the delivery shown that was stored last
+	at  time.Time            // its store time
 	tss map[string]time.Time // every signed timestamp shown for the key -> the store time it was shown at
+	// left holds the signed timestamps of mail dropped as a repeat -> the earliest store time.
+	left map[string]time.Time
 }
 
 func newSeenSet(window time.Duration) *seenSet {
-	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[msgref.Ref]struct{}{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
+	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[msgref.Ref]time.Time{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
 }
 
 // dup reports whether p repeats mail already recorded.
@@ -187,28 +211,81 @@ func (s *seenSet) dup(p pending) bool {
 	if p.key == "" {
 		return false
 	}
-	if _, ok := s.seqs[refOf(p.mail)]; ok {
+	if s.shown(p) {
 		return true
 	}
 	en, ok := s.m[p.key]
 	if !ok {
 		return false
 	}
-	if en.ref == refOf(p.mail) || p.mail.At.Sub(en.at) < s.window {
+	// near reports whether p was stored less than a window before or after at.
+	near := func(at time.Time) bool {
+		d := p.mail.At.Sub(at)
+		return d < s.window && d > -s.window
+	}
+	if en.delivery(p) || near(en.at) {
 		return true
+	}
+	for _, at := range en.tss {
+		if near(at) {
+			return true
+		}
 	}
 	// Past the window: the same signed timestamp is a copy of the signed bytes, a new one a genuine re-send.
 	_, copied := en.tss[p.ts]
+	if !copied { // a copy is stored after what it is a copy of: an earlier one, or its own redelivery, was not shown yet
+		at, ok := en.left[p.ts]
+		copied = ok && p.mail.At.After(at)
+	}
 	return p.ts != "" && copied
 }
 
-// shownSeq reports whether the (stream, sequence) of p is a delivery already shown: a redelivery, not a copy.
-func (s *seenSet) shownSeq(p pending) bool {
-	if _, ok := s.seqs[refOf(p.mail)]; ok {
-		return true
+// leave remembers the signed timestamp of p, which is dropped as a repeat, so that a later copy of it is known.
+func (s *seenSet) leave(p pending) {
+	if p.key == "" || p.ts == "" || s.shown(p) {
+		return
 	}
-	return s.m[p.key].ref == refOf(p.mail)
+	en := s.m[p.key]
+	if _, ok := en.tss[p.ts]; ok {
+		return
+	}
+	if en.left == nil {
+		en.left = map[string]time.Time{}
+	}
+	if at, ok := en.left[p.ts]; !ok || p.mail.At.Before(at) {
+		en.left[p.ts] = p.mail.At
+	}
+	trimSeen(en.left)
+	s.m[p.key] = en
 }
+
+// trimSeen takes the oldest by store time out of m until it holds seenPerKey.
+func trimSeen(m map[string]time.Time) {
+	for len(m) > seenPerKey {
+		var oldest string
+		var first time.Time
+		for ts, at := range m {
+			if first.IsZero() || at.Before(first) {
+				oldest, first = ts, at
+			}
+		}
+		delete(m, oldest)
+	}
+}
+
+// shown reports whether the delivery p is listed among the sequences shown.
+func (s *seenSet) shown(p pending) bool {
+	at, ok := s.seqs[refOf(p.mail)]
+	return ok && at.Equal(p.mail.At)
+}
+
+// delivery reports whether p is the delivery en names.
+func (en seenEntry) delivery(p pending) bool {
+	return en.ref == refOf(p.mail) && en.at.Equal(p.mail.At)
+}
+
+// shownSeq reports whether p is a delivery already shown: a redelivery, not a copy.
+func (s *seenSet) shownSeq(p pending) bool { return s.shown(p) || s.m[p.key].delivery(p) }
 
 // forget undoes mark for p, a message that was recorded but not shown (a held message dropped unacked): its
 // redelivery must be shown, not taken for a repeat.
@@ -216,19 +293,23 @@ func (s *seenSet) forget(p pending) {
 	if s == nil || p.key == "" {
 		return
 	}
-	ref := refOf(p.mail)
-	delete(s.seqs, ref)
+	if s.shown(p) {
+		delete(s.seqs, refOf(p.mail))
+	}
 	en, ok := s.m[p.key]
-	if !ok || en.ref != ref {
+	if !ok {
 		return
 	}
-	delete(en.tss, p.ts)
-	if len(en.tss) == 0 {
+	if at, ok := en.tss[p.ts]; ok && at.Equal(p.mail.At) { // its own, not that of a mail it is a copy of
+		delete(en.tss, p.ts)
+	}
+	if en.delivery(p) {
+		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown mail and of dropped repeats stay
+		s.m[p.key] = en
+	}
+	if len(en.tss) == 0 && len(en.left) == 0 && en.ref == (msgref.Ref{}) {
 		delete(s.m, p.key)
-		return
 	}
-	en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
-	s.m[p.key] = en
 }
 
 // retention is how long after its store time an entry is kept: until it is past the duplicate window and its
@@ -237,30 +318,43 @@ func (s *seenSet) retention() time.Duration {
 	return max(s.window, MaxSignedAge+sap.LiveSkew)
 }
 
-// mark records p as shown and forgets entries more than a window older than it.
+// mark records p as shown and, when the set is large, forgets the other keys of which everything, shown or dropped as a
+// repeat, was stored at least the retention before it.
 func (s *seenSet) mark(p pending) {
 	if p.key == "" {
 		return
 	}
 	if len(s.m) >= 256 {
+		old := func(at time.Time) bool { return p.mail.At.Sub(at) >= s.retention() }
+	entries:
 		for k, en := range s.m {
-			if p.mail.At.Sub(en.at) >= s.retention() {
-				delete(s.m, k)
+			if k == p.key || !old(en.at) { // the zero time is old: the loops decide then
+				continue
 			}
+			for _, times := range []map[string]time.Time{en.tss, en.left} { // one may be later than at
+				for _, at := range times {
+					if !old(at) {
+						continue entries
+					}
+				}
+			}
+			delete(s.m, k)
 		}
 	}
 	en := s.m[p.key]
-	tss := map[string]time.Time{}
-	for ts, at := range en.tss {
-		if p.mail.At.Sub(at) < s.retention() {
-			tss[ts] = at
-		}
+	if en.tss == nil {
+		en.tss = map[string]time.Time{}
 	}
 	if p.ts != "" {
-		tss[p.ts] = p.mail.At
+		delete(en.left, p.ts) // shown: from here on forget decides about it
+		en.tss[p.ts] = p.mail.At
+		trimSeen(en.tss)
 	}
-	s.m[p.key] = seenEntry{ref: refOf(p.mail), at: p.mail.At, tss: tss}
-	s.seqs[refOf(p.mail)] = struct{}{}
+	if !p.mail.At.Before(en.at) { // an older mail does not move the latest back
+		en.ref, en.at = refOf(p.mail), p.mail.At
+	}
+	s.m[p.key] = en
+	s.seqs[refOf(p.mail)] = p.mail.At
 	s.pruneSeqs()
 }
 
@@ -392,109 +486,13 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	go e.deliverLoop(deliver, queue, quit, workerDone, map[string]func() (uint64, bool){"": e.consumerAckFloor(cons)})
 
 	handler := func(m jetstream.Msg) {
-		meta, err := m.Metadata()
-		if err != nil {
-			e.log.Printf("message without metadata: %v", err)
-			_ = m.Term()
-			return
-		}
-		ref := MsgRef{Seq: meta.Sequence.Stream}
-		if meta.NumDelivered > 1 {
-			// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
-			// setting says now. Acknowledged without a second count.
-			if id := e.refusedStream.Load(); id != nil && e.refusedSeq(ref.Seq, *id) {
-				if err := e.reconcileRefusedCount(*id); err != nil {
-					e.log.Printf("refused count not repaired: %v", err)
-				}
-				if e.mayAck(pending{}) {
-					_ = m.Ack()
-				} else {
-					_ = m.Nak()
-				}
-				return
-			}
-		}
-		if e.leaseGone.Load() {
-			_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
-			return
-		}
-		mail, err := e.checkDelivered(ctx, m, ref.Seq)
-		if err != nil {
-			// Not known, so neither delivered nor refused: tried again.
-			if ctx.Err() == nil {
-				e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
-			}
-			_ = m.NakWithDelay(time.Second)
-			return
-		}
-		defer e.waking.received(ref)
-		if !mail {
-			// Not mail of this inbox: refused before the signature or a credential in it
-			// is looked at, with the one terminal disposition of a malformed message.
-			e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
-			return
-		}
-		if len(m.Headers().Values(CredentialHeader)) > 0 {
-			// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
-			e.handleCredential(m)
-			return
-		}
-		// The sender's signature binds the subject the message was stored under, so classify checks it against the
-		// stored subject.
-		from, trust, h, ok := e.classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
-		if !ok && trust == sap.TrustMalformed {
-			// A malformed header: never handed to a session, never spooled, one terminal disposition (REQ-006 item 5).
-			// The class comes from the SDK's pure classifier, the function the scan calls too.
-			_, class := sapsdk.Classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data())
-			e.refuseMalformedMsg(m, ref.Seq, class)
-			return
+		p, checked, ok := e.judge(ctx, m)
+		if checked {
+			defer e.waking.received(refOf(p.mail))
 		}
 		if !ok {
-			e.dropped.Add(1)
-			e.log.Printf("dropped #%s: %s sender header (claimed user %s)", FormatMsgRef(ref), trust, h.User)
-			if e.verdict() == verdictHeld {
-				_ = m.Ack()
-			}
 			return
 		}
-		if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
-			// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
-			// Without the lease the new holder gets it (and counts it), so it is nak'd, not counted.
-			if e.mayAck(pending{}) {
-				recorded, _ := e.refuse(ref.Seq, claimedAddress(h, from), trust)
-				if e.refusedHook != nil {
-					e.refusedHook()
-				}
-				// Recording can take seconds: the lease is checked again right before the ack, and on a loss the
-				// record stays (never taken back) and the message is nak'd: the new holder finds it refused on the
-				// redelivery and acks it without counting again. A handover can overcount by one.
-				if !recorded {
-					// Not recorded: acking would let the message read as mail later. Retried.
-					_ = m.NakWithDelay(time.Second)
-				} else if e.mayAck(pending{}) {
-					_ = m.Ack()
-				} else {
-					_ = m.Nak()
-				}
-			} else {
-				_ = m.Nak()
-			}
-			return
-		}
-		var key string
-		if trust == sap.TrustVerified || trust == sap.TrustUnknownSigner || trust == sap.TrustStale {
-			key = h.User + "\x00" + h.Nonce
-		}
-		replyTo, via := senderMarks(m.Headers(), trust, h)
-		if v, err := e.viaAllowed(via); err != nil {
-			e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
-			via = v
-		}
-		p := pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
-			At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
-			Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
-			Kind:   kind.Of(m.Headers().Get(KindHeader))}}
-		e.relayInboundRef(ref, from, trust, via)
 		e.waking.add(refOf(p.mail), p.mail.Urgent || e.wakes(p.mail))
 		select {
 		case queue <- p:
@@ -523,6 +521,125 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 		close(quit)
 		<-workerDone
 	}, nil
+}
+
+// judge decides what a delivered message is. ok is true for mail to hand on, and p is that mail. With ok false the
+// message is disposed of here (refused, a credential, malformed, nak'd). checked is true when it was judged: its number
+// is then in p, also when ok is false.
+func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, checked, ok bool) {
+	meta, err := m.Metadata()
+	if err != nil {
+		e.log.Printf("message without metadata: %v", err)
+		_ = m.Term()
+		return p, false, false
+	}
+	ref := MsgRef{Seq: meta.Sequence.Stream}
+	if meta.NumDelivered > 1 && !e.noRecords {
+		// A redelivery of mail already refused (its ack was lost): still refused, whatever the directory or the
+		// setting says now. Acknowledged without a second count.
+		if id := e.refusedStream.Load(); id != nil && e.refusedSeq(ref.Seq, *id) {
+			if err := e.reconcileRefusedCount(*id); err != nil {
+				e.log.Printf("refused count not repaired: %v", err)
+			}
+			if e.mayAck(pending{}) {
+				_ = m.Ack()
+			} else {
+				_ = m.Nak()
+			}
+			return p, false, false
+		}
+	}
+	if e.leaseGone.Load() {
+		_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
+		return p, false, false
+	}
+	mail, err := e.checkDelivered(ctx, m, ref.Seq)
+	if err != nil {
+		// Not known, so neither delivered nor refused: tried again.
+		// Silent only when called off: a Receiver's try has a deadline, and one that runs out is told of.
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
+		}
+		_ = m.NakWithDelay(time.Second)
+		return p, false, false
+	}
+	p.mail.Seq, checked = ref.Seq, true
+	if !mail {
+		// Not mail of this inbox: refused before the signature or a credential in it
+		// is looked at, with the one terminal disposition of a malformed message.
+		e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
+		return p, true, false
+	}
+	if len(m.Headers().Values(CredentialHeader)) > 0 {
+		// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
+		e.handleCredential(m)
+		return p, true, false
+	}
+	// The sender's signature binds the subject the message was stored under, so classify checks it against the
+	// stored subject.
+	from, trust, h, ok, unread := e.classifyRead(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)
+	if !ok && trust == sap.TrustMalformed {
+		// A malformed header: never handed to a session, never spooled, one terminal disposition (REQ-006 item 5).
+		// The class comes from the SDK's pure classifier, the function the scan calls too.
+		_, class := sapsdk.Classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data())
+		e.refuseMalformedMsg(m, ref.Seq, class)
+		return p, true, false
+	}
+	if !ok {
+		e.dropped.Add(1)
+		e.log.Printf("dropped #%s: %s sender header (claimed user %s)", FormatMsgRef(ref), trust, h.User)
+		if e.verdict() == verdictHeld {
+			_ = m.Ack()
+		}
+		return p, true, false
+	}
+	if unread != nil && e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
+		// The sender's record could not be read, so neither delivered nor refused: tried again, for as long as it takes.
+		if e.tellUnread(h) {
+			e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), unread)
+		}
+		_ = m.NakWithDelay(unreadRetryDelay(meta.NumDelivered))
+		return p, false, false
+	}
+	if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
+		// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
+		// Without the lease the new holder gets it (and counts it), so it is nak'd, not counted.
+		if e.mayAck(pending{}) {
+			recorded, _ := e.refuse(ref.Seq, claimedAddress(h, from), trust)
+			if e.refusedHook != nil {
+				e.refusedHook()
+			}
+			// Recording can take seconds: the lease is checked again right before the ack, and on a loss the
+			// record stays (never taken back) and the message is nak'd: the new holder finds it refused on the
+			// redelivery and acks it without counting again. A handover can overcount by one.
+			if !recorded {
+				// Not recorded: acking would let the message read as mail later. Retried.
+				_ = m.NakWithDelay(time.Second)
+			} else if e.mayAck(pending{}) {
+				_ = m.Ack()
+			} else {
+				_ = m.Nak()
+			}
+		} else {
+			_ = m.Nak()
+		}
+		return p, true, false
+	}
+	var key string
+	if trust == sap.TrustVerified || trust == sap.TrustUnknownSigner || trust == sap.TrustStale {
+		key = h.User + "\x00" + h.Nonce
+	}
+	replyTo, via := senderMarks(m.Headers(), trust, h)
+	if v, err := e.viaAllowed(via); err != nil {
+		e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
+		via = v
+	}
+	p = pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
+		At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
+		Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
+		Kind:   kind.Of(m.Headers().Get(KindHeader))}}
+	e.relayInboundRef(ref, from, trust, via)
+	return p, true, true
 }
 
 // deliverLoop is the single writer of channel events (see consume).
@@ -636,6 +753,12 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 			continue
 		}
 		if seen.dup(p) || inBatch.dup(p) {
+			// Not for a copy of one still to be shown: marking that one records the timestamp, and if its delivery fails its
+			// redelivery must not be taken for a copy.
+			if _, ok := inBatch.m[p.key].tss[p.ts]; !ok {
+				seen.leave(p)
+			}
+			inBatch.leave(p)
 			if e.mayAck(p) {
 				// A copy at another sequence is recorded before it is acked, so a shell does not take it for mail kept. A
 				// redelivery of a sequence shown is not: that sequence was delivered.

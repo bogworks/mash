@@ -225,7 +225,24 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // load that returns an error or a partialLoadError leaves every marker, since the poller keeps its previous state and
 // the next step must still ask for a full load. A key learned during the load stays marked, and so does a key that was
 // marked again during the load (its generation moved), since the load may have read it before that install.
-func (e *Endpoint) loadDirectory(ctx context.Context) error {
+//
+// A one-message load that began later and was installed first saw one key, so it does not stand for this load: the
+// whole directory is read again, under a new number and with the markers snapshotted again, at most learnRounds times
+// in all. Then errDirectoryMoved is returned.
+func (e *Endpoint) loadDirectory(ctx context.Context) (err error) {
+	for n := 0; n < learnRounds; n++ {
+		if err = e.loadDirectoryOnce(ctx); !errors.Is(err, errDirectoryMoved) {
+			break
+		}
+	}
+	return err
+}
+
+// errDirectoryMoved: one-message loads that began later were installed while a full load read the directory.
+var errDirectoryMoved = errors.New("mash: directory: it changed while it was read; try again")
+
+// loadDirectoryOnce is one round of loadDirectory.
+func (e *Endpoint) loadDirectoryOnce(ctx context.Context) error {
 	e.mu.Lock()
 	e.loadStarted++
 	load := e.loadStarted
@@ -299,8 +316,9 @@ func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResul
 	return failed, err
 }
 
-// installLoad is installLoaded for the load numbered load (0: not numbered). stale reports that one that began later
-// was installed already, so this one changed nothing; err is then that one's partialLoadError, if it had one.
+// installLoad is installLoaded for the full load numbered load (0: not numbered). stale reports that a full load that
+// began later was installed already, so this one changed nothing; err is then that one's partialLoadError, if it had
+// one. When only one-message loads that began later were installed, nothing changes and err is errDirectoryMoved.
 func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]recordResult, listed time.Time,
 	st DirState) (failed int, stale bool, err error) {
 	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
@@ -333,13 +351,16 @@ func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]
 	e.mu.Lock()
 	defer e.unlockAndWarn()
 	if load != 0 {
-		if load < e.loadInstalled {
+		if load < e.fullInstalled {
 			if e.loadPartial != nil { // the poller must not take itself for up to date
 				return 0, true, e.loadPartial
 			}
 			return 0, true, nil
 		}
-		e.loadInstalled = load
+		if load < e.loadInstalled {
+			return 0, false, errDirectoryMoved
+		}
+		e.loadInstalled, e.fullInstalled = load, load
 	}
 	failed = e.installLocked(got, reread, st.Created)
 	if load != 0 {
@@ -563,6 +584,7 @@ func (e *Endpoint) installLocked(got map[string]recordResult, reread map[string]
 			delete(e.lastSeen, n) // an answer the old key signed is not presence for the new key, or for none
 		}
 	}
+	e.fullLoads++
 	e.dir = dir
 	e.dirRev = rev
 	e.byUser = make(map[string]string, len(dir))
@@ -576,30 +598,75 @@ func (e *Endpoint) installLocked(got map[string]recordResult, reread map[string]
 // maxFailedLookups bounds the remembered failed sender lookups.
 const maxFailedLookups = 1024
 
-// reloadSender reads the directory record of the endpoint a message's sender header names, bypassing the cached
-// directory, and installs it when it is the record of the header's key. It reports whether the cache changed.
-func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
-	if h.Name == "" || h.User == "" || !storedmsg.Name(h.Name) {
+// A read of a sender's record that failed is remembered for unreadLookupFor. Mail it left unchecked is tried again
+// after unreadRetryFirst, doubled with every delivery up to unreadRetryMax, and logged once per unreadTellEvery.
+var (
+	unreadLookupFor  = time.Second
+	unreadRetryFirst = time.Second
+	unreadRetryMax   = 30 * time.Second
+	unreadTellEvery  = time.Minute
+)
+
+// failedLookup is a sender lookup that installed nothing, not repeated before until. unread is why the read gave no
+// answer, nil when it found no record of that key. told is when mail left unchecked by it was last logged.
+type failedLookup struct {
+	until  time.Time
+	unread error
+	told   time.Time
+}
+
+// unreadRetryDelay is how long mail left unchecked waits after its delivery number n.
+func unreadRetryDelay(n uint64) time.Duration {
+	d := unreadRetryFirst
+	for ; n > 1 && d < unreadRetryMax; n-- {
+		d *= 2
+	}
+	return min(d, unreadRetryMax)
+}
+
+// tellUnread reports whether mail of h's sender left unchecked is to be logged now.
+func (e *Endpoint) tellUnread(h sap.SenderHeader) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fail := h.Name + "\x00" + h.User
+	f, ok := e.failedLookups[fail]
+	if !ok {
+		return true
+	}
+	if time.Since(f.told) < unreadTellEvery {
 		return false
 	}
-	// A lookup that found nothing for this (name, key) is not repeated for one directory poll interval, and the memory
-	// of them is bounded: a full table evicts its oldest entry, never refusing a lookup.
+	f.told = time.Now()
+	e.failedLookups[fail] = f
+	return true
+}
+
+// reloadSender reads the directory record of the endpoint a message's sender header names, bypassing the cached
+// directory, and installs it when it is the record of the header's key. It reports whether the cache changed; in name
+// whom the cache held for that key just then, "" when nobody or the read found nothing; and in unread why there is no
+// answer: the read failed, or full loads overtook it in every round.
+func (e *Endpoint) reloadSender(h sap.SenderHeader) (changed bool, name string, unread error) {
+	if h.Name == "" || h.User == "" || !storedmsg.Name(h.Name) {
+		return false, "", nil
+	}
+	// A lookup that found nothing for this (name, key) is not repeated for one directory poll interval, one that failed
+	// for unreadLookupFor. The memory of them is bounded: a full table evicts its oldest, never refusing a lookup.
 	fail := h.Name + "\x00" + h.User
 	e.mu.Lock()
-	if until, ok := e.failedLookups[fail]; ok && time.Now().Before(until) {
+	if f, ok := e.failedLookups[fail]; ok && time.Now().Before(f.until) {
 		e.mu.Unlock()
-		return false
+		return false, "", f.unread
 	}
 	if len(e.failedLookups) >= maxFailedLookups {
 		// Full: expired entries go, and if none had expired the oldest (the earliest to expire) makes room, so a
 		// flood of fake keys never stops the lookup of a real new sender.
 		now := time.Now()
 		oldestK, oldest := "", time.Time{}
-		for k, until := range e.failedLookups {
-			if !now.Before(until) {
+		for k, f := range e.failedLookups {
+			if !now.Before(f.until) {
 				delete(e.failedLookups, k)
-			} else if oldestK == "" || until.Before(oldest) {
-				oldestK, oldest = k, until
+			} else if oldestK == "" || f.until.Before(oldest) {
+				oldestK, oldest = k, f.until
 			}
 		}
 		if len(e.failedLookups) >= maxFailedLookups && oldestK != "" {
@@ -609,40 +676,68 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	r := e.fetchRecord(ctx, h.Name)
-	if r.err != nil || r.rec.User != h.User {
-		e.mu.Lock()
-		if e.failedLookups == nil {
-			e.failedLookups = map[string]time.Time{}
+	missed := false
+	open := e.readAgain([]string{h.Name}, func(keys []string, seen uint64) []string {
+		r := e.fetchRecord(ctx, h.Name)
+		if r.err != nil && !r.gone {
+			unread = r.err
 		}
-		e.failedLookups[fail] = time.Now().Add(DirectoryPoll)
-		e.mu.Unlock()
-		return false
+		if missed = r.err != nil || r.rec.User != h.User; missed {
+			return nil
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.maybePurged(h.Name, seen) {
+			return keys
+		}
+		changed = e.installSender(h.Name, r)
+		name = e.byUser[h.User] // now: a full load that listed before the sender was added can drop it again
+		return nil
+	})
+	if len(open) > 0 {
+		unread = fmt.Errorf("directory %s: full loads overtook every read of it", h.Name)
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if missed || len(open) > 0 {
+		hold := DirectoryPoll
+		if unread != nil {
+			hold = unreadLookupFor
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.failedLookups == nil {
+			e.failedLookups = map[string]failedLookup{}
+		}
+		e.failedLookups[fail] = failedLookup{until: time.Now().Add(hold), unread: unread, told: e.failedLookups[fail].told}
+		return false, "", unread
+	}
+	return changed, name, nil
+}
+
+// installSender installs the record reloadSender read for name, and reports whether the cache changed. The caller
+// holds e.mu.
+func (e *Endpoint) installSender(name string, r recordResult) bool {
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
 	}
-	if r.rev != 0 && r.rev < e.dirRev[h.Name] { // rev 0: not known, never refused
+	if r.rev != 0 && r.rev < e.dirRev[name] { // rev 0: not known, never refused
 		return false // the cache holds a record read after this one: it was replaced while this read was in flight
 	}
-	if old, ok := e.dir[h.Name]; ok && old.User == r.rec.User {
-		e.setDirRev(h.Name, max(r.rev, e.dirRev[h.Name]))
+	if old, ok := e.dir[name]; ok && old.User == r.rec.User {
+		e.setDirRev(name, max(r.rev, e.dirRev[name]))
 		return false
 	}
-	if old, ok := e.dir[h.Name]; ok && e.byUser[old.User] == h.Name {
+	if old, ok := e.dir[name]; ok && e.byUser[old.User] == name {
 		delete(e.byUser, old.User)
 	}
-	if old, ok := e.dir[h.Name]; ok && old.User != r.rec.User {
-		delete(e.lastSeen, h.Name) // an answer the old key signed is not presence for the new key
+	if old, ok := e.dir[name]; ok && old.User != r.rec.User {
+		delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
 	}
-	e.dir[h.Name] = r.rec
-	e.setDirRev(h.Name, r.rev)
-	e.markLearnedOutside(h.Name)
+	e.dir[name] = r.rec
+	e.setDirRev(name, r.rev)
+	e.markLearnedOutside(name)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}
-	e.byUser[r.rec.User] = h.Name
+	e.byUser[r.rec.User] = name
 	return true
 }

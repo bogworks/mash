@@ -690,13 +690,18 @@ func TestAskNameRuleWhileTheConnectionIsDown(t *testing.T) {
 }
 
 // The whole answer came and the client, asked whether the connection was lost, is held up as while it dials: the answer
-// is not lost with that wait, and Ask does not wait for it for long.
+// is not lost with that wait, and Ask does not wait for it for long. It says that a part may be missing, as nothing
+// shows that the connection held.
 func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
 	t.Parallel()
 	d := start(t, testenv.Options{})
 	a, _ := d.add(t, alice)
 	b, _ := d.add(t, peer)
-	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) { _ = ep.Reply(p.RequestID, "yes", true) })
+	var prompts atomic.Int32
+	answering(t, b, func(ep *endpoint.Endpoint, p endpoint.PromptEvent) {
+		prompts.Add(1)
+		_ = ep.Reply(p.RequestID, "yes", true)
+	})
 	for _, ended := range []bool{true, false} {
 		e := openOK(t, a)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -721,7 +726,9 @@ func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
 		}()
 		select {
 		case r := <-out:
-			if r.answer != "yes" || r.err != nil {
+			wantKind(t, r.err, ErrUnreachable)
+			if r.answer != "yes" || r.err == nil ||
+				!strings.Contains(r.err.Error(), "part of the answer may be missing"+mayHaveIt) {
 				t.Errorf("context ended %t: %q %v", ended, r.answer, r.err)
 			}
 		case <-time.After(10 * time.Second):
@@ -734,6 +741,9 @@ func TestAskAWholeAnswerWithTheClientHeldUp(t *testing.T) {
 			}
 		default:
 			t.Errorf("context ended %t: the client was not asked, nothing was tested", ended)
+		}
+		if n := prompts.Swap(0); n != 1 {
+			t.Errorf("context ended %t: the prompt arrived %d times", ended, n)
 		}
 	}
 }

@@ -71,18 +71,35 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 	inTime := context.AfterFunc(ctx, stopBeat)
 	// Both can stick in the program's log, so ctx's end gives them up. A service registered after that stops itself:
 	// beat has ended then.
-	err, ok := beside(actx, func() error {
+	type started struct {
+		rcv *endpoint.Receiver
+		err error
+	}
+	s, ok := beside(actx, func() started {
 		// Live prompts are admitted only from a sender in the directory.
 		if err := e.ep.LoadDirectory(actx); err != nil {
-			return err
+			return started{err: err}
 		}
 		// No service when this was given up, or for a name that is lost already.
 		if err := actx.Err(); err != nil || e.ep.NameLost() {
-			return err
+			return started{err: err}
 		}
-		return e.ep.StartServiceAs(beat,
+		err := e.ep.StartServiceAs(beat,
 			endpoint.Agent{Name: "mash", Description: "mash program: " + e.ep.Display()}, nil)
+		if err != nil || e.ep.NameLost() {
+			return started{err: err}
+		}
+		// One that is still under way when this is given up registers nothing after DropName.
+		rcv, err := e.ep.StartReceiving(actx)
+		switch {
+		case e.ep.NameLost():
+			return started{} // told below, by KeepName
+		case err != nil:
+			return started{err: receivingError(err)}
+		}
+		return started{rcv: rcv}
 	})
+	err := s.err
 	if !ok {
 		err = actx.Err()
 	}
@@ -104,7 +121,7 @@ func (e *Endpoint) take(ctx, actx context.Context) error {
 			// must not end, or it may return nil.
 			err = e.ep.KeepName(context.WithoutCancel(actx))
 		default:
-			e.kept = kept
+			e.kept, e.rcv = kept, s.rcv
 		}
 		e.holdMu.Unlock()
 	}
@@ -167,13 +184,17 @@ func (e *Endpoint) holdError(ctx context.Context, err error) error {
 	if cause := errors.Unwrap(err); cause != nil && strings.HasPrefix(err.Error(), "mash: lease") {
 		err = fmt.Errorf("taking the name: %w", cause)
 	}
-	// The service starts under a context of its own, so its error does not say that ctx ended, or how: only ctx's error
-	// is wrapped, or a deadline would pass for a cancel too.
-	if end := ctx.Err(); end != nil && !errors.Is(err, end) {
-		err = fmt.Errorf("the context ended while Hold took the name: %w (%v)", end, err)
-	}
+	end := ctx.Err()
 	if e.ep.Down() { // not the NATS client: that could wait for its lock
+		if end != nil && !errors.Is(err, end) {
+			err = fmt.Errorf("the context ended while Hold took the name: %w (%v)", end, err)
+		}
 		return e.downDuring(err)
+	}
+	// With the connection up, a context that ended says nothing of the server. Only its own error is wrapped: the
+	// service starts under a context of its own, so err may be a cancel where ctx had a deadline.
+	if end != nil {
+		return &apiError{text: "mash: the context ended while Hold took the name: " + end.Error(), cause: end}
 	}
 	return apiErr(err)
 }
@@ -199,8 +220,13 @@ func (e *Endpoint) lossError(err error) error {
 	var lost *endpoint.LeaseLostError
 	switch {
 	case errors.As(err, &lost):
-		return &apiError{text: "mash: another program took the name " + e.ep.Display() +
-			" over; Close this Endpoint and Open a new one", kind: ErrNameHeld, cause: err}
+		why := "another program took the name " + e.ep.Display() + " over"
+		// No holder named: the core could not rule out that another had the name, and knows no more.
+		if lost.Host == "" && lost.PID == "" {
+			why = "the name " + e.ep.Display() + " was given up because another program may have used it"
+		}
+		return &apiError{text: "mash: " + why + "; Close this Endpoint and Open a new one",
+			kind: ErrNameHeld, cause: err}
 	case errors.Is(err, endpoint.ErrDeprovisioned):
 		return &apiError{text: "mash: the endpoint " + e.ep.Display() + " was removed; ask the administrator",
 			kind: ErrCredentials, cause: err}

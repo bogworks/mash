@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1379,25 +1377,8 @@ func epEndpointKey(ctx context.Context, adm *admin.Admin, a sap.Address) (string
 	return user, err
 }
 
-// epAsideHint is the command that moves the file at path aside, to the first of path.old, path.old.1, path.old.2 and on
-// that is free, then runs then when it is set.
-func epAsideHint(path, then string) string {
-	if strings.HasPrefix(path, "-") {
-		path = "./" + path // or mv would read it as a flag
-	}
-	aside := path + ".old"
-	for n := 1; ; n++ {
-		if _, err := os.Lstat(aside); err != nil {
-			break
-		}
-		aside = fmt.Sprintf("%s.old.%d", path, n)
-	}
-	cmd := "mv -n " + againWord(path, "PATH") + " " + againWord(aside, "PATH.old")
-	if then != "" {
-		cmd += " && " + then
-	}
-	return cmd
-}
+// epAsideHint is cliframe.MoveAside, the hint mash join prints too.
+func epAsideHint(path, then string) string { return cliframe.MoveAside(path, then) }
 
 // epOutUser is the user public key and the issue time of the credentials an earlier run wrote to path: the creds file,
 // or with join the creds in the join file.
@@ -1482,45 +1463,10 @@ func epOutFree(path string) *epRefusal {
 		return taken
 	}
 	defer clear(raw)
-	if (holdsSeed(raw) || pemPrivateKey.Match(raw)) && !isCredsOrJoin(raw) {
+	if joinfile.BarePrivateKey(raw) {
 		return taken
 	}
 	return nil
-}
-
-// pemPrivateKey is the first line of a PEM private key: a CA's or a server's, say.
-var pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
-
-// holdsSeed reports whether a word of raw is an nkey seed, of any kind.
-func holdsSeed(raw []byte) bool {
-	notBase32 := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '2' || r > '7') }
-	for _, w := range bytes.FieldsFunc(raw, notBase32) {
-		if _, _, seed, err := nkeys.DecodeSeedWithAlg(w); err == nil { // DecodeSeed refuses a post-quantum seed
-			clear(seed)
-			return true
-		}
-	}
-	return false
-}
-
-// isCredsOrJoin reports whether raw is a join file, or a creds file: a user JWT and a user seed.
-func isCredsOrJoin(raw []byte) bool {
-	if _, err := joinfile.Parse(raw); err == nil {
-		return true
-	}
-	tok, err := jwt.ParseDecoratedJWT(raw)
-	if err != nil {
-		return false
-	}
-	if _, err := jwt.DecodeUserClaims(tok); err != nil {
-		return false
-	}
-	kp, err := jwt.ParseDecoratedUserNKey(raw)
-	if err != nil {
-		return false
-	}
-	kp.Wipe()
-	return true
 }
 
 // epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> (decision 330): the creds and join
@@ -1811,9 +1757,4 @@ func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 
 // shellQuote writes s as one word for a POSIX shell: bare when it holds only [A-Za-z0-9_./:@%+=,-], else in single
 // quotes, each single quote in s closed, escaped and reopened (quote, backslash, quote, quote).
-func shellQuote(s string) string {
-	if s != "" && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@%+=,-") == "" {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func shellQuote(s string) string { return cliframe.ShellQuote(s) }
