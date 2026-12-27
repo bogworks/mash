@@ -256,7 +256,10 @@ var (
 	ErrTooLarge    = errors.New("the text is too long")                // Send, Ask, Answer
 	ErrNameHeld    = errors.New("another program holds this name")     // Hold; also Receive, once another took it over
 	ErrNotHeld     = errors.New("this program does not hold its name") // a method that needs Hold
-	ErrCredentials = errors.New("the credentials are not accepted")    // Open; also later, when the endpoint was removed
+	// ErrCredentials comes from Open, and later when the endpoint was removed or its user revoked. After the server
+	// drops a revoked user, calls return ErrUnreachable until a new connection has been refused, and ErrCredentials from
+	// then on.
+	ErrCredentials = errors.New("the credentials are not accepted")
 )
 
 // UncertainError: the server did not answer, so the mail may or may not be stored. Send it again with this Key: within
