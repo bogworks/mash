@@ -256,25 +256,28 @@ func TestPromptOneWakeForTwo(t *testing.T) {
 	}
 }
 
-// The context of the call that gets the wake ends before it can look: the other call gets the prompt. Which call gets
-// the wake is the runtime's choice, so each of the two is the one that ends once.
+// The context of the call that gets the wake ends before it can take: the other call gets the prompt. It ends at once, or
+// after a pause in which the woken call has looked at the context and waits for the lock. Which call gets the wake is the
+// runtime's choice, so each of the two is the one that ends once.
 func TestPromptArrivesAsAContextEnds(t *testing.T) {
-	for i, name := range []string{"the first ends", "the second ends"} {
-		t.Run(name, func(t *testing.T) {
-			_, e, _ := takes(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			ctxs := []context.Context{within(t, 10*time.Second), within(t, 10*time.Second)}
-			ctxs[i] = ctx
-			out := []<-chan next{nextLater(e, ctxs[0]), nextLater(e, ctxs[1])}
-			arrive(e, cancel, "one")
-			if r := end(t, out[i]); !errors.Is(r.err, context.Canceled) {
-				t.Errorf("the one that ends: %+v %v", r.p, r.err)
-			}
-			if r := end(t, out[1-i]); r.err != nil || r.p.Text != "one" {
-				t.Errorf("the other: %+v %v", r.p, r.err)
-			}
-		})
+	for _, pause := range []time.Duration{0, 100 * time.Millisecond} {
+		for i, name := range []string{"the first ends", "the second ends"} {
+			t.Run(fmt.Sprintf("%s after %v", name, pause), func(t *testing.T) {
+				_, e, _ := takes(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctxs := []context.Context{within(t, 10*time.Second), within(t, 10*time.Second)}
+				ctxs[i] = ctx
+				out := []<-chan next{nextLater(e, ctxs[0]), nextLater(e, ctxs[1])}
+				arrive(e, func() { time.Sleep(pause); cancel() }, "one")
+				if r := end(t, out[i]); !errors.Is(r.err, context.Canceled) {
+					t.Errorf("the one that ends: %+v %v", r.p, r.err)
+				}
+				if r := end(t, out[1-i]); r.err != nil || r.p.Text != "one" {
+					t.Errorf("the other: %+v %v", r.p, r.err)
+				}
+			})
+		}
 	}
 }
 

@@ -67,9 +67,12 @@ func (q *promptQueue) add(p endpoint.PromptEvent) bool {
 }
 
 // take removes and returns the oldest prompt that is not over, and wakes the next caller when more wait.
-func (q *promptQueue) take() (endpoint.PromptEvent, bool) {
+func (q *promptQueue) take(ctx context.Context) (endpoint.PromptEvent, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if ctx.Err() != nil { // it can end during the wait for the lock, and a call that has ended takes nothing
+		return endpoint.PromptEvent{}, false
+	}
 	q.waiting = slices.DeleteFunc(q.waiting, over)
 	if len(q.waiting) == 0 {
 		return endpoint.PromptEvent{}, false
@@ -142,7 +145,7 @@ func (e *Endpoint) nextPrompt(ctx context.Context) (*Prompt, error) {
 			q.passOn()
 			return nil, e.receiveError(ctx, ctx, nil, "NextPrompt waited for a prompt")
 		}
-		if p, ok := q.take(); ok {
+		if p, ok := q.take(ctx); ok {
 			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID}, nil
 		}
 		select {
