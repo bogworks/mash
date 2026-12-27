@@ -60,7 +60,8 @@ func TestSpoolBatchWithoutTheLeaseNaksAndHoldsNothing(t *testing.T) {
 }
 
 // A message the spool will not take is nak'd twice, then delivered by the channel and acked; a no-channel endpoint
-// leaves it in the inbox instead.
+// leaves it in the inbox instead. Each redelivery takes the deliver loop's steps, so a message the spool refused must
+// not be in the seen set, or it would be dropped as a duplicate; it is there once delivered or spooled.
 func TestSpoolWriteFailureRetriesThenFallsBackOrHolds(t *testing.T) {
 	for _, noChannel := range []bool{false, true} {
 		t.Run(fmt.Sprint("noChannel=", noChannel), func(t *testing.T) {
@@ -72,8 +73,18 @@ func TestSpoolWriteFailureRetriesThenFallsBackOrHolds(t *testing.T) {
 			var log []string
 			deliver := func(string, map[string]string) error { log = append(log, "channel"); return nil }
 			h, seen := gHeld(), newSeenSet(0)
-			for range spoolTries {
-				e.spoolBatch(deliver, []pending{dispPending(5, &log)}, h, seen)
+			h.seen = seen
+			p := dispPending(5, &log)
+			redeliver := func() {
+				if show := e.holding().ackShownBefore(e.dedupe([]pending{p}, seen, h)); len(show) > 0 {
+					e.spoolBatch(deliver, show, h, seen)
+				}
+			}
+			for try := 1; try <= spoolTries; try++ {
+				redeliver()
+				if byChannel := try == spoolTries && !noChannel; seen.dup(p) != byChannel {
+					t.Fatalf("try %d: seen %v, want %v", try, seen.dup(p), byChannel)
+				}
 			}
 			want := []string{"5 nak 500ms", "5 nak 500ms", "channel", "5 ack"}
 			if noChannel {
@@ -84,6 +95,17 @@ func TestSpoolWriteFailureRetriesThenFallsBackOrHolds(t *testing.T) {
 			}
 			if len(h.msgs) != 0 || len(h.fails) != 0 || !h.failed {
 				t.Fatalf("held %d, fails %v, failed %v", len(h.msgs), h.fails, h.failed)
+			}
+			if !noChannel {
+				return
+			}
+			if err := os.RemoveAll(filepath.Join(sp.Dir, "5.json")); err != nil {
+				t.Fatal(err)
+			}
+			redeliver()
+			if len(h.msgs) != 1 || !gSpoolHas(sp, 5) || !seen.dup(p) || !reflect.DeepEqual(log, want) {
+				t.Fatalf("once the spool takes it: held %d, spooled %v, seen %v, dispositions %q",
+					len(h.msgs), gSpoolHas(sp, 5), seen.dup(p), log)
 			}
 		})
 	}
