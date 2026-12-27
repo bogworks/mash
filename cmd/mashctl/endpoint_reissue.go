@@ -1088,10 +1088,29 @@ func (r *epRun) noRoom(addr sap.Address, pub, pending string, staged bool) *epFa
 		case ref != nil:
 			return &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		default:
+			r.bothAside(f, addr, pending, staged)
 			return f
 		}
 	}
 	return &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed"}
+}
+
+// bothAside makes the hint of f move the creds file aside too, when the staged key is the endpoint's and the creds file
+// still holds the one before it: with the .pending file alone moved, the same command would refuse that creds file.
+func (r *epRun) bothAside(f *epFail, addr sap.Address, pending string, staged bool) {
+	if !staged || r.join || f.hint == setupFix {
+		return
+	}
+	creds := strings.TrimSuffix(pending, ".pending")
+	have, _, err := epOutUser(creds, addr, false)
+	if err != nil {
+		return
+	}
+	if cur, err := r.keyOf(addr); err != nil || cur != epStagedPub(pending) || cur == have {
+		return
+	}
+	f.detail = strings.Replace(f.detail, "; move that file aside, ", "; move that file and "+echo.Path(creds)+" aside, ", 1)
+	f.hint = epAsideHint(pending, epAsideHint(creds, r.again))
 }
 
 // appearedFail refuses, before anything changes, a file at the join file's path that is not to be replaced.
