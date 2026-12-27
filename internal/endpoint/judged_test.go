@@ -16,6 +16,7 @@ import (
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 func judgedPath(t testing.TB, cfg config.Config) string {
@@ -536,6 +537,97 @@ func TestUnreadSenderKeepsJudgedBelowIt(t *testing.T) {
 	}
 	failing.Store(false)
 	waitJudged(t, cfg, 2)
+}
+
+// A known limit (ADR 0320): a restart while a message is not judged hides mail judged after it, once its sender
+// has left the directory.
+func TestARestartWithAnUndecidedMessageHidesLaterMail(t *testing.T) {
+	shortUnread(t)
+	f := newFixture(t, "a", "b", "c")
+	cfg := f.cfgState("a", t.TempDir(), false)
+	ctx := context.Background()
+	b, c := f.client(t, "b"), f.client(t, "c")
+	failing, reads := failReads(t, tkey("b"))
+	uncovered := func(when string) {
+		t.Helper()
+		if j, ok := readJudgedSince(judgedPath(t, cfg)); !ok || j.covers(1) || j.covers(2) {
+			t.Fatalf("%s: %+v %v: want neither #1 nor #2 covered", when, j, ok)
+		}
+	}
+
+	ep, ev, stop := serveCfg(t, cfg)
+	forget(ep, tkey("b"), identity(t, f.creds["b"]).User)
+	if _, err := b.Send(ctx, tdot("a"), "unread", 0); err != nil { // #1
+		t.Fatal(err)
+	}
+	until(t, "the mail is tried", func() bool { return reads.Load() >= 1 })
+	if _, err := c.Send(ctx, tdot("a"), "later", 0); err != nil { // #2
+		t.Fatal(err)
+	}
+	ev.waitFor(t, 1, 10*time.Second)
+	cons, err := ep.js.Consumer(ctx, ep.ident.InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "#2 acknowledged, #1 not", func() bool {
+		ci, err := cons.Info(ctx)
+		return err == nil && ci.Delivered.Stream == 2 && ci.NumAckPending == 1 && ci.AckFloor.Stream == 0
+	})
+	uncovered("first serve")
+	stop()
+
+	before := reads.Load()
+	ep, ev, stop = serveCfg(t, cfg)
+	untilWithin(t, 10*time.Second, "#1 is tried again", func() bool { return reads.Load() > before+1 }, nil)
+	uncovered("second serve, #1 unread")
+	if n := len(ev.all()); n != 0 {
+		t.Fatalf("second serve delivered %d with #1 unread", n)
+	}
+	failing.Store(false)
+	ev.waitFor(t, 1, 10*time.Second)
+	waitAckFloor(t, ep, 2)
+	stop()
+	uncovered("#1 judged")
+
+	check := func(trust2 bool) {
+		t.Helper()
+		shell, err := OpenClient(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shell.Close()
+		if m, err := shell.Read(ctx, 1); err != nil || m.Trust != sap.TrustVerified {
+			t.Errorf("read #1: %+v %v: want it verified", m, err)
+		}
+		want := []uint64{1}
+		m, err := shell.Read(ctx, 2)
+		var re *RefusedMessageError
+		if trust2 {
+			want = []uint64{1, 2}
+			if err != nil || m.Trust != sap.TrustVerified {
+				t.Errorf("read #2: %+v %v: want it shown", m, err)
+			}
+		} else if !errors.As(err, &re) {
+			t.Errorf("read #2: %q %v: want a refusal", m.Body, err)
+		}
+		r, err := shell.ReadInbox(ctx, InboxQuery{Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed []uint64
+		for _, m := range r.Mail {
+			listed = append(listed, m.Seq)
+		}
+		slices.Sort(listed)
+		if !slices.Equal(listed, want) {
+			t.Errorf("listed %v, want %v", listed, want)
+		}
+	}
+	check(true)
+	if err := f.adm.Deprovision(ctx, taddr("c")); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
 
 // judged is one delivery, decided or not: stream and consumer sequence, and how often the message was delivered.
