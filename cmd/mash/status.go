@@ -68,6 +68,24 @@ func (s *statusSource) scanSkipped() string {
 	return ""
 }
 
+// restart is why the session must be restarted (cmds.ReasonConnectionClosed or ReasonNewCredentials), "" when it need
+// not be.
+func (s *statusSource) restart() string {
+	if s.state == nil {
+		return ""
+	}
+	st := s.state.Load()
+	switch {
+	case st == nil || st.ep == nil:
+		return ""
+	case st.ep.Closed():
+		return cmds.ReasonConnectionClosed
+	case st.ep.KeyReplaced():
+		return cmds.ReasonNewCredentials
+	}
+	return ""
+}
+
 // hookState is the session's hook state (delivery.HookRan and the others): not_run until a spool is bound.
 func (s *statusSource) hookState() string {
 	if s.state != nil {
@@ -142,7 +160,7 @@ type sessionSvc struct {
 }
 
 func (s sessionSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
-	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, lease: s.src.lease, leaseUnsigned: s.src.leaseUnsigned, hooks: s.src.hookState}).Health(ctx)
+	rep, err := (&healthSvc{cfg: s.src.cfg, cfgErr: s.src.cfgErr, session: true, mailHeld: s.src.mailHeld, scanning: s.src.scanning, scanSkipped: s.src.scanSkipped, restart: s.src.restart, lease: s.src.lease, leaseUnsigned: s.src.leaseUnsigned, hooks: s.src.hookState}).Health(ctx)
 	if err == nil {
 		rep.Session = s.src.sessionNow(rep.Lease == "")
 	}

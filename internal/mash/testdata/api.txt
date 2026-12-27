@@ -1,0 +1,77 @@
+const Blocker Kind = "blocker"
+const FYI Kind = "fyi"
+const Question Kind = "question"
+const Result Kind = "result"
+const Task Kind = "task"
+const TrustVerified Trust = "verified"
+field Mail.Forwarded *Origin
+field Mail.From string
+field Mail.InReplyTo uint64
+field Mail.Key string
+field Mail.Kind Kind
+field Mail.Number uint64
+field Mail.Signed Signed
+field Mail.Text string
+field Mail.Time time.Time
+field Mail.Trust Trust
+field Mail.Urgent bool
+field Options.Address string
+field Options.CA string
+field Options.Cert string
+field Options.Credentials string
+field Options.DangerouslySkipEncryption bool
+field Options.Key string
+field Options.Log *slog.Logger
+field Options.Servers []string
+field Origin.From string
+field Origin.Number uint64
+field Peer.Address string
+field Peer.Description string
+field Peer.Online bool
+field Prompt.From string
+field Prompt.Text string
+field Prompt.Trust Trust
+field SendOptions.Forwards uint64
+field SendOptions.InReplyTo uint64
+field SendOptions.Key string
+field SendOptions.Kind Kind
+field SendOptions.Urgent bool
+field Signed.Body []byte
+field Signed.Header string
+field Signed.Key string
+field Signed.Subject string
+field UncertainError.Err error
+field UncertainError.Key string
+func (*Endpoint) Ask(ctx context.Context, to, text string) (string, error)
+func (*Endpoint) Close() error
+func (*Endpoint) Confirm(ctx context.Context, m *Mail) error
+func (*Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error)
+func (*Endpoint) Hold(ctx context.Context) error
+func (*Endpoint) NextPrompt(ctx context.Context) (*Prompt, error)
+func (*Endpoint) Receive(ctx context.Context) (*Mail, error)
+func (*Endpoint) Send(ctx context.Context, to, text string, o SendOptions) (uint64, error)
+func (*Endpoint) Who(ctx context.Context) ([]Peer, error)
+func (*Prompt) Answer(ctx context.Context, text string) error
+func (*UncertainError) Error() string
+func (*UncertainError) Unwrap() error
+func Open(ctx context.Context, o Options) (*Endpoint, error)
+func OptionsFromEnv() (Options, error)
+type Endpoint struct
+type Kind string
+type Mail struct
+type Options struct
+type Origin struct
+type Peer struct
+type Prompt struct
+type SendOptions struct
+type Signed struct
+type Trust string
+type UncertainError struct
+var ErrCredentials = errors.New("the credentials are not accepted")
+var ErrNameHeld = errors.New("another program holds this name")
+var ErrNoEndpoint = errors.New("no endpoint has this address")
+var ErrNotAllowed = errors.New("the server does not allow this")
+var ErrNotHeld = errors.New("this program does not hold its name")
+var ErrNotOnline = errors.New("the endpoint is not online")
+var ErrTooLarge = errors.New("the text is too long")
+var ErrUnreachable = errors.New("the server cannot be reached")

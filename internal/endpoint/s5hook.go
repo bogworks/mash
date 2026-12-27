@@ -15,8 +15,10 @@ import (
 // The S5 checks of discovery (REQ-016, TO-12) are a setting of each endpoint: ClientOptions.VerifyDiscovery. Without it
 // every discovery path is main's own: presence counts an answer whose id_sig verifies and whose user_nkey is the
 // directory's for the subject's address; the recipient discovery of prompt returns on the first answer that names the
-// prompt subject; nothing is counted. The mash command (cmd/mash, commandOptions) and internal/mash always set it. The
-// verify step itself lives in internal/sapsdk/discovery, which this package never imports, so it is handed in.
+// prompt subject; nothing is counted. The mash command (cmd/mash, commandOptions) and the Open of internal/mash always set it. An open
+// through internal/mashdoor takes the caller's options as they are (ADR 0308): mash-mail sets none, as before that
+// door, and the door's Core has no who or prompt call. The verify step itself lives in internal/sapsdk/discovery,
+// which this package never imports, so it is handed in.
 //
 // A discovery that returns early keeps reading its window in the background; it holds the hook it started with.
 
