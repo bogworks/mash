@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/bogworks/mash/internal/mash"
 )
@@ -60,9 +61,27 @@ func run(ctx context.Context, folder string) error {
 	return errors.Join(err, <-ended)
 }
 
+// retry calls f again as long as the server cannot be reached and ctx has not ended. Any other error is returned.
+// A call that took longer than mash's own limit ends with DeadlineExceeded: ctx has no deadline here.
+func retry(ctx context.Context, f func() error) error {
+	for {
+		err := f()
+		if !errors.Is(err, mash.ErrUnreachable) && !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+			log.Printf("trying again: %v", err)
+		}
+	}
+}
+
 func saveMail(ctx context.Context, me *mash.Endpoint, folder string) error {
 	for {
-		m, err := me.Receive(ctx)
+		var m *mash.Mail
+		err := retry(ctx, func() (err error) { m, err = me.Receive(ctx); return err })
 		if err != nil && ctx.Err() != nil {
 			return nil // stopped
 		}
@@ -73,7 +92,8 @@ func saveMail(ctx context.Context, me *mash.Endpoint, folder string) error {
 			return err // not confirmed, so it comes again
 		}
 		// Not with ctx: a mail that is saved is confirmed also when the program is being stopped.
-		if err := me.Confirm(context.WithoutCancel(ctx), m); err != nil {
+		err = retry(ctx, func() error { return me.Confirm(context.WithoutCancel(ctx), m) })
+		if err != nil {
 			return err
 		}
 		log.Printf("saved mail %d from %s", m.Number, m.From)
@@ -98,7 +118,8 @@ func save(folder string, m *mash.Mail) error {
 
 func answerPrompts(ctx context.Context, me *mash.Endpoint, folder string) error {
 	for {
-		p, err := me.NextPrompt(ctx)
+		var p *mash.Prompt
+		err := retry(ctx, func() (err error) { p, err = me.NextPrompt(ctx); return err })
 		if err != nil && ctx.Err() != nil {
 			return nil // stopped
 		}

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -82,13 +84,95 @@ func (m mesh) send(t *testing.T, text string) {
 	}
 }
 
+// gate stands between the example and the server. It stops at the first confirm of a mail: that does not get through
+// until open is closed. While down is set, it also lets no connection live.
+type gate struct {
+	url      string
+	at, open chan struct{} // at is closed when the confirm has come
+	down     atomic.Bool
+}
+
+func newGate(t *testing.T, server string) *gate {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	g := &gate{url: "nats://" + ln.Addr().String(), at: make(chan struct{}), open: make(chan struct{})}
+	var came atomic.Bool
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			srv, err := net.Dial("tcp", strings.TrimPrefix(server, "nats://"))
+			if err != nil || g.down.Load() {
+				_ = client.Close()
+				if err == nil {
+					_ = srv.Close()
+				}
+				continue
+			}
+			pass := func(to, from net.Conn, hold bool) {
+				defer to.Close()
+				defer from.Close()
+				buf := make([]byte, 64<<10)
+				for {
+					n, err := from.Read(buf)
+					if hold && bytes.Contains(buf[:n], []byte("+ACK")) && !came.Swap(true) {
+						close(g.at)
+						<-g.open
+					}
+					if err != nil || g.down.Load() {
+						return
+					}
+					if _, err := to.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}
+			go pass(srv, client, true)
+			go pass(client, srv, false)
+		}
+	}()
+	return g
+}
+
+// eventually waits until ok, at most 30 seconds.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); !ok(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not within 30 seconds: %s", what)
+		}
+	}
+}
+
 // running is the example as a process of its own.
 type running struct {
 	cmd *exec.Cmd
-	out bytes.Buffer // to read after end
+	out string // the file with what it prints
 }
 
-func (m mesh) start(t *testing.T, folder string) *running {
+func (r *running) printed(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(r.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func (r *running) stop(t *testing.T) {
+	t.Helper()
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m mesh) start(t *testing.T, folder string, env ...string) *running {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -96,11 +180,16 @@ func (m mesh) start(t *testing.T, folder string) *running {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	r := &running{cmd: exec.CommandContext(ctx, self, folder)}
-	r.cmd.Env = []string{asExample + "=1", "HOME=" + t.TempDir(), "MASH_ENDPOINT=" + program,
+	r := &running{cmd: exec.CommandContext(ctx, self, folder), out: filepath.Join(t.TempDir(), "out")}
+	r.cmd.Env = append([]string{asExample + "=1", "HOME=" + t.TempDir(), "MASH_ENDPOINT=" + program,
 		"MASH_CREDS=" + m.archive.Credentials, "MASH_SERVER=" + m.archive.Servers[0],
-		"MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1"}
-	r.cmd.Stdout, r.cmd.Stderr = &r.out, &r.out
+		"MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1"}, env...)
+	out, err := os.Create(r.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	r.cmd.Stdout, r.cmd.Stderr = out, out
 	if err := r.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +201,7 @@ func (r *running) end(t *testing.T, wantCode int) {
 	t.Helper()
 	_ = r.cmd.Wait()
 	if code := r.cmd.ProcessState.ExitCode(); code != wantCode {
-		t.Fatalf("exit code %d, want %d:\n%s", code, wantCode, &r.out)
+		t.Fatalf("exit code %d, want %d:\n%s", code, wantCode, r.printed(t))
 	}
 }
 
@@ -165,21 +254,13 @@ func TestExampleSavesConfirmsAndAnswers(t *testing.T) {
 
 	// Asked again until both are saved: until the program takes prompts, Ask fails.
 	const want = "2 saved"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for {
+	eventually(t, want, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		answer, err := m.other.Ask(ctx, program, "how many?")
-		if err == nil && answer == want {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("answer %q, want %q: %v", answer, want, err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
+		return err == nil && answer == want
+	})
+	r.stop(t)
 	r.end(t, 0)
 
 	if got, want := savedTexts(t, folder), "sent before it runs,sent while it runs"; got != want {
@@ -197,6 +278,53 @@ func TestExampleConfirmsOnlyWhatIsSaved(t *testing.T) {
 	r := m.start(t, filepath.Join(t.TempDir(), "missing"))
 	r.end(t, 1)
 	if left := m.inMailbox(t); len(left) != 1 || left[0] != "keep me" {
-		t.Errorf("in the mailbox: %q\n%s", left, &r.out)
+		t.Errorf("in the mailbox: %q\n%s", left, r.printed(t))
+	}
+}
+
+// A stop that comes while a mail is being confirmed does not lose the confirm.
+func TestExampleStoppedDuringConfirm(t *testing.T) {
+	m, folder := newMesh(t), t.TempDir()
+	g := newGate(t, m.archive.Servers[0])
+	m.send(t, "keep me once")
+	r := m.start(t, folder, "MASH_SERVER="+g.url)
+	<-g.at
+	r.stop(t)
+	time.Sleep(500 * time.Millisecond) // a program that gives the confirm up has done so by then
+	close(g.open)
+	r.end(t, 0)
+	if got := savedTexts(t, folder); got != "keep me once" {
+		t.Errorf("saved %q", got)
+	}
+	if left := m.inMailbox(t); len(left) != 0 {
+		t.Errorf("not confirmed: %q", left)
+	}
+}
+
+// A server that is away for longer than a call waits does not end the program.
+func TestExampleGoesOnAfterTheServerWasAway(t *testing.T) {
+	m, folder := newMesh(t), t.TempDir()
+	g := newGate(t, m.archive.Servers[0])
+	m.send(t, "before")
+	r := m.start(t, folder, "MASH_SERVER="+g.url, "MASH_CALL_TIMEOUT=1s")
+	<-g.at
+	g.down.Store(true)
+	close(g.open)
+	eventually(t, "it tries again", func() bool { return strings.Contains(r.printed(t), "trying again") })
+	g.down.Store(false)
+	m.send(t, "after")
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("it printed:\n%s", r.printed(t))
+		}
+	})
+	eventually(t, "both are confirmed", func() bool { return strings.Count(r.printed(t), "saved mail") == 2 })
+	r.stop(t)
+	r.end(t, 0)
+	if got := savedTexts(t, folder); got != "before,after" {
+		t.Errorf("saved %q", got)
+	}
+	if left := m.inMailbox(t); len(left) != 0 {
+		t.Errorf("not confirmed: %q", left)
 	}
 }
