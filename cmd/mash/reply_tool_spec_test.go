@@ -90,7 +90,10 @@ func TestLostAnswerPartMatchesSpec(t *testing.T) {
 		t.Fatal("spec/mash.json has no case for an answer that was not confirmed")
 	}
 	r := promptEnd(t, done)
-	r.out = strings.TrimPrefix(r.out, "the rest") // the last part arrives; the lost one does not
+	if r.out != "the rest" { // the last part arrives; the lost one does not
+		t.Errorf("the asker got %q", r.out)
+	}
+	r.out = "" // checked above; the case is about standard error
 	c.check(t, r)
 }
 
