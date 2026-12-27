@@ -1033,6 +1033,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if err != nil {
 				return t, epResult{}, err
 			}
+			ctx = limit.next() // what follows has a step of its own: the look may have used most of its step
 			if good {
 				if err := epRemovePending(outPath, addr, t.join, pendingKey, t.makeKey, false); err != nil {
 					return t, epResult{}, epPendingLeft(addr, "created", outPath, "", unverified(), err)
