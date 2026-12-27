@@ -20,8 +20,8 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 )
 
-// asked sends a prompt from b to a and returns what comes of it.
-func asked(t *testing.T, b *Endpoint, text string) <-chan struct {
+// askedOnce sends a prompt from b to a and returns what comes of it.
+func askedOnce(t *testing.T, b *Endpoint, text string) <-chan struct {
 	out string
 	err error
 } {
@@ -60,7 +60,7 @@ func taking(t *testing.T) (a, b *Endpoint, prompts <-chan PromptEvent) {
 	}
 	b = f.client(t, "b")
 	var refused *PromptRefusedError
-	if r := <-asked(t, b, "early"); !errors.As(r.err, &refused) || refused.Code != "503" {
+	if r := <-askedOnce(t, b, "early"); !errors.As(r.err, &refused) || refused.Code != "503" {
 		t.Fatalf("before TakePrompts: %q %v", r.out, r.err)
 	}
 	got := make(chan PromptEvent, 4)
@@ -79,7 +79,7 @@ func isDone(p PromptEvent) bool {
 
 func TestPromptTakenByARunningServiceAndAnswered(t *testing.T) {
 	a, b, prompts := taking(t)
-	res := asked(t, b, "ping")
+	res := askedOnce(t, b, "ping")
 	p := <-prompts
 	if p.Text != "ping" || p.From != tkey("b") || p.Trust != sap.TrustVerified || isDone(p) {
 		t.Fatalf("event %+v, done %v", p, isDone(p))
@@ -111,7 +111,7 @@ func TestPromptTakenByARunningServiceAndAnswered(t *testing.T) {
 
 func TestPromptAnsweredByOneOfSeveralAtOnce(t *testing.T) {
 	a, b, prompts := taking(t)
-	res := asked(t, b, "ping")
+	res := askedOnce(t, b, "ping")
 	p := <-prompts
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -137,7 +137,7 @@ func TestPromptAnsweredByOneOfSeveralAtOnce(t *testing.T) {
 
 func TestPromptRefusePrompt(t *testing.T) {
 	a, b, prompts := taking(t)
-	res := asked(t, b, "ping")
+	res := askedOnce(t, b, "ping")
 	p := <-prompts
 	a.RefusePrompt(p.RequestID, "not today")
 	var refused *PromptRefusedError
@@ -151,7 +151,7 @@ func TestPromptRefusePrompt(t *testing.T) {
 
 func TestPromptAnswerThatCannotBePublished(t *testing.T) {
 	a, b, prompts := taking(t)
-	asked(t, b, "ping")
+	askedOnce(t, b, "ping")
 	p := <-prompts
 	a.nc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -234,7 +234,7 @@ func TestPromptAnswerLostBeforeTheFlush(t *testing.T) {
 	if err := a.StartServiceAs(ctx, Agent{Name: "other-agent", Description: "d"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	res := asked(t, f.client(t, "b"), "ping")
+	res := askedOnce(t, f.client(t, "b"), "ping")
 	p := <-got
 	was := a.nc.Stats().Reconnects
 	hook := func() {
@@ -257,7 +257,7 @@ func TestPromptAnswerLostBeforeTheFlush(t *testing.T) {
 func unconfirmed(t *testing.T, err error) {
 	t.Helper()
 	var refused *PromptRefusedError
-	if !errors.As(err, &refused) || refused.Code != "503" || refused.Desc != answerUnconfirmed {
+	if !errors.As(err, &refused) || refused.Code != "503" || refused.Desc != answerUnconfirmedAsker {
 		t.Errorf("asker: %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func unconfirmed(t *testing.T, err error) {
 // The context ends while the first flush waits: no plain terminator.
 func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
 	a, b, prompts := taking(t)
-	res := asked(t, b, "ping")
+	res := askedOnce(t, b, "ping")
 	p := <-prompts
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -299,7 +299,7 @@ func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
 	if err := a.StartServiceAs(ctx, Agent{Name: "other-agent", Description: "d"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	asked(t, f.client(t, "b"), "ping")
+	askedOnce(t, f.client(t, "b"), "ping")
 	p := <-got
 	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
 	if !errors.Is(err, nats.ErrPermissionViolation) || !strings.Contains(err.Error(), "does not have the answer") {
@@ -346,7 +346,7 @@ func TestPromptAnswerCausesNoViolation(t *testing.T) {
 	if err := a.StartServiceAs(ctx, Agent{Name: "other-agent", Description: "d"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	asked(t, f.client(t, "b"), "ping")
+	askedOnce(t, f.client(t, "b"), "ping")
 	p := <-got
 	before := a.nc.LastError()
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); err != nil {
@@ -422,7 +422,7 @@ func TestPromptAnswerOverALimitThatShrank(t *testing.T) {
 	if err := a.StartServiceAs(ctx, Agent{Name: "other-agent", Description: "d"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	res := asked(t, f.client(t, "b"), "ping")
+	res := askedOnce(t, f.client(t, "b"), "ping")
 	p := <-got
 	hook := func() {
 		small.Store(true)

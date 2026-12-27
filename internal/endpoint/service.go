@@ -111,6 +111,16 @@ func (e *AnswerTooLargeError) Error() string {
 	return fmt.Sprintf("mash: the answer is %d bytes as it is sent and the limit is %d", e.Size, e.Limit)
 }
 
+// answerFlushLimit is how long one Reply waits, in all, for the server to have what it published: the chunk, and the
+// 503 end when there is one. A variable so tests can shorten it.
+var answerFlushLimit = 5 * time.Second
+
+// answerUnconfirmed ends a prompt whose answer may have lost a part with a broken connection.
+const answerUnconfirmed = "the answer could not be confirmed as sent; it may be missing"
+
+// answerUnconfirmedAsker is what the asker is told: a second prompt could have the work done twice.
+const answerUnconfirmedAsker = answerUnconfirmed + ". The other side has the prompt and may have acted on it"
+
 // openPrompt is one live prompt. mu serialises everything published on its
 // reply subject, so nothing can follow the terminator (SAP §6.5).
 type openPrompt struct {
@@ -119,6 +129,120 @@ type openPrompt struct {
 	done   chan struct{}
 	mu     sync.Mutex
 	closed bool
+	// replyMu lets one Reply at a time run, its flush included; it guards the fields below. It is taken before mu,
+	// never under it.
+	replyMu sync.Mutex
+	lost    bool   // a part of the answer may not have reached the server
+	kept    bool   // a chunk was published while not connected, and no flush has confirmed it since
+	keptAt  uint64 // the reconnect count from before the latest such chunk
+}
+
+// confirmed follows a flush that succeeded on connection number at. What was kept while cut off went out on the first
+// connection that came up. That is number keptAt+1, unless a try in between failed or the connection broke.
+func (p *openPrompt) confirmed(at uint64) {
+	if p.kept && at != p.keptAt && at != p.keptAt+1 {
+		p.lost = true
+	}
+	p.kept = false
+}
+
+// keep follows a chunk published while not connected: was and now are the reconnect counts from before and after it.
+// The client still holds all it kept only if no connection was made since. The last chunk has no later check.
+func (p *openPrompt) keep(was, now uint64, done bool) {
+	if (p.kept && p.keptAt != now) || (done && was != now) {
+		p.lost = true
+	}
+	p.kept, p.keptAt = true, was
+}
+
+// flushedSince waits, no longer than ctx allows, until the server has what was published, and says whether the
+// connection is still the one it was when was was read: what went to an earlier one may be lost.
+func (e *Endpoint) flushedSince(ctx context.Context, was uint64) error {
+	if err := e.nc.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	if e.nc.Stats().Reconnects != was {
+		return fmt.Errorf("the connection was made anew while the answer was sent: %w", nats.ErrDisconnected)
+	}
+	return nil
+}
+
+// answer publishes one chunk of p's answer; done ends the prompt. open is false when the prompt had ended. A chunk
+// that was not published leaves the prompt open. While cut off nothing is waited for: the client keeps the chunk and
+// the end, and sends both on the next connection.
+func (e *Endpoint) answer(p *openPrompt, data []byte, done bool) (open bool, err error) {
+	p.replyMu.Lock()
+	defer p.replyMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), answerFlushLimit) // one limit for both flushes
+	defer cancel()
+	// The count is read first: what is published while not connected goes out on a later connection than this one.
+	was := e.nc.Stats().Reconnects
+	connected := e.nc.Status() == nats.CONNECTED
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return false, nil
+	}
+	if err := e.nc.Publish(p.reply, data); err != nil {
+		p.mu.Unlock()
+		return true, fmt.Errorf("mash: the answer was not sent: %w", err)
+	}
+	if done { // closed before the flush, so that nothing else ends or follows the answer
+		p.closed = true
+		close(p.done)
+	}
+	p.mu.Unlock()
+	if !connected {
+		p.keep(was, e.nc.Stats().Reconnects, done)
+	} else {
+		if h := answerSentHook.Load(); h != nil {
+			(*h)()
+		}
+		if err = e.flushedSince(ctx, was); err != nil {
+			p.lost = true
+		} else {
+			p.confirmed(was)
+		}
+	}
+	if done {
+		return true, e.endAnswer(ctx, p)
+	}
+	if err != nil {
+		return true, fmt.Errorf("mash: this part of the answer could not be confirmed as sent; at its end the asker is told that "+
+			"the answer may be missing: %w", err)
+	}
+	return true, nil
+}
+
+// endAnswer publishes the end of p's answer: the plain end, or the 503 end when a part may be lost. The caller holds
+// p.replyMu and has closed p; ctx is what is left of the Reply's time limit.
+func (e *Endpoint) endAnswer(ctx context.Context, p *openPrompt) error {
+	if !p.lost {
+		if err := e.nc.Publish(p.reply, nil); err != nil {
+			return fmt.Errorf("mash: the end of the answer was not sent: %w", err)
+		}
+		return nil
+	}
+	was := e.nc.Stats().Reconnects
+	connected := e.nc.Status() == nats.CONNECTED
+	sent := e.publishError(p.reply, "503", answerUnconfirmedAsker) == nil
+	switch {
+	case !sent:
+	case connected:
+		if h := answerSentHook.Load(); h != nil {
+			(*h)()
+		}
+		sent = e.flushedSince(ctx, was) == nil
+	default:
+		sent = e.nc.Stats().Reconnects == was
+	}
+	// An empty end without the error before it would pass for a whole answer. With neither, the asker's own time limit
+	// ends the prompt with an error.
+	if !sent {
+		return fmt.Errorf("mash: %s; the prompt has ended without a confirmed end", answerUnconfirmed)
+	}
+	_ = e.nc.Publish(p.reply, nil)
+	return fmt.Errorf("mash: %s; the prompt has ended", answerUnconfirmed)
 }
 
 // send publishes a chunk unless the prompt is closed; final also terminates
@@ -191,6 +315,9 @@ func (s *service) unlessStopped(do func() error) error {
 	return do()
 }
 
+// answerSentHook, set only by tests, runs between the publish of an answer's chunk and its flush.
+var answerSentHook atomic.Pointer[func()]
+
 // promptAddedHook, set only by tests, runs between the registration of the prompt and the status endpoint.
 var promptAddedHook atomic.Pointer[func()]
 
@@ -199,9 +326,6 @@ var serviceAddedHook atomic.Pointer[func()]
 
 // answerCheckedHook, set only by tests, runs between the size check of an AnswerPrompt and its publish.
 var answerCheckedHook atomic.Pointer[func()]
-
-// answerSentHook, set only by tests, runs between the publish of an AnswerPrompt and its flush.
-var answerSentHook atomic.Pointer[func()]
 
 // StopService deregisters this endpoint's SAP service and stops its heartbeat.
 func (e *Endpoint) StopService() {
@@ -431,12 +555,16 @@ func (e *Endpoint) StartServiceAs(ctx context.Context, agent Agent, onPrompt fun
 	return nil
 }
 
+func (e *Endpoint) publishError(reply, code, desc string) error {
+	m := nats.NewMsg(reply)
+	m.Header.Set("Nats-Service-Error-Code", code)
+	m.Header.Set("Nats-Service-Error", desc)
+	return e.nc.PublishMsg(m)
+}
+
 func (e *Endpoint) end(reply string, code, desc string) {
 	if code != "" {
-		m := nats.NewMsg(reply)
-		m.Header.Set("Nats-Service-Error-Code", code)
-		m.Header.Set("Nats-Service-Error", desc)
-		_ = e.nc.PublishMsg(m)
+		_ = e.publishError(reply, code, desc)
 	}
 	_ = e.nc.Publish(reply, nil) // §6.5 terminator: no body, no headers
 }
@@ -558,7 +686,9 @@ func (s *service) forget(id string) {
 }
 
 // Reply answers a live prompt with a response chunk; done ends the stream.
-// Nothing is sent once the prompt has ended (answered or timed out).
+// Nothing is sent once the prompt has ended (answered or timed out). An error says that the chunk was not sent, or
+// may not have arrived; with done, the asker is then
+// told so, or its own time limit ends the prompt with an error; it is not given a whole answer.
 func (e *Endpoint) Reply(requestID, text string, done bool) error {
 	svc := e.svc()
 	if svc == nil {
@@ -568,13 +698,21 @@ func (e *Endpoint) Reply(requestID, text string, done bool) error {
 	if err != nil {
 		return err
 	}
-	if p == nil || !e.send(p, chunk("response", text), done, "", "") {
+	if p == nil {
+		return &NoOpenPromptError{RequestID: requestID}
+	}
+	open, err := e.answer(p, chunk("response", text), done)
+	if !open {
 		return &NoOpenPromptError{RequestID: requestID}
 	}
 	if done {
-		svc.forget(requestID)
+		select {
+		case <-p.done: // the prompt has ended, confirmed or not; a chunk that was not published left it open
+			svc.forget(requestID)
+		default:
+		}
 	}
-	return nil
+	return err
 }
 
 func (s *service) open(id string) *openPrompt {
@@ -639,7 +777,7 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 	}
 	if err := e.flushedSince(ctx, was); err != nil {
 		// No plain terminator: the asker would take a lost answer for an empty one.
-		e.end(p.reply, "503", answerUnconfirmed)
+		e.end(p.reply, "503", answerUnconfirmedAsker)
 		return err
 	}
 	if err := e.nc.Publish(p.reply, nil); err != nil { // §6.5 terminator
@@ -665,22 +803,8 @@ func (e *Endpoint) AnswerPrompt(ctx context.Context, requestID, text string) err
 	return nil
 }
 
-const answerUnconfirmed = "the answer could not be confirmed as sent; it may be missing"
-
 var errAnswerRefused = fmt.Errorf("mash: the server did not let this endpoint publish to the asker, so the asker "+
 	"does not have the answer: %w", nats.ErrPermissionViolation)
-
-// flushedSince waits until the server has what was published. was is Stats().Reconnects from before the publish: what
-// was written to a connection that then broke is gone, and a flush on the next one does not show it.
-func (e *Endpoint) flushedSince(ctx context.Context, was uint64) error {
-	if err := e.nc.FlushWithContext(ctx); err != nil {
-		return err
-	}
-	if e.nc.Stats().Reconnects != was {
-		return fmt.Errorf("mash: the connection was made anew while the answer was sent: %w", nats.ErrDisconnected)
-	}
-	return nil
-}
 
 // mayBeRefused reports whether the server can have refused a publish between two readings of LastError, the second one
 // after a flush: the client sets it before that flush returns. Only then is settle needed, which costs a round trip and

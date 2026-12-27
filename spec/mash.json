@@ -2326,6 +2326,30 @@
         "note": "TO-11, CHG-7, CHG-17. The same frame and path as a refused prompt, with status `401` and its own text: main's `401` text for this case said a signed header is required, the wrong reason for a correctly signed sender. The missing-header `401` keeps today's text. No hint."
        },
        {
+        "case": "The connection is lost while the answer comes in",
+        "text": "error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#3167",
+        "note": "What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
+       },
+       {
+        "case": "The connection is lost and no more of the answer comes",
+        "text": "error: the connection was lost and no more of the answer came; part of it may be missing. The other side may have the prompt and may have acted on it",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#3167",
+        "note": "In place of the timeout, when the connection was made anew during the prompt and the end of the answer did not come. The prompt itself may have been lost, so it says `may have`. What arrived of the answer is on standard output before this line. No hint. Nothing is sent a second time."
+       },
+       {
+        "case": "The answering side could not confirm its answer",
+        "text": "error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#3212",
+        "note": "What arrived of the answer is on standard output before this line. The prompt has ended. No hint. Nothing is sent a second time."
+       },
+       {
         "case": "mash prompt --help",
         "text": "Ask an endpoint a live question and wait for its answer. Not stored: if the\nrecipient is not there, it fails.\n\nUsage:\n  mash prompt <address> <text>\n\nArguments:\n  address  Who to ask.\n  text     The question.\n\nOptions:\n  --endpoint <address>  Which endpoint to act as, as owner.group.name. Not\n                        needed when only one is installed here.\n  --creds <path>        The creds file to sign in with. Default: <config\n                        folder>/<address>.creds.\n  --server <url>        The server address. May be given more than once.\n  --ca <path>           The certificate authority's certificate, when the server\n                        uses its own.\n  --config-dir <path>   The configuration folder. Default: ~/.config/mash.\n  -h, --help            Show help for the command.",
         "stream": "stdout",
