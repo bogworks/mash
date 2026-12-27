@@ -192,6 +192,12 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { wantKind(t, err, ErrUnreachable) })
 	}
+	unknown := up.answerError(bg, endpoint.ErrAnswerUnknown)
+	wantKind(t, unknown, nil)
+	const notKnown = "mash: the answer was sent, but it is not known whether the server let it through; " + mayHave
+	if unknown.Error() != notKnown || errors.Is(unknown, ErrNotAllowed) {
+		t.Errorf("answer, not known: %v", unknown)
+	}
 	// These stay: they need something else than the same call.
 	for _, err := range []error{
 		apiErr(answered(503, jetstream.JSErrCodeJetStreamNotEnabled)),

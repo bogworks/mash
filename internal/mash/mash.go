@@ -246,11 +246,12 @@ type Prompt struct {
 // again.
 func (e *Endpoint) NextPrompt(ctx context.Context) (*Prompt, error) { return e.nextPrompt(ctx) }
 
-// Answer sends the answer, once per prompt, and returns nil once the server has it. Until then the asker is told that
-// work goes on, for at most 10 minutes. A context without a deadline gets the configuration's call_timeout, or 15
-// seconds. While the connection is down nothing is sent and it can be called again. After Close, or when Close refused
-// the prompt first, it returns an error that says the Endpoint is closed. When the connection broke while the answer
-// was sent, the asker may have it all the same; a second call then says that the prompt was answered already.
+// Answer sends the answer, once per prompt, and returns nil once the server has it and is known to have let it
+// through. Until then the asker is told that work goes on, for at most 10 minutes. A context without a deadline gets
+// the configuration's call_timeout, or 15 seconds. While the connection is down nothing is sent and it can be called
+// again. After Close, or when Close refused the prompt first, it returns an error that says the Endpoint is closed.
+// When the connection broke while the answer was sent, or it could not be learned whether the server let it through,
+// the asker may have it all the same; a second call then says that the prompt was answered already.
 func (p *Prompt) Answer(ctx context.Context, text string) error { return p.answer(ctx, text) }
 
 // Peer is an endpoint that exists, whether or not a program holds its name.

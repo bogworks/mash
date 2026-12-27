@@ -278,8 +278,9 @@ func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
 	unconfirmed(t, (<-res).err)
 }
 
-// The server refuses what a publishes to the asker: the flush succeeds, and nil would be untrue.
-func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
+// refusedAnswerer is a, which the server does not let publish to b, with a prompt from b to answer.
+func refusedAnswerer(t *testing.T) (context.Context, *Endpoint, PromptEvent) {
+	t.Helper()
 	f := newFixture(t, "b")
 	perms := *admin.Permissions(taddr("a"))
 	perms.Pub.Deny = append(perms.Pub.Deny, "_INBOX."+f.e.Owner+"."+tkey("b")+".>")
@@ -290,7 +291,7 @@ func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
 	f.creds["a"] = creds
 	a := f.client(t, "a")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	if err := a.LoadDirectory(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -300,13 +301,83 @@ func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	askedOnce(t, f.client(t, "b"), "ping")
-	p := <-got
+	return ctx, a, <-got
+}
+
+// The server refuses what a publishes to the asker: the flush succeeds, and nil would be untrue.
+func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
+	ctx, a, p := refusedAnswerer(t)
 	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
 	if !errors.Is(err, nats.ErrPermissionViolation) || !strings.Contains(err.Error(), "does not have the answer") {
 		t.Fatalf("got %v", err)
 	}
 	if !isDone(p) || a.refusals.pending() != 0 {
 		t.Errorf("done %v, %d waiters", isDone(p), a.refusals.pending())
+	}
+}
+
+// The connection is made anew after the last flush, which clears the client's last error: the refusal does not show
+// there, and nil would be untrue.
+func TestPromptAnswerRefusedBeforeAReconnect(t *testing.T) {
+	ctx, a, p := refusedAnswerer(t)
+	hook := func() { anew(t, a.nc, a.nc.Stats().Reconnects) }
+	answerFlushedHook.Store(&hook)
+	t.Cleanup(func() { answerFlushedHook.Store(nil) })
+	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
+	// The refusal when the error handler has had it by then, the broken connection otherwise.
+	if !errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, nats.ErrDisconnected) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The error handler is stuck on the refusal, so the sentinel does not come back and a quiet connection shows nothing.
+func TestPromptAnswerRefusedWhileTheErrorHandlerIsStuck(t *testing.T) {
+	ctx, a, p := refusedAnswerer(t)
+	free := make(chan struct{})
+	t.Cleanup(func() { close(free) })
+	parse := a.refusals.parse
+	a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
+	a.refusals.sentinelWait = 100 * time.Millisecond
+	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, ErrAnswerUnknown) {
+		t.Fatalf("got %v", err)
+	}
+	if a.refusals.pending() != 0 {
+		t.Errorf("%d waiters", a.refusals.pending())
+	}
+}
+
+// An old error on the connection that is not about the answer: the sentinel comes, and the answer is confirmed.
+func TestPromptAnswerAfterAnOldError(t *testing.T) {
+	a, b, prompts := taking(t)
+	res := askedOnce(t, b, "ping")
+	p := <-prompts
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	free := make(chan struct{})
+	t.Cleanup(func() { close(free) })
+	inbox := a.nc.NewInbox()
+	sub, err := a.nc.Subscribe(inbox, func(*nats.Msg) { <-free })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.SetPendingLimits(1, 1024); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if err := a.nc.Publish(inbox, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pollFor(t, "the old error", func() bool { return errors.Is(a.nc.LastError(), nats.ErrSlowConsumer) })
+	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); err != nil {
+		t.Fatal(err)
+	}
+	// The sentinel's refusal shows that it was asked.
+	if last := a.nc.LastError(); !errors.Is(last, nats.ErrPermissionViolation) {
+		t.Errorf("last error: %v", last)
+	}
+	if r := <-res; r.err != nil || r.out != "pong" {
+		t.Errorf("asker: %q %v", r.out, r.err)
 	}
 }
 

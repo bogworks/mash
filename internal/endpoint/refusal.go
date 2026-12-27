@@ -147,15 +147,20 @@ func (r *refusals) markDirty(subject string) {
 }
 
 // settle waits until every violation the server wrote before the flush has reached note, and reports false when ctx
-// ended first. With a publish seam it sends a sentinel and waits for its violation (see refusals); without one, or
-// when none arrives within sentinelCap, it falls back to settleQuiet.
+// ended first. It asks sentinelCame, and when that says no it falls back to settleQuiet.
 func (r *refusals) settle(ctx context.Context) bool {
+	return r.sentinelCame(ctx) || r.settleQuiet(ctx) // with ctx ended, settleQuiet says false
+}
+
+// sentinelCame sends a sentinel and waits for its violation (see refusals): true only when it came, so every earlier
+// violation has reached note. It waits at most sentinelCap.
+func (r *refusals) sentinelCame(ctx context.Context) bool {
 	if r.publish == nil {
-		return r.settleQuiet(ctx)
+		return false
 	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return r.settleQuiet(ctx)
+		return false
 	}
 	subj := sentinelPrefix + hex.EncodeToString(b[:])
 	ch := make(chan struct{})
@@ -168,7 +173,7 @@ func (r *refusals) settle(ctx context.Context) bool {
 		r.mu.Unlock()
 	}()
 	if r.publish(ctx, subj) != nil || r.flush(ctx) != nil {
-		return r.settleQuiet(ctx)
+		return false
 	}
 	wait := sentinelCap
 	if r.sentinelWait > 0 {
@@ -182,7 +187,7 @@ func (r *refusals) settle(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	case <-limit.C:
-		return r.settleQuiet(ctx)
+		return false
 	}
 }
 

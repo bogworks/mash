@@ -209,6 +209,9 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 		down := downError(e.ep.Disconnected())
 		return &apiError{text: "mash: nothing was sent and Answer can be called again; the connection is down: " +
 			said(down), kind: down, cause: err}
+	case errors.Is(err, endpoint.ErrAnswerUnknown):
+		return &apiError{text: "mash: the answer was sent, but it is not known whether the server let it through; " +
+			mayHave, cause: err}
 	}
 	var down error
 	if e.ep.Down() {
