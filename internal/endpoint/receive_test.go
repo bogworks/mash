@@ -1200,3 +1200,36 @@ func TestReceiveNoAckAfterDropName(t *testing.T) {
 		t.Error("an endpoint that gave its name back may acknowledge")
 	}
 }
+
+// letGo answers Get with what is there and only then lets its holder give the name back.
+type letGo struct {
+	jetstream.KeyValue
+	after func()
+}
+
+func (l letGo) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+	cur, err := l.KeyValue.Get(ctx, key)
+	l.after()
+	return cur, err
+}
+
+// A refresh reads another's lease, and that holder, which received mail, lets go before the name is taken again.
+func TestReceiveNameLetGoDuringRefresh(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("one")))
+	g.reconnect(p, func() {
+		g.freeName()
+		q := g.take(g.open(g.f.e.URL))
+		g.confirm(q, g.next(q, g.send("theirs")))
+		var once sync.Once
+		kv := letGo{putLeaseKV(t, g.f), func() { once.Do(q.ep.Close) }}
+		if err := p.ep.refreshKey(context.Background(), kv, tkey("a"), &p.ep.leaseRev); err != nil {
+			t.Fatal(err)
+		}
+	})
+	_, err := p.r.Next(ctxFor(t, 5*time.Second))
+	wantLost(t, "Next", err)
+}

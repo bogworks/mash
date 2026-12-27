@@ -1202,9 +1202,9 @@ func (e *Endpoint) refreshKey(ctx context.Context, kv jetstream.KeyValue, key st
 	} else if !errors.Is(gerr, jetstream.ErrKeyNotFound) && !errors.Is(gerr, jetstream.ErrKeyDeleted) {
 		e.log.Printf("lease check: %v (will retry)", gerr)
 		return nil
-	} else {
-		e.markNameFree(key) // before the Create: from here somebody else may have held it
 	}
+	// Before the Create, also after another's value, whose holder may let go first: somebody else may have held it.
+	e.markNameFree(key)
 	rev, cerr := kv.Create(ctx, key, val)
 	if cerr == nil {
 		revp.Store(rev)
