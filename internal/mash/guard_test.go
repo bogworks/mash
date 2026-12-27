@@ -100,20 +100,27 @@ func running(function string) bool {
 	return bytes.Contains(buf[:runtime.Stack(buf, true)], []byte(function))
 }
 
+// abandonedCall is how a stack names a goroutine of beside: by the package's path in the module.
+const abandonedCall = "internal/mash.beside["
+
 // noneAbandoned waits until no call that was given up is still running.
 func noneAbandoned(t *testing.T) {
 	t.Helper()
-	eventually(t, "no abandoned call", func() bool { return !running("internal/mash.beside[") })
+	eventually(t, "no abandoned call", func() bool { return !running(abandonedCall) })
 }
 
 // stillHeld checks that the client is still at its first silent address, in the attempt to connect, where it holds its
-// lock: a call that has returned did not wait for it. The client leaves a held connection open when it gives up, so
+// lock: a call that has returned did not wait for it. The call that was given up is still running, which also shows
+// that noneAbandoned looks for a name that stacks have. The client leaves a held connection open when it gives up, so
 // this looks at the client too. It also checks that the call returned soon after its time had ended.
 func stillHeld(t *testing.T, g *cutter) {
 	t.Helper()
 	returned := time.Now()
 	if end := g.ends.Load(); end != nil && returned.Sub(*end) > lateReturn {
 		t.Errorf("the call returned %v after its time had ended", returned.Sub(*end))
+	}
+	if !running(abandonedCall) {
+		t.Errorf("no goroutine is in %s while the client is held", abandonedCall)
 	}
 	connecting := running("(*Conn).createConn(") || running("(*Conn).processConnectInit(")
 	if n := g.holds(); n != 1 || !connecting {

@@ -154,6 +154,8 @@ func scan(t testing.TB, root string) []hit {
 			t.Fatal(err)
 		}
 	}
+	const mashDir = "internal/mash" // where package mash is
+	sawMash := false
 	for _, r := range scanRoots {
 		walk(r, func(_, rel string) bool { return isGoSource(rel) }, func(abs, rel string) {
 			src, err := os.ReadFile(abs)
@@ -165,12 +167,16 @@ func scan(t testing.TB, root string) []hit {
 				t.Fatalf("%s: %v", rel, err)
 			}
 			hits = append(hits, h...)
+			sawMash = sawMash || filepath.ToSlash(filepath.Dir(rel)) == mashDir
 		})
 		walk(r, isShellFile, func(abs, rel string) { hits = append(hits, scanShellFile(t, abs, rel)...) })
 	}
 	walk(".github/workflows", func(_, rel string) bool { return isWorkflow(rel) }, func(abs, rel string) {
 		hits = append(hits, scanShellFile(t, abs, rel)...)
 	})
+	if !sawMash {
+		t.Fatalf("no source file of package mash was scanned in %s", mashDir)
+	}
 	return hits
 }
 
