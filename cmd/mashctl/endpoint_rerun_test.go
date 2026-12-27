@@ -91,7 +91,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 					args = append(args, "--out", out)
 				}
 				pending := out + ".pending"
-				what, hint, more := "the staged key "+pending, "rm "+pending, "; remove that file, then run the same command again for a new key"
+				what, hint, more := "the staged key "+pending, "mv -n "+pending+" "+pending+".old", "; move that file aside, then run the same command again for a new key"
 				if c.staged {
 					mustWrite(t, pending, seed)
 				} else {
@@ -104,13 +104,13 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				// a create of an endpoint that has the key already: only a reissue gives it another one
 				reissue := "mashctl endpoint reissue " + a.String()
 				if c.verb == "create" && c.named {
-					switch {
-					case !c.staged:
+					if c.staged { // the file is moved aside, and the reissue writes where it was
+						if c.mode != "creds" {
+							reissue += " --out " + out
+						}
+						hint, more = "mv -n "+pending+" "+pending+".old && "+reissue, "; move that file aside, then get a new key with "+reissue
+					} else {
 						hint = reissue
-					case c.mode == "creds":
-						hint, more = "rm "+pending, "; remove that file, then get a new key with "+reissue
-					default:
-						hint, more = reissue, ""
 					}
 				}
 				if old {
@@ -121,10 +121,14 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				rev := h.issueRevision(pub)
 				before := epSnapshot(t, h, h.dir, dir)
 				runs := [][]string{args, append(slices.Clone(args), "--dry-run")}
-				for _, args := range runs {
+				for i, args := range runs {
 					so, se, code := h.run(args...)
 					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(want) {
+					wanted := want
+					if i == 1 && c.staged && c.named && c.verb == "create" && !old { // the hint of a dry run keeps --dry-run
+						wanted = strings.ReplaceAll(want, reissue, reissue+" --dry-run")
+					}
+					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(wanted) {
 						t.Fatalf("%v: %d %q %q", args, code, so, se)
 					}
 				}
@@ -145,10 +149,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 						t.Fatal(err)
 					}
 				case c.verb == "create" && c.named:
-					if c.staged {
-						mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
-					}
-					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
+					if so, se, code := followHint(t, h, hint); code != 0 || c.staged && !gone(t, pending) {
 						t.Fatalf("after the hint: %d %q %q", code, so, se)
 					}
 					return
@@ -176,7 +177,7 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 }
 
 // When create cannot read the endpoint's record for its "no room" refusal, the staged key may be the endpoint's only
-// copy of its key: the refusal gives no advice to remove the file (#3158).
+// copy of its key: the refusal gives no advice to put the file away (#3158).
 func TestEndpointNoRoomWithTheRecordUnread(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -196,7 +197,7 @@ func TestEndpointNoRoomWithTheRecordUnread(t *testing.T) {
 		if code != 1 || so != "" || !strings.Contains(flat(se), "has no room for another entry") ||
 			!strings.Contains(flat(se), "could not be read (directory full: read failed), so run the same command again") ||
 			!hinted(se, "mashctl "+strings.Join(args, " ")) ||
-			strings.Contains(flat(se), "rm ") || strings.Contains(flat(se), "remove that file") {
+			strings.Contains(flat(se), "mv ") || strings.Contains(flat(se), "move that file") {
 			t.Errorf("%v: %d %q %q", args, code, so, se)
 		}
 		if gone(t, pending) {
@@ -1032,9 +1033,13 @@ func TestEndpointMarkerForms(t *testing.T) {
 		{third: "\n"},
 	} {
 		mustWrite(t, out+".pending", []byte(base+c.third))
-		ok, restore, saw := epReadMarker(out, pub, a)
+		ok, restore, saw := epMarkerFor(out, pub, a)
 		if ok != c.ok || restore != c.restore || saw != c.saw {
 			t.Errorf("%q: ok %v, restore %v, saw %q", c.third, ok, restore, saw)
+		}
+		// Who reads the key and the address from it takes the same files for markers.
+		if p, at, is := epReadMarker(out + ".pending"); is != c.ok || is && (p != pub || at != a) {
+			t.Errorf("%q: read as %q %v %v", c.third, p, at, is)
 		}
 	}
 }

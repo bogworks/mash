@@ -534,7 +534,7 @@ func TestEndpointPublicReissueRemovesNoOtherPending(t *testing.T) {
 				t.Errorf("%d %q %q", code, so, se)
 			}
 			// the hint of a dry run keeps --dry-run, so that following it changes no endpoint
-			if dcode != code || dso != so || strings.Replace(dse, " --dry-run", "", 1) != se {
+			if dcode != code || dso != so || !sameButDryRun(dse, se) {
 				t.Errorf("dry run says %d %q %q, the run %d %q %q", dcode, dso, dse, code, so, se)
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, held) {

@@ -167,8 +167,7 @@ func TestEndpointSuppliedKeyRevocationRead(t *testing.T) {
 				if r.code != 1 || r.out != "" || !strings.Contains(flat(r.errs), c.want) {
 					t.Errorf("%s: %d %q %q", c.name, r.code, r.out, r.errs)
 				}
-				// a rotation marker written before the refusal is kept
-				if !gone(t, out) {
+				if !gone(t, out) || !gone(t, out+".pending") {
 					t.Errorf("%s: a file was written", c.name)
 				}
 				if _, found, err := w.adm.IssuedByKey(w.ctx, pub); err != nil || found {

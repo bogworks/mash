@@ -3,7 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -213,5 +220,188 @@ func TestEndpointKeptPendingHintsOfReissue(t *testing.T) {
 			_, se, code = followHint(t, h, hint)
 			finished(t, h, a, out, want, se, code)
 		})
+	}
+}
+
+// create --public-key refuses beside another run's .pending as reissue --public-key does, live and in a dry run, before
+// anything is sent. A staged key's hint is a reissue with its own key; a marker is moved aside.
+func TestEndpointCreatePublicKeyKeepsAnothersPending(t *testing.T) {
+	for _, what := range []string{"seed", "marker"} {
+		for _, dry := range []bool{true, false} {
+			name := fmt.Sprintf("%s-dry-%v", what, dry)
+			t.Run(name, func(t *testing.T) {
+				h, staged, seed := keptEnv(t)
+				a, out := ad("cpk"), filepath.Join(t.TempDir(), "p.join")
+				pub, file, _ := epKey(t, t.TempDir(), "mine")
+				content, want := seed, staged
+				if what == "seed" { // the reissue of the hint is of an endpoint that is there
+					h.seed(a)
+				} else {
+					content, want = epMarker(staged, a, false), pub
+				}
+				mustWrite(t, out+".pending", content)
+				args := []string{"endpoint", "create", a.String(), "--out", out, "--public-key", file}
+				again := "mashctl endpoint create " + a.String() + " --out " + out + " --public-key " + file
+				hint := "mashctl endpoint reissue " + a.String() + " --out " + out
+				if dry {
+					args, again, hint = append(args, "--dry-run"), again+" --dry-run", hint+" --dry-run"
+				}
+				if what == "marker" {
+					hint = "mv -n " + out + ".pending " + out + ".pending.old && " + again
+				}
+				issued, before := len(h.issued()), epSnapshot(t, h, h.dir, filepath.Dir(out))
+				_, se, code := h.run(args...)
+				refusal := "another run's staged file: it was kept and nothing was changed" + out + ".pending"
+				if code != 1 || !strings.Contains(squeezed(se), squeezed(refusal)) || hintLine(t, se) != hint {
+					t.Fatalf("%d %q, want hint %q", code, se, hint)
+				}
+				if len(h.issued()) != issued || epSnapshot(t, h, h.dir, filepath.Dir(out)) != before {
+					t.Fatal("the refusal changed something")
+				}
+				_, se, code = followHint(t, h, hint)
+				if dry {
+					if code != 0 || len(h.issued()) != issued {
+						t.Fatalf("after the hint: %d %q", code, se)
+					}
+					return
+				}
+				finished(t, h, a, out, want, se, code)
+			})
+		}
+	}
+}
+
+// A run that wrote its output and could not remove <out>.pending is no success: the key left there would be taken by the
+// next reissue in place of a new one. The hint moves it aside.
+func TestEndpointPendingThatCannotBeRemoved(t *testing.T) {
+	for _, c := range []string{"create", "reissue", "create-rerun"} {
+		for _, join := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s-join-%v", c, join), func(t *testing.T) {
+				h := newFleetEnv(t)
+				fakeRevoke(t, nil)
+				fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+				a := ad("stuck")
+				verb, done := "create", "created"
+				args, out := []string{"endpoint", "create", a.String()}, h.creds(a)
+				if join {
+					out = filepath.Join(t.TempDir(), "s.join")
+					args = append(args, "--out", out)
+				}
+				switch c {
+				case "create-rerun":
+					args, out = stoppedRun(t, h, verb, a, join)
+				case "reissue":
+					verb, done, args[1] = "reissue", "reissued", "reissue"
+					h.seed(a)
+				}
+				pending := out + ".pending"
+				// A folder that is not empty stands in for a file that cannot be removed.
+				epAtRemove = func(removed bool) {
+					if removed {
+						return
+					}
+					mustMove(t, pending, filepath.Join(t.TempDir(), "was.pending"))
+					if err := os.Mkdir(pending, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					mustWrite(t, filepath.Join(pending, "x"), nil)
+				}
+				t.Cleanup(func() { epAtRemove = nil })
+				so, se, code := h.run(args...)
+				want := "error: endpoint " + a.String() + " was " + done + " and " + out + " was written, but " + pending +
+					" could not be removed: directory not empty"
+				if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
+					t.Fatalf("%d %q %q", code, so, se)
+				}
+				if got := hintLine(t, se); got != "mv -n "+pending+" "+pending+".old" {
+					t.Fatalf("hint %q", got)
+				}
+				if gone(t, out) || gone(t, pending) {
+					t.Fatal("the output or the pending file is gone")
+				}
+			})
+		}
+	}
+}
+
+// A hint never writes over a file that was moved aside before: it takes the first free name.
+func TestEndpointAsideHintTakesAFreeName(t *testing.T) {
+	h, staged, _ := keptEnv(t)
+	a, out := ad("free"), filepath.Join(t.TempDir(), "f.join")
+	h.seed(a)
+	pub, file, _ := epKey(t, t.TempDir(), "mine")
+	mustWrite(t, out+".pending", epMarker(staged, a, false))
+	aside := out + ".pending.old"
+	mustWrite(t, aside, []byte("first\n"))
+	mustWrite(t, aside+".1", []byte("second\n"))
+	args := []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+	_, se, code := h.run(args...)
+	hint := "mv -n " + out + ".pending " + aside + ".2 && mashctl " + strings.Join(args, " ")
+	if code != 1 || hintLine(t, se) != hint {
+		t.Fatalf("%d %q, want hint %q", code, se, hint)
+	}
+	_, se, code = followHint(t, h, hint)
+	finished(t, h, a, out, pub, se, code)
+	if string(mustRead(t, aside)) != "first\n" || string(mustRead(t, aside+".1")) != "second\n" {
+		t.Error("an earlier file was written over")
+	}
+}
+
+// A staged key that was revoked is kept, and the hint moves it aside and runs the same command, which makes a new key.
+func TestEndpointStagedRevokedHint(t *testing.T) {
+	for _, verb := range []string{"create", "reissue"} {
+		t.Run(verb, func(t *testing.T) {
+			h, staged, seed := keptEnv(t)
+			fakeKeyRevoked(t, func(pub string) (bool, error) { return pub == staged, nil })
+			a, out := ad("revoked-"+verb), filepath.Join(t.TempDir(), "r.join")
+			if verb == "reissue" {
+				h.seed(a)
+			}
+			pending := out + ".pending"
+			mustWrite(t, pending, seed)
+			args := []string{"endpoint", verb, a.String(), "--out", out}
+			_, se, code := h.run(args...)
+			hint := "mv -n " + pending + " " + pending + ".old && mashctl " + strings.Join(args, " ")
+			if code != 1 || !strings.Contains(squeezed(se), "wasrevoked") || hintLine(t, se) != hint {
+				t.Fatalf("%d %q, want hint %q", code, se, hint)
+			}
+			_, se, code = followHint(t, h, hint)
+			if code != 0 || !gone(t, pending) || userOf(t, h, a) == staged || string(mustRead(t, pending+".old")) != string(seed) {
+				t.Fatalf("after the hint: %d %q", code, se)
+			}
+		})
+	}
+}
+
+// No mashctl hint removes a file: none begins with rm, in the source or in the golden refusals.
+func TestEndpointNoHintRemovesAFile(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
+				if s, err := strconv.Unquote(l.Value); err == nil && (s == "rm" || strings.HasPrefix(s, "rm ")) {
+					t.Errorf("%s: %q", fset.Position(l.Pos()), s)
+				}
+			}
+			return true
+		})
+	}
+	golden, err := os.ReadFile("testdata/endpoint_refusals.golden.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`(hint: |"hint": *")rm `).Match(golden) {
+		t.Error("a golden hint begins with rm")
 	}
 }

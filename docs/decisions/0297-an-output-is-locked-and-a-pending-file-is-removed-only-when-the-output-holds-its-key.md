@@ -42,11 +42,20 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
    written), a reissue refused after the old key was revoked or lost keys were cancelled again, a create that loses the
    race for the address after its issue record, and a policy create refused after the account write. In every other case
    a file of an earlier run is kept and named, and so is one after an unclear failure.
-3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes.
+3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes, and so does a
+   `create` with `--public-key`, before it writes anything. When the file is the marker of a key the directory already
+   names, the refusal says that the `reissue` it belongs to finishes it, and gives that command.
 
-A refusal that keeps a `PATH.pending` says the one command that finishes or clears it: `mashctl endpoint reissue` when
-the staged key is not the endpoint's, else `mv -n` of the file in the way to a `.old` name, followed by the run it
-stopped. No hint removes a file, since a `.pending` file may be the only copy of a seed.
+A run that wrote its output and could not remove `PATH.pending` is not a success: it exits 1 and names the file. A seed
+left there would make the next `reissue` finish with that key instead of making a new one.
+
+A refusal that keeps a `PATH.pending` gives a hint that, followed as printed, finishes the file or clears it from that
+path, in one step or through the hint of the refusal it runs into: `mashctl endpoint reissue` when the staged key can be
+the endpoint's, else `mv -n` of the file in the way to the first free name of `.old`, `.old.1`, `.old.2` and on, followed
+by the run it stopped. No such hint removes a file or writes over one, since a `.pending` file may be the only copy of a
+seed. Three kinds of refusal are apart: with an issue record that is damaged, incomplete or full past what `mashctl init`
+raises there is no hint; a failure that a rerun finishes (the servers, the clock) says the same command; and a refusal of
+the `--public-key` key itself says to make another key, whose run then says what to do with the file.
 
 A dry run takes no lock. `renew` takes the creds lock as before.
 

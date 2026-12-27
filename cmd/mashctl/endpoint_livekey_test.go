@@ -417,7 +417,8 @@ func TestEndpointRevokedKeyOfAnUntaggedLaterRecord(t *testing.T) {
 					if err := os.WriteFile(pending, credsSeed(t, h.creds(a)), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					want, hint = "the staged key was revoked; it was kept: move it aside and run again: "+pending, ""
+					want = "the staged key was revoked; it was kept: move it aside and run again: " + pending
+					hint = "mv -n " + pending + " " + pending + ".old && mashctl " + strings.Join(args, " ")
 					extras = [][]string{nil}
 				} else {
 					args = append(args, "--out", out, "--public-key", pubFile(t, pub))
@@ -584,8 +585,8 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 	}
 }
 
-// The staged places, for each kind of record. A pending file beside the creds path blocks a plain reissue, so a hint of
-// one removes it; one beside a join file does not. With a damaged record there is no hint.
+// The staged places, for each kind of record. Every run reads the .pending file again, so the hint moves it aside and
+// reissues, and the test follows it as printed. With a damaged record there is no hint.
 func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
 	for i := range len(recordKinds(t, nil, at)) {
@@ -615,7 +616,10 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 					}
 					hint := ""
 					if k.plain() {
-						hint = "mashctl endpoint reissue " + a.String()
+						hint = "mv -n " + pending + " " + pending + ".old && mashctl endpoint reissue " + a.String()
+						if join {
+							hint += " --out " + strings.TrimSuffix(pending, ".pending")
+						}
 					}
 					want := "the account has a revocation for the staged key " + pending + ", " + k.text
 					before := epSnapshot(t, h, h.dir)
@@ -647,13 +651,8 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 						refuse()
 						return
 					}
-					if !join { // the advice works once the file is out of the way
-						if err := os.Rename(pending, filepath.Join(t.TempDir(), "kept")); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
-						t.Fatalf("reissue: %d %q %q", code, so, se)
+					if so, se, code := followHint(t, h, hint); code != 0 || !gone(t, pending) {
+						t.Fatalf("after the hint: %d %q %q", code, so, se)
 					}
 				})
 			}

@@ -380,27 +380,36 @@ func TestEndpointRotationKeepsAnothersMarker(t *testing.T) {
 	h.seed(b)
 	dir := t.TempDir()
 	out := filepath.Join(dir, "m.join")
-	_, first, _ := epKey(t, dir, "first")
+	firstPub, first, _ := epKey(t, dir, "first")
 	_, second, _ := epKey(t, dir, "second")
-	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", a.String(), "--public-key", first, "--out", out); code != -1 {
+	finish := []string{"endpoint", "reissue", a.String(), "--public-key", first, "--out", out}
+	if code := killAt(h, &epAfterEnroll, finish...); code != -1 {
 		t.Fatalf("not stopped: %d", code)
 	}
-	for name, pending := range map[string][]byte{"marker": mustRead(t, out+".pending"), "seed": []byte(seedOf(nkeys.CreateUser))} {
+	marker := mustRead(t, out+".pending")
+	for name, pending := range map[string][]byte{"marker": marker, "seed": []byte(seedOf(nkeys.CreateUser))} {
 		mustWrite(t, out+".pending", pending)
-		for _, args := range [][]string{
-			{"endpoint", "reissue", b.String(), "--public-key", second, "--out", out},
-			{"endpoint", "reissue", a.String(), "--public-key", second, "--out", out},
-		} {
-			user, revoked := userOf(t, h, b), len(*calls)
+		for _, target := range []sap.Address{b, a} {
+			args := []string{"endpoint", "reissue", target.String(), "--public-key", second, "--out", out}
+			user, revoked := userOf(t, h, target), len(*calls)
 			so, se, code := h.run(args...)
 			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(out+".pending")) {
 				t.Errorf("%s %v: %d %q %q", name, args, code, so, se)
 			}
-			if !bytes.Equal(mustRead(t, out+".pending"), pending) || userOf(t, h, b) != user || len(*calls) != revoked || !gone(t, out) {
+			if !bytes.Equal(mustRead(t, out+".pending"), pending) || userOf(t, h, target) != user || len(*calls) != revoked || !gone(t, out) {
 				t.Errorf("%s %v changed something", name, args)
 			}
 		}
 	}
+	mustWrite(t, out+".pending", marker)
+	if so, se, code := h.run(finish...); code != 0 || !gone(t, out+".pending") || gone(t, out) || userOf(t, h, a) != firstPub {
+		t.Fatalf("the first rotation: %d %q %q", code, so, se)
+	}
+}
+
+// namesKept reports whether s has the note that the .pending file at path was kept.
+func namesKept(s, path string) bool {
+	return strings.Contains(squeezed(strings.Join(keptNote.FindAllString(s, -1), " ")), squeezed(path))
 }
 
 // unkept is s without the note that a .pending file was kept.
@@ -583,7 +592,8 @@ func TestEndpointOutputLockSpansPublication(t *testing.T) {
 	}
 }
 
-// --out may name the creds path of the address, by any name of its folder: that lock file is taken once.
+// --out may name the creds path of the address, by any name of its folder: a reissue takes both locks and ends. (The
+// two are one file only with no config folder: TestEndpointOutputLockPathIsOnePerFile.)
 func TestEndpointReissueOutAtTheCredsPathTakesOneLock(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
