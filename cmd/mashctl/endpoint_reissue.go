@@ -169,8 +169,8 @@ func epOthersFile(outPath string, addr sap.Address, pub string) bool {
 // of this rotation, or nil. A staged key is finished by a reissue that makes its own key (reissueOut), with a file at the
 // output path moved aside first. A marker holds no secret, and only the public key file of its run finishes it: it is
 // moved aside, and the same command (again) runs.
-// join reports whether reissueOut names --out. keyOf is the directory's user key of an address: with no endpoint a staged key is moved aside, and a marker whose key
-// the directory names is left for its reissue, which is the hint.
+// join reports whether reissueOut names --out. keyOf is the directory's user key of an address: with no endpoint a
+// staged key is moved aside, and a marker whose key the directory names is left for its reissue, which is the hint.
 func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut string, join bool, keyOf func(sap.Address) (string, error)) error {
 	if !epOthersFile(outPath, addr, pub) {
 		return nil
