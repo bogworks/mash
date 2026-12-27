@@ -139,11 +139,22 @@ var usage = usageFor(newCommands(nil))
 func main() {
 	// A session that is killed (Claude Code exiting, a closed terminal) shuts
 	// down cleanly, so serve releases its lease instead of leaving it to expire.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(context.Background(), caughtSignals(os.Args[1:])...)
 	restoreSignals = stop
 	code := runLookup(ctx, os.Args[1:], os.Getenv, os.LookupEnv, os.Stdin, os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// caughtSignals is the signals main catches for the arguments args. mash prompt leaves one that was ignored when the
+// process started (nohup, a shell's background job) ignored: Go reports that of SIGHUP and SIGINT only until they are
+// caught, so this is asked first.
+func caughtSignals(args []string) []os.Signal {
+	sigs := []os.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT}
+	if _, rest, err := cliframe.ExtractOwning(frameSpec, args, nil); err == nil && len(rest) > 0 && rest[0] == "prompt" {
+		sigs = slices.DeleteFunc(sigs, signal.Ignored)
+	}
+	return sigs
 }
 
 // restoreSignals gives the signals main catches their default handling again. Only mash prompt calls it, after the

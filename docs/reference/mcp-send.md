@@ -113,6 +113,14 @@ error: acme.demo.bob cannot sign in: the server refused its credentials
 hint: mash doctor
 ```
 
+### In a session whose credentials file now holds another key
+
+The call returns this text with `isError` set.
+
+```text
+error: this endpoint has new credentials; restart this session to send
+```
+
 ### A send that signing refuses
 
 The call returns this text with `isError` set.

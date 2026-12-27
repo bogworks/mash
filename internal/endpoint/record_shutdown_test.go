@@ -67,7 +67,7 @@ func TestRunRemovesTheSessionRecordBeforeItReturns(t *testing.T) {
 func TestClearHookStateGivesUpOnAHeldLock(t *testing.T) {
 	sp := spool.Spool{Dir: t.TempDir()}
 	e := &Endpoint{}
-	e.delivery.hl.Bind(sp, time.Now().Add(-time.Minute))
+	e.delivery.Hl.Bind(sp, time.Now().Add(-time.Minute))
 	e.RecordHookState()
 	unlock, err := sp.LockContext(context.Background())
 	if err != nil {

@@ -82,6 +82,7 @@ var (
 		{"cmd/mash", "TestNoForeignToolInSource"},
 		{"internal/ctlkeys", "TestAccountWritersAreListed"},
 		{endpoint, "TestS5AT010_ImportBansAndConstructionCount"},
+		{"internal/mashdoor", "TestWhoImportsTheDoor"},
 		{"internal/natsfixture", "TestNoReleaseCodeImportsFixture"},
 		{"internal/portable", "TestPortableCode"},
 		{"internal/release", "TestAT018NoZoneTokensOutsideTheAllowList"},

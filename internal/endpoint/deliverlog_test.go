@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/delivery"
 )
 
 type nakMsg struct {
@@ -27,7 +29,7 @@ func TestDeliveryCutShortByTheEndIsNotLogged(t *testing.T) {
 		var out bytes.Buffer
 		naks := 0
 		e := &Endpoint{log: log.New(&out, "", 0)}
-		e.deliverBatch(func(string, map[string]string) error { return c.err }, []pending{{msg: nakMsg{naks: &naks}}}, nil)
+		e.deliverBatch(func(string, map[string]string) error { return c.err }, []delivery.Pending{{Msg: nakMsg{naks: &naks}}}, nil)
 		if naks != 1 || (out.Len() > 0) != c.logged {
 			t.Errorf("%v: %d naks, log %q", c.err, naks, out.String())
 		}

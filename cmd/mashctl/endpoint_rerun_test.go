@@ -1279,3 +1279,41 @@ func TestEndpointDeletedAddressStagedKeyOfUnknownState(t *testing.T) {
 		t.Error("the pending file is gone")
 	}
 }
+
+// What a create does after its second look (the policy, the issue record, the signing) has a step of its own: the time
+// the look took is not taken from it.
+func TestEndpointCreateSignsInAStepAfterTheSecondLook(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("after-look")
+	args, out := stoppedRun(t, h, "create", a, true)
+	pub, iat := epStagedPub(out+".pending"), outIat(t, out, a, true)
+	const limit, look = 20 * time.Second, 3 * time.Second
+	h.env["MASH_ADMIN_TIMEOUT"] = limit.String()
+	// The credential in the join file is cancelled meanwhile, so the run signs a new one.
+	epBeforeKeepCheck = func() {
+		h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+		fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+		passSecond(iat)
+		read := keyRevokedAt
+		keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, p string, rr revRead) (apply.KeyRevocationTimes, error) {
+			time.Sleep(look)
+			return read(ctx, cfg, env, servers, p, rr)
+		}
+	}
+	var left time.Duration
+	prev := enrollCreate
+	enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
+		if dl, ok := ctx.Deadline(); ok {
+			left = time.Until(dl)
+		}
+		return prev(ctx, d, r)
+	}
+	t.Cleanup(func() { epBeforeKeepCheck, enrollCreate = nil, prev })
+	if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if left <= limit-look/2 {
+		t.Errorf("%v of %v left for the signing, after a look of %v", left, limit, look)
+	}
+}

@@ -14,12 +14,12 @@ import (
 // The one place numbering_golden_test.go touches the key type of the held map, the spool, the seen set and the
 // waking tracker: with (stream, sequence) keys it builds primary-stream refs.
 
-func gHeld() *held {
-	return &held{msgs: map[spool.Ref]pending{}, at: map[spool.Ref]time.Time{}, rung: map[spool.Ref]bool{}, fails: map[spool.Ref]int{}}
+func gHeld() *delivery.Held {
+	return &delivery.Held{Msgs: map[spool.Ref]delivery.Pending{}, At: map[spool.Ref]time.Time{}, Rung: map[spool.Ref]bool{}, Fails: map[spool.Ref]int{}}
 }
-func gHeldHas(h *held, seq uint64) bool { _, ok := h.msgs[spool.Ref{Seq: seq}]; return ok }
-func gHeldMsg(h *held, seq uint64) delivery.Handle {
-	return h.msgs[spool.Ref{Seq: seq}].msg
+func gHeldHas(h *delivery.Held, seq uint64) bool { _, ok := h.Msgs[spool.Ref{Seq: seq}]; return ok }
+func gHeldMsg(h *delivery.Held, seq uint64) delivery.Handle {
+	return h.Msgs[spool.Ref{Seq: seq}].Msg
 }
 func gDrain(t *testing.T, s spool.Spool, seqs ...uint64) {
 	t.Helper()
@@ -35,10 +35,10 @@ func gSpoolDrained(s spool.Spool, seq uint64) bool {
 }
 func gSeen(s *seenSet) int                          { return len(s.seqs) }
 func gAdd(w *wakingTracker, seq uint64, wakes bool) { w.add(spool.Ref{Seq: seq}, wakes) }
-func gDone(w *wakingTracker, seq uint64)            { w.done(spool.Ref{Seq: seq}) }
-func gListedW(w *wakingTracker, seq uint64)         { w.listed(spool.Ref{Seq: seq}) }
+func gDone(w *wakingTracker, seq uint64)            { w.Done(spool.Ref{Seq: seq}) }
+func gListedW(w *wakingTracker, seq uint64)         { w.Listed(spool.Ref{Seq: seq}) }
 func gReceived(w *wakingTracker, seq uint64)        { w.received(spool.Ref{Seq: seq}) }
 
-func gPending(m jetstream.Msg, mail render.Mail) pending {
-	return pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), mail: mail}
+func gPending(m jetstream.Msg, mail render.Mail) delivery.Pending {
+	return delivery.Pending{Msg: m, Wire: delivery.WireSize(m.Subject(), m.Headers()), Mail: mail}
 }

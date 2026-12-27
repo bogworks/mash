@@ -39,6 +39,13 @@ const SessionEndpointFix = cmdcore.SessionNoEndpointHint
 // the folder it requires for arriving mail cannot be written.
 const ReasonMailHeld = "mail is held: its folder cannot be written"
 
+// ReasonNewCredentials is status's reason, and the send tool's error, in a session whose creds file holds another key
+// than the one the session signs its mail with: what it sent would be refused.
+const ReasonNewCredentials = "this endpoint has new credentials; restart this session to send"
+
+// ReasonConnectionClosed is status's reason in a session whose connection the NATS client closed for good.
+const ReasonConnectionClosed = "the connection to the server is closed; restart this session"
+
 // ReasonStoredScan is status's reason, and the delivery row's detail, while the first start of the switched-on build checks
 // the stored mail before it delivers any (TO-14). It happens once; there is nothing to do.
 const ReasonStoredScan = "mail is waiting while stored mail is checked"
@@ -245,11 +252,13 @@ const (
 	CodeConfigUnreadable      = "config_unreadable"       // the configuration cannot be read or is incomplete
 	CodeCredsMissing          = "creds_missing"           // the creds file is missing or unusable
 	CodeCredsRefused          = "creds_refused"           // the server refused who we are: the creds or our client certificate, or the creds are another endpoint's
+	CodeCredsReplaced         = "creds_replaced"          // the creds file holds another key than the one this session signs with
 	CodeEndpointDeleted       = "endpoint_deleted"        // the endpoint's directory record is gone
 	CodeRecordsUnsigned       = "records_unsigned"        // the administrator has not signed the endpoint records
 	CodeServerUnreachable     = "server_unreachable"      // no server answered
 	CodeServerUntrusted       = "server_untrusted"        // the server's certificate is not trusted
 	CodeServerNoTLS           = "server_no_tls"           // a plain address, or a server that offers no TLS
+	CodeConnectionClosed      = "connection_closed"       // the NATS client closed this session's connection for good
 	CodeEndpointHeldElsewhere = "endpoint_held_elsewhere" // another session holds the endpoint
 	CodeEndpointLost          = "endpoint_lost"           // a newer session took it from this one
 	CodeEndpointNotTaken      = "endpoint_not_taken"      // this session could not take it
@@ -362,6 +371,8 @@ type HealthReport struct {
 	StoredSkipDir string
 	// Refused is the refused messages the inbox still holds, from the endpoint's two lists (the refused row, status --detail).
 	Refused RefusedCounts
+	// Restart is why this session works no more until it is restarted (ReasonNewCredentials or ReasonConnectionClosed), "" otherwise and at a shell.
+	Restart string
 	// Lease is "" at a shell and in a session that holds its endpoint; otherwise LeaseOther, LeaseLost or LeaseFailed
 	// (LeaseCause says why, for the last). A session that does not hold its endpoint is not online and not ready.
 	Lease      string
@@ -636,12 +647,16 @@ func (r StatusResult) ExitCode() int {
 }
 
 // Hint is "mash doctor" when the endpoint is not ready; for a session that names no endpoint it is how to name one.
+// There is none for a session that only a restart helps: doctor says nothing of either state.
 func (r StatusResult) Hint() string {
 	if r.Ready {
 		return ""
 	}
 	if r.noSessionEndpoint() {
 		return SessionEndpointFix
+	}
+	if r.Reason != nil && (*r.Reason == ReasonNewCredentials || *r.Reason == ReasonConnectionClosed) {
+		return ""
 	}
 	return "mash doctor"
 }
@@ -687,6 +702,10 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 			}
 		}
 		// a row that fails is the first thing to mend and is what both doors say; the session's own state comes next
+		if reason := rep.Restart; r.Ready && reason != "" {
+			r.Ready, r.Reason = false, &reason
+			r.reasonCode = map[string]string{ReasonNewCredentials: CodeCredsReplaced, ReasonConnectionClosed: CodeConnectionClosed}[reason]
+		}
 		if reason := leaseReason(rep.Lease, rep.LeaseCause); r.Ready && reason != "" {
 			r.Ready, r.Reason = false, &reason
 			r.reasonCode = map[string]string{LeaseOther: CodeEndpointHeldElsewhere, LeaseLost: CodeEndpointLost, LeaseFailed: leaseCode(rep.LeaseCause)}[rep.Lease]

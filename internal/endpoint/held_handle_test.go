@@ -6,6 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -28,38 +29,38 @@ const hdrMsgWire = len("s.u.b") + len("K: value\r\n") + len("K: v2\r\n")
 func TestHeldRedeliveryHandleTakesKeepAliveAndLeaseLossNak(t *testing.T) {
 	e, _ := gEndpoint(t)
 	h, seen := gHeld(), newSeenSet(0)
-	h.seen = seen
+	h.Seen = seen
 	first, second, third := &hdrMsg{}, &hdrMsg{}, &hdrMsg{}
 	mail := gMail(5, "five")
 	ref := spool.Ref{Seq: 5}
 
-	e.spoolBatch(nil, []pending{gPending(first, mail)}, h, seen)
-	if want := len("five") + hdrMsgWire; h.stored != want || h.bytes != len("five") {
-		t.Fatalf("held: stored %d, bytes %d, want %d and %d", h.stored, h.bytes, want, len("five"))
+	e.spoolBatch(nil, []delivery.Pending{gPending(first, mail)}, h, seen)
+	if want := len("five") + hdrMsgWire; h.Stored != want || h.Bytes != len("five") {
+		t.Fatalf("held: stored %d, bytes %d, want %d and %d", h.Stored, h.Bytes, want, len("five"))
 	}
-	if got := e.dedupe([]pending{gPending(second, mail)}, seen, h); len(got) != 0 {
+	if got := e.dedupe([]delivery.Pending{gPending(second, mail)}, seen, h); len(got) != 0 {
 		t.Fatalf("a redelivery of held mail shown: %d", len(got))
 	}
 	if gHeldMsg(h, ref.Seq) != second {
 		t.Fatal("dedupe did not replace the held handle")
 	}
-	e.spoolBatch(nil, []pending{gPending(third, mail)}, h, seen)
+	e.spoolBatch(nil, []delivery.Pending{gPending(third, mail)}, h, seen)
 	if gHeldMsg(h, ref.Seq) != third {
 		t.Fatal("spoolBatch did not replace the held handle")
 	}
-	e.settleHeld(nil, h)
+	e.holding().SettleHeld(nil, h)
 	if third.progress != 1 || first.progress+second.progress != 0 {
 		t.Fatalf("keep-alives: %d, %d, %d, want only the newest", first.progress, second.progress, third.progress)
 	}
 	e.leaseGone.Store(true)
-	e.dropHeld(h)
+	e.holding().DropHeld(h)
 	if third.naks != 1 || first.naks+second.naks != 0 || first.acks+second.acks+third.acks != 0 {
 		t.Fatalf("lease lost: naks %d, %d, %d, acks %d", first.naks, second.naks, third.naks, first.acks+second.acks+third.acks)
 	}
 	if first.delayed+second.delayed+third.delayed != 0 {
 		t.Fatalf("lease lost: delayed naks %d, %d, %d, want none", first.delayed, second.delayed, third.delayed)
 	}
-	if len(h.msgs) != 0 || h.stored != 0 || h.bytes != 0 {
-		t.Fatalf("after the drop: %d held, stored %d, bytes %d", len(h.msgs), h.stored, h.bytes)
+	if len(h.Msgs) != 0 || h.Stored != 0 || h.Bytes != 0 {
+		t.Fatalf("after the drop: %d held, stored %d, bytes %d", len(h.Msgs), h.Stored, h.Bytes)
 	}
 }

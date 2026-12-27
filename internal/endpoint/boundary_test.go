@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
@@ -233,8 +234,8 @@ func waitSpooledProgress(t *testing.T, sp spool.Spool, want int) {
 // so the burst takes seconds to land. The seq numbers drained here stand in for a hook; what a hook shows, and in what
 // order, is TestBoundaryBurstDrainShowsUrgentFirstAndEachOnce in cmd/mash.
 func TestBoundaryBurstWakesOnce(t *testing.T) {
-	if SpoolWakeCount != 500 {
-		t.Fatalf("SpoolWakeCount is %d: this test is written for the default 500", SpoolWakeCount)
+	if delivery.SpoolWakeCount != 500 {
+		t.Fatalf("SpoolWakeCount is %d: this test is written for the default 500", delivery.SpoolWakeCount)
 	}
 	const fyi, total = 600, 601
 	// The drain is judged against the stream's headroom, which the endpoint reads live (ADR 0069) and counts as none when
@@ -366,9 +367,9 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 				}
 			}
 			held := storedBytes(t, f, "a", 1) + storedBytes(t, f, "a", 2)
-			old := SpoolWakeBytes
-			SpoolWakeBytes = held + c.extra // before serve starts: it reads the variable on every check
-			t.Cleanup(func() { SpoolWakeBytes = old })
+			old := delivery.SpoolWakeBytes
+			delivery.SpoolWakeBytes = held + c.extra // before serve starts: it reads the variable on every check
+			t.Cleanup(func() { delivery.SpoolWakeBytes = old })
 			_, ev, sp := f.runSpooledHooked(t, "a") // the mail is already sent, so the hook must precede serve's first pull
 			waitSpooledProgress(t, sp, 2)
 			if c.wakes > 0 {
@@ -378,7 +379,7 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 				time.Sleep(5 * f.idle) // past the idle wake and the first re-wake
 			}
 			if got := ev.all(); len(got) != c.wakes {
-				t.Fatalf("%d wakes with %d bytes held and the threshold at %d, want %d: %q", len(got), held, SpoolWakeBytes, c.wakes, got)
+				t.Fatalf("%d wakes with %d bytes held and the threshold at %d, want %d: %q", len(got), held, delivery.SpoolWakeBytes, c.wakes, got)
 			}
 		})
 	}

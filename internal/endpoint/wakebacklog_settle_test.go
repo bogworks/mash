@@ -18,7 +18,7 @@ import (
 // loop does.
 func (r *backlogRig) settle(d time.Duration) *backlogRig {
 	r.now = r.now.Add(d)
-	r.e.settleHeld(func(text string, meta map[string]string) error {
+	r.e.holding().SettleHeld(func(text string, meta map[string]string) error {
 		r.wakes = append(r.wakes, text)
 		return nil
 	}, r.h)
@@ -28,7 +28,7 @@ func (r *backlogRig) settle(d time.Duration) *backlogRig {
 // oldTask holds a task that has waited long enough for the idle wake.
 func (r *backlogRig) oldTask() spool.Ref {
 	ref := r.add(kind.Task, 0)
-	r.h.at[ref] = time.Now().Add(-time.Hour)
+	r.h.At[ref] = time.Now().Add(-time.Hour)
 	return ref
 }
 
@@ -37,16 +37,16 @@ func (r *backlogRig) oldTask() spool.Ref {
 func TestBacklogHonoursTheHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(16, kind.Result, 0)
-	r.e.delivery.hl.Bind(r.sp, time.Now().Add(-time.Hour))
-	r.e.delivery.hl.FromStart()
+	r.e.delivery.Hl.Bind(r.sp, time.Now().Add(-time.Hour))
+	r.e.delivery.Hl.FromStart()
 	for range delivery.HooklessWakes {
-		r.e.delivery.hl.Woke(false)
+		r.e.delivery.Hl.Woke(false)
 	}
-	if st := r.e.delivery.hl.State(time.Time{}); st != delivery.HooklessSuspected {
+	if st := r.e.delivery.Hl.State(time.Time{}); st != delivery.HooklessSuspected {
 		t.Fatalf("state %v, want suspected", st)
 	}
 	for range 5 {
-		r.settle(wakeCooldown + time.Second)
+		r.settle(delivery.WakeCooldown + time.Second)
 	}
 	r.want(0)
 }
@@ -58,12 +58,12 @@ func TestBacklogIsSpacedFromTheIdleWake(t *testing.T) {
 	for range 5 {
 		r.oldTask()
 	}
-	r.settle(wakeCooldown).want(1) // the idle wake, which stands for the backlog wake of the same pass
+	r.settle(delivery.WakeCooldown).want(1) // the idle wake, which stands for the backlog wake of the same pass
 	if strings.Contains(r.wakes[0], "waiting, the oldest") {
 		t.Fatalf("the first wake is the idle one: %q", r.wakes[0])
 	}
 	r.settle(250 * time.Millisecond).want(1) // not a backlog wake 250 ms later
-	r.settle(wakeCooldown - time.Second).want(1)
+	r.settle(delivery.WakeCooldown - time.Second).want(1)
 	r.settle(2 * time.Second).want(2) // the cooldown from the idle wake has passed
 	if !strings.Contains(r.wakes[1], "waiting, the oldest") {
 		t.Fatalf("the second wake is the backlog's: %q", r.wakes[1])
@@ -75,8 +75,8 @@ func TestBacklogIsSpacedFromTheIdleWake(t *testing.T) {
 func TestBacklogIsNotSentWhileAHookIsRunning(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
-	r.now = r.now.Add(wakeCooldown)
-	r.h.hookSeen = r.now
+	r.now = r.now.Add(delivery.WakeCooldown)
+	r.h.HookSeen = r.now
 	r.settle(5 * time.Minute).want(0)
 	r.settle(5*time.Minute + time.Second).want(1)
 }
@@ -89,11 +89,11 @@ func TestBacklogIsNotSentRightAfterADrain(t *testing.T) {
 	if err := r.sp.Drained(drained); err != nil {
 		t.Fatal(err)
 	}
-	r.settle(wakeCooldown).want(0) // the drain ran: busy
-	if _, ok := r.h.msgs[drained]; ok || r.h.hookSeen.IsZero() {
+	r.settle(delivery.WakeCooldown).want(0) // the drain ran: busy
+	if _, ok := r.h.Msgs[drained]; ok || r.h.HookSeen.IsZero() {
 		t.Fatal("the drain was not settled")
 	}
-	r.settle(wakeCooldown - time.Second).want(0)
+	r.settle(delivery.WakeCooldown - time.Second).want(0)
 	r.settle(2 * time.Second).want(1)
 }
 
@@ -101,8 +101,8 @@ func TestBacklogIsNotSentRightAfterADrain(t *testing.T) {
 func TestBacklogNeverWakesAChannelOnlySession(t *testing.T) {
 	r := newBacklogRig(t, 1, time.Minute)
 	r.addN(20, kind.Task, 2*time.Hour)
-	r.e.delivery.spool = nil
-	r.settle(wakeCooldown).settle(wakeCooldown).want(0)
+	r.e.delivery.Spool = nil
+	r.settle(delivery.WakeCooldown).settle(delivery.WakeCooldown).want(0)
 }
 
 // Refused mail (unverified, dropped and counted) is never held, so it is not waiting and does not count toward the
@@ -110,9 +110,9 @@ func TestBacklogNeverWakesAChannelOnlySession(t *testing.T) {
 func TestBacklogDoesNotCountRefusedMail(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
-	old := backlogClock
-	backlogClock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	t.Cleanup(func() { backlogClock = old })
+	old := delivery.BacklogClock
+	delivery.BacklogClock = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	t.Cleanup(func() { delivery.BacklogClock = old })
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 
 	f := newFixture(t, "a", "b")
@@ -136,7 +136,7 @@ func TestBacklogDoesNotCountRefusedMail(t *testing.T) {
 	sendTask(t, f, "one")
 	ev.waitFor(t, 1, 5*time.Second) // the ring of the one verified message
 	waitRefused(t, cfg, len(labels))
-	advance(wakeCooldown + time.Minute)
+	advance(delivery.WakeCooldown + time.Minute)
 	time.Sleep(500 * time.Millisecond)
 	for _, w := range ev.all() {
 		if strings.Contains(w, "waiting, the oldest") {
@@ -145,7 +145,7 @@ func TestBacklogDoesNotCountRefusedMail(t *testing.T) {
 	}
 	sendTask(t, f, "two") // two waiting: more than the count of 1
 	ev.waitFor(t, 2, 5*time.Second)
-	advance(wakeCooldown + time.Minute)
+	advance(delivery.WakeCooldown + time.Minute)
 	until(t, "backlog wake", func() bool {
 		for _, w := range ev.all() {
 			if strings.Contains(w, "2 messages") && strings.Contains(w, "waiting, the oldest") {
@@ -160,14 +160,14 @@ func TestBacklogDoesNotCountRefusedMail(t *testing.T) {
 func TestIdleWakeIsSpacedFromTheBacklogWake(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
-	r.settle(wakeCooldown).want(1) // the backlog wake: results alone never wake idle
+	r.settle(delivery.WakeCooldown).want(1) // the backlog wake: results alone never wake idle
 	if !strings.Contains(r.wakes[0], "waiting, the oldest") {
 		t.Fatalf("the first wake is the backlog's: %q", r.wakes[0])
 	}
 	r.oldTask() // waiting mail that has waited long enough for the idle wake
 	r.settle(time.Second).want(1)
-	r.settle(r.e.idleWake()).want(1) // the backoff after one wake is double the idle wake
-	r.settle(r.e.idleWake()).want(2)
+	r.settle(r.e.holding().IdleWake()).want(1) // the backoff after one wake is double the idle wake
+	r.settle(r.e.holding().IdleWake()).want(2)
 	if strings.Contains(r.wakes[1], "waiting, the oldest") {
 		t.Fatalf("the second wake is the idle one: %q", r.wakes[1])
 	}
@@ -177,15 +177,15 @@ func TestIdleWakeIsSpacedFromTheBacklogWake(t *testing.T) {
 func TestUrgentWakeIsNotSpacedFromTheBacklogWake(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
-	r.settle(wakeCooldown).want(1)
+	r.settle(delivery.WakeCooldown).want(1)
 	ref := r.add(kind.Task, 0)
-	m := r.h.msgs[ref]
-	m.mail.Urgent = true
-	r.h.msgs[ref] = m
-	r.h.at[ref] = time.Now()
-	r.h.rung = map[spool.Ref]bool{}
+	m := r.h.Msgs[ref]
+	m.Mail.Urgent = true
+	r.h.Msgs[ref] = m
+	r.h.At[ref] = time.Now()
+	r.h.Rung = map[spool.Ref]bool{}
 	r.settle(time.Second).want(2)
-	if r.e.delivery.lastWake != r.now {
+	if r.e.delivery.LastWake != r.now {
 		t.Fatal("the urgent wake did not set the shared last-wake time")
 	}
 }
@@ -198,11 +198,11 @@ func TestBacklogIsNotSentRightAfterADigest(t *testing.T) {
 	if err := r.sp.Listed(listed); err != nil {
 		t.Fatal(err)
 	}
-	r.settle(wakeCooldown).want(0)
-	if r.h.hookSeen.IsZero() {
+	r.settle(delivery.WakeCooldown).want(0)
+	if r.h.HookSeen.IsZero() {
 		t.Fatal("the digest was not taken as a hook run")
 	}
-	r.settle(wakeCooldown - time.Second).want(0)
+	r.settle(delivery.WakeCooldown - time.Second).want(0)
 	r.settle(2 * time.Second).want(1)
 }
 
@@ -210,8 +210,8 @@ func TestBacklogIsNotSentRightAfterADigest(t *testing.T) {
 func TestBacklogHonoursTheProvenHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
-	r.now = r.now.Add(wakeCooldown + time.Second)
-	r.e.wakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, delivery.HooklessProven)
+	r.now = r.now.Add(delivery.WakeCooldown + time.Second)
+	r.e.holding().WakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, delivery.HooklessProven)
 	r.want(0)
 }
 
@@ -219,9 +219,9 @@ func TestBacklogHonoursTheProvenHooklessStop(t *testing.T) {
 func TestBacklogIsNotSentRightAfterAnyHookRun(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
-	r.settle(wakeCooldown + 30*time.Second).want(1) // past the start hold: the first backlog wake
+	r.settle(delivery.WakeCooldown + 30*time.Second).want(1) // past the start hold: the first backlog wake
 	r.wakes = nil
-	r.e.delivery.lastWake = time.Time{}
+	r.e.delivery.LastWake = time.Time{}
 	marker := filepath.Join(r.sp.Dir, ".hooked")
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -230,5 +230,5 @@ func TestBacklogIsNotSentRightAfterAnyHookRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle(time.Second).want(0)
-	r.settle(wakeCooldown).want(1)
+	r.settle(delivery.WakeCooldown).want(1)
 }

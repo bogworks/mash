@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -107,29 +108,29 @@ type judging struct {
 const judgedKeysPrune = 1024
 
 // noteKey records the key of mail judge hands on and reports whether it was known: the mail may then be a copy.
-func (e *Endpoint) noteKey(p pending) (known bool) {
+func (e *Endpoint) noteKey(p delivery.Pending) (known bool) {
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	g := &e.judging
-	if g.id == "" || p.key == "" {
+	if g.id == "" || p.Key == "" {
 		return false
 	}
-	at, known := g.keys[p.key]
+	at, known := g.keys[p.Key]
 	if len(g.keys) >= judgedKeysPrune {
 		keep := 2 * newSeenSet(e.dupWindow()).retention()
-		maps.DeleteFunc(g.keys, func(_ string, at time.Time) bool { return p.mail.At.Sub(at) >= keep })
+		maps.DeleteFunc(g.keys, func(_ string, at time.Time) bool { return p.Mail.At.Sub(at) >= keep })
 	}
-	if p.mail.At.After(at) {
-		at = p.mail.At
+	if p.Mail.At.After(at) {
+		at = p.Mail.At
 	}
-	g.keys[p.key] = at
+	g.keys[p.Key] = at
 	return known
 }
 
 // decided counts mail that judge left open as judged: it is no copy, or its drop is written down.
-func (e *Endpoint) decided(p pending) {
-	if p.again {
-		e.noteJudged(p.mail.Seq, true)
+func (e *Endpoint) decided(p delivery.Pending) {
+	if p.Again {
+		e.noteJudged(p.Mail.Seq, true)
 	}
 }
 
@@ -951,16 +952,16 @@ func (e *Endpoint) deliveredEarlier(seq uint64) bool {
 // recordDeliveredBatch records the unverified messages serve is about to show or spool under accept_unverified, so a
 // shell shows them with their label whatever its own setting. It runs after the lease check, the no-channel hold and
 // the duplicate check: a message the worker naks unseen or holds unacknowledged is never recorded. A failure to record is logged and leaves the shell on its own setting.
-func (e *Endpoint) recordDeliveredBatch(batch []pending) {
+func (e *Endpoint) recordDeliveredBatch(batch []delivery.Pending) {
 	if !e.cfg.AcceptUnverified {
 		return
 	}
 	for _, p := range batch {
-		if p.mail.Trust == sap.TrustVerified {
+		if p.Mail.Trust == sap.TrustVerified {
 			continue
 		}
-		if err := e.recordDelivered(p.mail.Seq); err != nil {
-			e.log.Printf("#%d: delivery of unverified mail not recorded: %v", p.mail.Seq, err)
+		if err := e.recordDelivered(p.Mail.Seq); err != nil {
+			e.log.Printf("#%d: delivery of unverified mail not recorded: %v", p.Mail.Seq, err)
 		}
 	}
 }
