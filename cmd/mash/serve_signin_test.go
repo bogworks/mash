@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/nats-io/jwt/v2"
@@ -154,5 +155,94 @@ func TestServeConnectionKeepsTryingWhileTheSignInIsRefused(t *testing.T) {
 	}
 	if refusals != 1 || over != 1 {
 		t.Errorf("%d refusal lines and %d closing lines, want 1 and 1; stderr:\n%s", refusals, over, stderr())
+	}
+}
+
+// #3240: serve signs its mail with the key it read at start. Once the creds file holds another key, a send from the
+// session would be refused by its recipient, so the send tool fails and status says not ready. A renewed JWT for the
+// same key changes nothing.
+func TestServeRefusesToSendOnceItsKeyIsReplaced(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "a", "b")
+	creds := w.env["a"]["MASH_CREDS"]
+	s := startServe(t, strictEnv(w, "a", nil))
+	s.initialize(t)
+	id := 10
+	call := func(tool, args string) (bool, string) {
+		id++
+		r := s.call(t, id, tool, args)
+		return r["isError"] == true, resultText(r)
+	}
+	send := `{"address":"` + tTo("b") + `","message":"hello"}`
+	works := func(when string) {
+		t.Helper()
+		deadline := time.Now().Add(testWait)
+		for {
+			failed, txt := call("send", send)
+			sfailed, status := call("status", `{}`)
+			if !failed && !sfailed && strings.Contains(status, "ready, online") {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: send %q, status %q", when, txt, status)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	works("at start")
+
+	// A renewal: the same key, a new JWT, and the one signed in with is cancelled.
+	old := userOfCreds(t, creds)
+	at := time.Now()
+	rewriteCreds(t, w, creds, at.Unix()+1, nil)
+	w.e.RevokeAt(t, old, at)
+	works("after a renewal")
+
+	// A reissue: another key, recorded in the directory, and the old one cancelled.
+	ukp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := ukp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := ukp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewriteCreds(t, w, creds, time.Now().Unix(), seed)
+	if _, err := adm.SetUser(context.Background(), tAddr("a"), w.e.Account, old, user); err != nil {
+		t.Fatal(err)
+	}
+	w.e.Revoke(t, old)
+
+	const want = "this endpoint has new credentials; restart this session to send"
+	// A send while the connection is still coming back may time out, so it is tried until it has an answer.
+	for deadline := time.Now().Add(testWait); ; time.Sleep(200 * time.Millisecond) {
+		failed, txt := call("send", send)
+		if failed && strings.Contains(txt, want) {
+			break
+		}
+		if !failed || time.Now().After(deadline) {
+			t.Errorf("send after the reissue: error=%v %q", failed, txt)
+			break
+		}
+	}
+	// The connection may still be coming back with the new key; the reason stands either way once the checks pass.
+	deadline := time.Now().Add(testWait)
+	for {
+		failed, status := call("status", `{}`)
+		if failed && strings.Contains(status, "not ready: "+want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status after the reissue: error=%v %q", failed, status)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

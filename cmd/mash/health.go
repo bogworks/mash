@@ -29,6 +29,8 @@ type healthSvc struct {
 	mailHeld func() bool
 	// scanning says, in a session, whether it is checking the stored mail before it delivers any (TO-14). nil at a shell.
 	scanning func() bool
+	// restart says, in a session, why it must be restarted ("" when it need not be). nil at a shell.
+	restart func() string
 	// scanSkipped says, in a session, which state directory made it skip the stored-mail scan ("" when it did not). nil at a shell.
 	scanSkipped func() string
 	// lease says, in a session, whether it holds its endpoint now: "" when it does (or at a shell, where it is nil),
@@ -460,6 +462,9 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	rep.Checks = append(rep.Checks, refusedCheck(rep.Refused))
 	rep.MailHeld = h.mailHeld != nil && h.mailHeld()
 	rep.StoredScan = h.scanning != nil && h.scanning()
+	if h.restart != nil {
+		rep.Restart = h.restart()
+	}
 	if h.scanSkipped != nil {
 		rep.StoredSkipDir = config.Tilde(h.scanSkipped())
 	}

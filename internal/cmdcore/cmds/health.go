@@ -39,6 +39,10 @@ const SessionEndpointFix = cmdcore.SessionNoEndpointHint
 // the folder it requires for arriving mail cannot be written.
 const ReasonMailHeld = "mail is held: its folder cannot be written"
 
+// ReasonNewCredentials is status's reason, and the send tool's error, in a session whose creds file holds another key
+// than the one the session signs its mail with: what it sent would be refused.
+const ReasonNewCredentials = "this endpoint has new credentials; restart this session to send"
+
 // ReasonStoredScan is status's reason, and the delivery row's detail, while the first start of the switched-on build checks
 // the stored mail before it delivers any (TO-14). It happens once; there is nothing to do.
 const ReasonStoredScan = "mail is waiting while stored mail is checked"
@@ -361,6 +365,8 @@ type HealthReport struct {
 	StoredSkipDir string
 	// Refused is the refused messages the inbox still holds, from the endpoint's two lists (the refused row, status --detail).
 	Refused RefusedCounts
+	// Restart is why this session works no more until it is restarted (ReasonNewCredentials), "" otherwise and at a shell.
+	Restart string
 	// Lease is "" at a shell and in a session that holds its endpoint; otherwise LeaseOther, LeaseLost or LeaseFailed
 	// (LeaseCause says why, for the last). A session that does not hold its endpoint is not online and not ready.
 	Lease      string
@@ -684,6 +690,9 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 			}
 		}
 		// a row that fails is the first thing to mend and is what both doors say; the session's own state comes next
+		if reason := rep.Restart; r.Ready && reason != "" {
+			r.Ready, r.Reason, r.reasonCode = false, &reason, CodeUnknown
+		}
 		if reason := leaseReason(rep.Lease, rep.LeaseCause); r.Ready && reason != "" {
 			r.Ready, r.Reason = false, &reason
 			r.reasonCode = map[string]string{LeaseOther: CodeEndpointHeldElsewhere, LeaseLost: CodeEndpointLost, LeaseFailed: leaseCode(rep.LeaseCause)}[rep.Lease]

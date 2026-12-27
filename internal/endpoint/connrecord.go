@@ -16,6 +16,14 @@ func (e *Endpoint) SetConnectionHook(f func(error)) {
 	}
 }
 
+// KeyReplaced reports that the creds file now holds another user key than the one this endpoint was opened with, which
+// signs its mail: the connection signs in with the new one, and a recipient refuses what is signed with the old. A
+// renewed JWT for the same key is not a replacement, and a file that cannot be read says nothing.
+func (e *Endpoint) KeyReplaced() bool {
+	id, _, err := readIdentities(e.cfg.Creds)
+	return err == nil && id.User != e.id.User
+}
+
 // IsAuthFailure reports whether err is the server refusing, expiring or revoking the endpoint's credentials.
 func IsAuthFailure(err error) bool { return isAuthFailure(err) }
 

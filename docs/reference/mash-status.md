@@ -263,6 +263,15 @@ acme.demo.bob: not ready: mail is held: its folder cannot be written
 hint: mash doctor
 ```
 
+### In a session whose credentials file now holds another key
+
+Stream: stdout. Exit code: 1.
+
+```text
+acme.demo.bob: not ready: this endpoint has new credentials; restart this session to send
+hint: mash doctor
+```
+
 ### While stored mail is checked before delivery
 
 Stream: stdout. Exit code: 1.
