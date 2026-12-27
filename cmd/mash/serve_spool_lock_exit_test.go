@@ -136,6 +136,26 @@ func TestServeWaiterRecordIsRetriedUntilWritten(t *testing.T) {
 	}
 }
 
+// Only an open that succeeded removes the waiter record: a first open that failed, by serve's own opener, leaves it, so a
+// hook of a second launch of this session is still told that this serve waits (ADR 0043).
+func TestServeKeepsItsWaiterRecordWhenTheFirstOpenFails(t *testing.T) {
+	setTiming(t, time.Hour, 20*time.Second) // one attempt
+	w := newWorld(t, "a")
+	env := strictEnv(w, "a", map[string]string{"MASH_SERVER": "tls://127.0.0.1:1", "MASH_OPEN_TIMEOUT": "2s"})
+	s := startServe(t, env)
+	s.initialize(t) // answered only after the first open has returned
+	s.tools(t)
+	dir := spoolOf(env).Dir
+	if n := waiterRecords(dir); len(n) != 1 {
+		t.Fatalf("waiter records after the first open failed: %v, want one", n)
+	}
+	s.in.Close()
+	s.exited(t, stdinEOFExitBound)
+	if n := waiterRecords(dir); len(n) != 0 {
+		t.Fatalf("waiter record survived exit: %v", n)
+	}
+}
+
 // A serve that waited and then takes the lease has no lease-wait state after it, even when its cleanup's lock wait gave
 // up: the bind removes the state under the lock it takes (#1651, ADR 0092).
 func TestServeAcquiringClearsTheWaitStateWhenTheCleanupTimedOut(t *testing.T) {

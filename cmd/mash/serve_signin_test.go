@@ -5,22 +5,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
-	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 )
 
-// serveConn opens endpoint "a" as serve does (openEndpoint), with what the process writes to standard error in a file.
-func serveConn(t *testing.T) (w *world, ep *endpoint.Endpoint, cfg config.Config, stderr func() string) {
+// openConn is what these tests ask of the endpoint serve opened.
+type openConn interface {
+	ClientState() (up bool, reconnects uint64)
+	Close()
+}
+
+// serveConn opens endpoint "a" as serve does (openEndpoint), through a relay that counts the connections made, with
+// what the process writes to standard error in a file.
+func serveConn(t *testing.T) (w *world, p *errProxy, ep openConn, cfg config.Config, stderr func() string) {
 	t.Helper()
 	w = newWorld(t, "a")
-	env := envFrom(w.env["a"])
+	p = startErrProxy(t, w.e.URL)
+	env := envFrom(strictEnv(w, "a", map[string]string{"MASH_SERVER": "nats://" + p.l.Addr().String()}))
 	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
 	if err != nil {
 		t.Fatal(err)
@@ -34,12 +40,13 @@ func serveConn(t *testing.T) (w *world, ep *endpoint.Endpoint, cfg config.Config
 	t.Cleanup(func() { os.Stderr = was; _ = file.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
-	ep, err = openEndpoint(ctx, cfg)
+	opened, err := openEndpoint(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ep = opened
 	t.Cleanup(ep.Close)
-	return w, ep, cfg, func() string {
+	return w, p, ep, cfg, func() string {
 		raw, err := os.ReadFile(file.Name())
 		if err != nil {
 			t.Error(err)
@@ -114,35 +121,25 @@ func userOfCreds(t *testing.T, path string) string {
 // #3240: the server refusing the same sign-in twice does not end serve's connection. It goes on trying, says so once,
 // and says once that it is over.
 func TestServeConnectionKeepsTryingWhileTheSignInIsRefused(t *testing.T) {
-	w, ep, cfg, stderr := serveConn(t)
-	var refused atomic.Int64
-	back := make(chan struct{}, 1)
-	ep.SetConnectionCallback(func(err error) {
-		if err != nil {
-			refused.Add(1)
-			return
-		}
-		select {
-		case back <- struct{}{}:
-		default:
-		}
-	})
+	w, p, ep, cfg, stderr := serveConn(t)
+	before := p.dials()
 	at := time.Now()
 	w.e.RevokeAt(t, userOfCreds(t, cfg.Creds), at)
-	// The revocation, then three refused sign-ins: without the option the client closes at the second or third.
-	for deadline := time.Now().Add(testWait); refused.Load() < 4; time.Sleep(50 * time.Millisecond) {
+	// A fourth sign-in after the revocation, so three were refused: without the option the client closes at the second
+	// or third.
+	for deadline := time.Now().Add(testWait); p.dials()-before < 4; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("refused %d times, then no further try; stderr:\n%s", refused.Load(), stderr())
+			t.Fatalf("%d sign-ins after the revocation, then no further try; stderr:\n%s", p.dials()-before, stderr())
 		}
 	}
 	rewriteCreds(t, w, cfg.Creds, at.Unix()+1, nil)
-	select {
-	case <-back:
-	case <-time.After(testWait):
-		t.Fatalf("never connected again; stderr:\n%s", stderr())
-	}
-	if up, _ := ep.ClientState(); !up {
-		t.Fatal("not connected")
+	for deadline := time.Now().Add(testWait); ; time.Sleep(50 * time.Millisecond) {
+		if up, _ := ep.ClientState(); up && strings.Contains(stderr(), "accepts the sign-in again") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never connected again; stderr:\n%s", stderr())
+		}
 	}
 	var refusals, over int
 	for _, line := range strings.Split(stderr(), "\n") {
