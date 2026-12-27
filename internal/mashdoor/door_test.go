@@ -21,6 +21,16 @@ func TestWhatTheDoorOffers(t *testing.T) {
 	if want := []string{"OwnLease", "ReadInbox", "ReadRef", "Run", "SendDetailed"}; !slices.Equal(methods, want) {
 		t.Errorf("methods of Core: %q, want %q", methods, want)
 	}
+	handle := reflect.TypeOf((*Endpoint)(nil)).Elem()
+	var exported []string
+	for i := range handle.NumMethod() {
+		if m := handle.Method(i); m.IsExported() {
+			exported = append(exported, m.Name)
+		}
+	}
+	if want := []string{"Close"}; !slices.Equal(exported, want) {
+		t.Errorf("exported methods of Endpoint: %q, want %q", exported, want)
+	}
 	spec := reflect.TypeOf(Spec{})
 	var fields []string
 	for i := range spec.NumField() {

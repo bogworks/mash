@@ -81,7 +81,8 @@ func TestAdapterImportsTheEndpointLibrary(t *testing.T) {
 	for _, p := range imports(t, ".")["adapter.go"] {
 		got[strings.TrimPrefix(p, mashPrefix)] = true
 	}
-	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render"} {
+	// mashdoor.Open is nil unless internal/mash is imported too, and a call of it then panics.
+	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render", "internal/mash", "internal/mashdoor"} {
 		if !got[want] {
 			t.Errorf("adapter.go does not import %s", want)
 		}
