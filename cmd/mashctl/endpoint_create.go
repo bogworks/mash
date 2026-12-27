@@ -133,19 +133,13 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 
 // epMovedMarker is e, the refusal code with hint, or for a refused supplied key whose rotation marker is at
 // <out>.pending with the hint that moves the marker aside first: a run with another key would be told that the reissue
-// of this one finishes it (epOthersPending). For a deleted address, where no key can be used again, the message says so
-// and the hint only moves the marker. create and reissue both use it.
+// of this one finishes it (epOthersPending). create and reissue both use it, after goneKey.
 func epMovedMarker(t epTarget, code, hint string, e *cliframe.Error) *cliframe.Error {
 	if code != enroll.CodeKeyRevoked && code != "no_room" || t.makeKey {
 		return e
 	}
 	if marked, _ := epMarkerMatches(t.outPath, t.pub, t.addr); !marked {
 		return e
-	}
-	if deleted, err := t.deleted(t.addr); err == nil && deleted {
-		gone := *e
-		gone.Msg += "; the address was deleted and cannot be used again"
-		return gone.WithHint(epAsideHint(t.outPath+".pending", ""))
 	}
 	if hint == setupFix {
 		return e
@@ -154,6 +148,36 @@ func epMovedMarker(t epTarget, code, hint string, e *cliframe.Error) *cliframe.E
 		hint = "mash key create --out NAME.seed"
 	}
 	return e.WithHint(epAsideHint(t.outPath+".pending", hint))
+}
+
+// epDeletedWhy is what a refusal of a key says for a deleted address.
+const epDeletedWhy = "the address was deleted and cannot be used again"
+
+// goneKey is e, the refusal code of a key or of a full issue record, worded for a deleted address (ADR 0318): no key
+// can be used there again, so it names no remedy but the move of <out>.pending, and has no hint without that file. ok is
+// false for any other code, and when the address is not deleted or that cannot be told.
+func (t epTarget) goneKey(code string, e *cliframe.Error) (gone *cliframe.Error, ok bool) {
+	switch code {
+	case enroll.CodeKeyRevoked, enroll.CodePublicKeyIssued, enroll.CodeKeyUnknown, "key_unchanged", "staged_key_revoked", "no_room":
+	default:
+		return e, false
+	}
+	if deleted, err := t.deleted(t.addr); err != nil || !deleted {
+		return e, false
+	}
+	c := *e
+	if !strings.Contains(c.Msg, epDeletedWhy) {
+		for _, remedy := range []string{"; make a new key", "; move that ", "; that file was kept"} {
+			c.Msg, _, _ = strings.Cut(c.Msg, remedy)
+		}
+		c.Msg += "; " + epDeletedWhy
+	}
+	hint := ""
+	pending := t.outPath + ".pending"
+	if _, err := os.Lstat(pending); err == nil {
+		hint = epAsideHint(pending, "")
+	}
+	return c.WithHint(hint), true
 }
 
 // othersPending is epOthersPending for this command: a create names what createNext says once a file is moved aside.
@@ -746,10 +770,16 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if hint := epKeptHint(t, r.Code, pendingKey); hint != "" {
 			e = e.WithHint(hint)
 		}
+		if gone, ok := t.goneKey(r.Code, e); ok {
+			return t, epResult{}, gone
+		}
 		return t, epResult{}, epMovedMarker(t, r.Code, "", e)
 	}
 	// refused is the refusal of f, a key that cannot be signed.
 	refused := func(f *epFail) (epTarget, epResult, error) {
+		if gone, ok := t.goneKey(f.code, f.err(addr)); ok {
+			return t, epResult{}, gone
+		}
 		if f.noHint && !f.noRoom { // no command helps, with another key either
 			return t, epResult{}, f.err(addr)
 		}

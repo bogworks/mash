@@ -832,22 +832,32 @@ func (r *renewRun) notProved(res renewResult, connErr error) *cliframe.Error {
 	if err != nil {
 		return unknown(err)
 	}
-	reissue := r.hint("reissue")
 	if rec.RevokedAt != "" {
-		return changed("its key was revoked").WithHint(reissue)
+		return r.keyRevoked(ctx, changed("its key was revoked"))
 	}
 	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, revReadFull)
 	switch {
 	case err != nil:
 		return unknown(err)
 	case rev.Any && rev.Latest.Unix() >= res.iat:
-		return changed("its key was revoked").WithHint(reissue)
+		return r.keyRevoked(ctx, changed("its key was revoked"))
 	case rev.Any && rev.Latest.Unix() >= res.iat-1:
 		return cliframe.Failf("%s has not been seen using the new credential in time, and at least one server has already cancelled the old credential; run the same command again%s", addr, tail).
 			WithHint(again).WithWrap()
 	}
 	return cliframe.Failf("%s has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects; if it cannot connect with the new one, mashctl endpoint reissue and a join file recover it%s", addr, tail).
 		WithHint(again).WithWrap()
+}
+
+// keyRevoked is e, a refusal because the key of the endpoint was revoked, with the reissue hint. For an address deleted
+// while the run went on, which no reissue can use again, e says so and has no hint (ADR 0318).
+func (r *renewRun) keyRevoked(ctx context.Context, e *cliframe.Error) *cliframe.Error {
+	if deleted, err := r.adm.IsBurned(ctx, r.addr); err != nil || !deleted {
+		return e.WithHint(r.hint("reissue"))
+	}
+	c := *e
+	c.Msg += "; " + epDeletedWhy
+	return &c
 }
 
 // revokeOld cancels the old credential once the new one is proved. The policy lock is held around the cancellation
@@ -923,7 +933,6 @@ func (r *renewRun) cancelOld(ctx context.Context, res renewResult, push reissueP
 func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res renewResult, push reissuePush) (int, error) {
 	addr := r.addr
 	again := r.hint("renew")
-	reissue := r.hint("reissue")
 	unread := func(err error) error {
 		old := "the old one is not cancelled"
 		if errors.Is(err, admin.ErrLockLost) { // the command that has the lock now may have cancelled it
@@ -946,8 +955,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		return 0, unread(err)
 	}
 	if rec.RevokedAt != "" {
-		return 0, cliframe.Failf("the issue record says the key of %s was revoked at %s, so this run cancelled nothing", addr, config.Clean(rec.RevokedAt)).
-			WithHint(reissue).WithWrap()
+		return 0, r.keyRevoked(ctx, cliframe.Failf("the issue record says the key of %s was revoked at %s, so this run cancelled nothing", addr, config.Clean(rec.RevokedAt)).WithWrap())
 	}
 	// A quick read is enough here, and the lock has no time to spare for a full one: RevokeUsers reads the full window
 	// before it pushes and refuses on a later revocation in any copy. The engine's write does not, so it gets the full one.
@@ -960,8 +968,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		return 0, unread(err)
 	}
 	if rev.Any && rev.Latest.Unix() >= res.iat {
-		return 0, cliframe.Failf("a server holds a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, rev.Latest.UTC().Format(time.RFC3339)).
-			WithHint(reissue).WithWrap()
+		return 0, r.keyRevoked(ctx, cliframe.Failf("a server holds a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, rev.Latest.UTC().Format(time.RFC3339)).WithWrap())
 	}
 	if push != nil { // the write puts back the record's revocation of the key when it is the later one
 		held, err := policyRecordRevokes(ctx, r.cfg, r.env, r.adm, res.pub)
@@ -969,8 +976,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 			return 0, unread(err)
 		}
 		if !held.IsZero() && held.Unix() >= res.iat {
-			return 0, cliframe.Failf("the record of the policy in force has a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, held.UTC().Format(time.RFC3339)).
-				WithHint(reissue).WithWrap()
+			return 0, r.keyRevoked(ctx, cliframe.Failf("the record of the policy in force has a revocation of the key of %s dated %s, at or after the new credential, so this run cancelled nothing", addr, held.UTC().Format(time.RFC3339)).WithWrap())
 		}
 	}
 	times, _, err := r.adm.IssuedHistoryByKey(ctx, res.pub)
@@ -1008,8 +1014,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 	var later *apply.LaterRevocationError
 	if errors.As(err, &later) {
 		// Running renew again cannot help: the server refuses the new credential too.
-		return 0, cliframe.Failf("%s uses the new credential, but a server holds a later revocation of its key, dated %s, so the new one is refused there; nothing was pushed", addr, later.Held.Format(time.RFC3339)).
-			WithHint(reissue).WithWrap()
+		return 0, r.keyRevoked(ctx, cliframe.Failf("%s uses the new credential, but a server holds a later revocation of its key, dated %s, so the new one is refused there; nothing was pushed", addr, later.Held.Format(time.RFC3339)).WithWrap())
 	}
 	if errors.Is(err, admin.ErrLockLost) { // checked right before the push: nothing was pushed
 		return 0, unread(err)
@@ -1027,7 +1032,6 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 func (r *renewRun) confirmRevoked(res renewResult, acked int) (renewResult, error) {
 	addr := r.addr
 	again := r.hint("renew")
-	reissue := r.hint("reissue")
 	ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
 	defer cancel()
 	// A server that holds a revocation of the key dated at or after the new credential's iat refuses that credential.
@@ -1038,8 +1042,7 @@ func (r *renewRun) confirmRevoked(res renewResult, acked int) (renewResult, erro
 			WithHint(again).WithWrap()}
 	}
 	if rev.Any && rev.Latest.Unix() >= res.iat {
-		return res, cliframe.Failf("%s uses the new credential, but a server holds a revocation of its key dated %s, at or after the new credential, so the new one is refused there", addr, rev.Latest.UTC().Format(time.RFC3339)).
-			WithHint(reissue).WithWrap()
+		return res, r.keyRevoked(ctx, cliframe.Failf("%s uses the new credential, but a server holds a revocation of its key dated %s, at or after the new credential, so the new one is refused there", addr, rev.Latest.UTC().Format(time.RFC3339)).WithWrap())
 	}
 	// Every server's copy must revoke the old credential before the run says it no longer works.
 	if !rev.All || rev.Earliest.Unix() < res.iat-1 {

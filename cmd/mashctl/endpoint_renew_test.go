@@ -2072,6 +2072,10 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 		{"key revoked", func(_ *fleetEnv, _ sap.Address, f *renewFake, uc *jwt.UserClaims) {
 			f.revoked[uc.Subject] = time.Unix(uc.IssuedAt+1, 0)
 		}, []string{"its key was revoked", "hint: mashctl endpoint reissue"}, []string{"still works", "nothing was cancelled"}, "reissue"},
+		{"deleted meanwhile", func(h *fleetEnv, a sap.Address, f *renewFake, uc *jwt.UserClaims) { // the delete stopped, the record is there
+			h.markRetired(a, store.RetiredPending)
+			f.revoked[uc.Subject] = time.Unix(uc.IssuedAt+1, 0)
+		}, []string{"its key was revoked", "the address was deleted and cannot be used again"}, []string{"reissue", "still works", "nothing was cancelled"}, ""},
 		{"read failed", func(*fleetEnv, sap.Address, *renewFake, *jwt.UserClaims) {
 			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
 				return apply.KeyRevocationTimes{}, errors.New("a server did not answer")

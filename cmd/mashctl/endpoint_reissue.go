@@ -427,12 +427,15 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, outExisted: outExisted, again: t.again,
-		reissueCmd: t.reissue, reissueOut: t.reissueOut, createSame: t.createSame, show: in.cmd("mashctl endpoint show", addr.String())}
+		reissueCmd: t.reissue, reissueOut: t.reissueOut, deleted: t.deleted, createSame: t.createSame, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
+		if gone, ok := t.goneKey(f.code, e); ok {
+			return t, epResult{}, gone
+		}
 		if f.hint == "" && !f.again || f.code == "creds_mismatch" || f.code == "creds_unreadable" {
 			if hint := epKeptHint(t, f.code, ""); hint != "" {
 				e = e.WithHint(hint)
@@ -725,9 +728,10 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
-	reissueCmd, show string // the commands a refusal or failure names, with the global flags
-	reissueOut       string // the reissue that finishes with a staged key (epTarget.reissueOut)
-	createSame       string // epTarget.createSame
+	reissueCmd, show string                          // the commands a refusal or failure names, with the global flags
+	reissueOut       string                          // the reissue that finishes with a staged key (epTarget.reissueOut)
+	deleted          func(sap.Address) (bool, error) // epTarget.deleted
+	createSame       string                          // epTarget.createSame
 	ctx              context.Context
 	adm              *admin.Admin
 	cfg              config.Config
@@ -1035,7 +1039,11 @@ func (r *epRun) stagedRevokedFail(ctx context.Context, addr sap.Address, pub, pe
 		return cutoff, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom(), noRoom: unsure.noRoom()}
 	}
 	if revoked {
-		return time.Time{}, &epFail{bare: epStagedRevoked(pending, r.again)}
+		again := r.again
+		if deleted, err := r.deleted(addr); err == nil && deleted { // deleted while the run went on
+			again = ""
+		}
+		return time.Time{}, &epFail{bare: epStagedRevoked(pending, again)}
 	}
 	return cutoff, nil
 }
