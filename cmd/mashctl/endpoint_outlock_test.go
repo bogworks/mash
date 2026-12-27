@@ -729,13 +729,13 @@ func TestEndpointDonePendingNeedsTheKeyInTheOutput(t *testing.T) {
 			mustWrite(t, out, c.out)
 		}
 		mustWrite(t, pending, c.pending)
-		epRemovePending(out, a, true, uc.Subject, false)
+		epRemovePending(out, a, true, uc.Subject, false, false)
 		if gone(t, pending) != c.gone {
 			t.Errorf("%s: gone %v, want %v", c.name, !c.gone, c.gone)
 		}
 		// A refused maker needs no output, and still only removes a file that holds its key.
 		mustWrite(t, pending, c.pending)
-		epRemovePending(out, a, true, uc.Subject, true)
+		epRemovePending(out, a, true, uc.Subject, false, true)
 		if own := bytes.Equal(c.pending, epMarker(uc.Subject, a, false)); gone(t, pending) != own {
 			t.Errorf("%s, refused: gone %v, want %v", c.name, !own, own)
 		}
