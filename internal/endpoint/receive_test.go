@@ -1031,10 +1031,20 @@ func TestReceiveAckFloorIsRemembered(t *testing.T) {
 			t.Errorf("%d in the set, want 1", n)
 		}
 	})
-	g.reconnect(p, nil)
+	// The consumer is deleted only once it holds the request of the loop started after the reconnect: deleted before,
+	// nobody would hear of it. The cut connection's request and loop are gone first, so neither is taken for the new.
+	g.reconnect(p, func() {
+		untilWithin(t, 10*time.Second, "the cut request gone", func() bool {
+			p.r.mu.Lock()
+			ended := p.r.pull == nil
+			p.r.mu.Unlock()
+			return ended && g.info().NumWaiting == 0
+		}, nil)
+	})
+	untilWithin(t, 10*time.Second, "the new request", func() bool { return g.info().NumWaiting > 0 }, nil)
 	cfg := g.deleteConsumer()
 	g.createConsumer(cfg)
-	untilWithin(t, 5*time.Second, "the old floor forgotten", func() bool {
+	untilWithin(t, 15*time.Second, "the old floor forgotten", func() bool {
 		p.r.mu.Lock()
 		defer p.r.mu.Unlock()
 		_, ok := p.r.ackFloor()
