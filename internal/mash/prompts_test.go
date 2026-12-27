@@ -152,14 +152,14 @@ func TestPromptRefusedBeforeTheFirstNextPrompt(t *testing.T) {
 	_, a, _, other := holdPair(t)
 	e := openOK(t, a)
 	holdOK(t, e)
-	refused(t, askLater(t, other, "early"), "takes no prompts")
+	refused(t, askLater(t, other, "early"), "this program takes no prompts")
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := e.NextPrompt(ended)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "had ended before") {
 		t.Errorf("an ended context: %v", err)
 	}
-	refused(t, askLater(t, other, "still early"), "takes no prompts")
+	refused(t, askLater(t, other, "still early"), "this program takes no prompts")
 	switchOn(t, e)
 	res := askLater(t, other, "now")
 	answerOK(t, nextOK(t, e), "yes")
