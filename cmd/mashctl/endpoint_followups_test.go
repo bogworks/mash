@@ -280,3 +280,32 @@ func TestEndpointHintOfAStagedKeyNamesNoCreateOfAnEndpointThatExists(t *testing.
 		})
 	}
 }
+
+// The hint for the refused key of this path's marker moves the marker aside: a run with another key that met it would
+// be sent back to the refused one.
+func TestEndpointRefusedMarkedKeyHintMovesTheMarker(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("marked")
+	h.seed(a)
+	out := filepath.Join(t.TempDir(), "m.join")
+	pub, file, _ := epKey(t, t.TempDir(), "k")
+	args := []string{"endpoint", "reissue", a.String(), "--out", out, "--public-key", file}
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	if _, se, code := h.run(args...); code != 0 {
+		t.Fatalf("%d %q", code, se)
+	}
+	mustWrite(t, out+".pending", epMarker(pub, a, false))
+	mustMove(t, out, filepath.Join(t.TempDir(), "gone.join"))
+	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
+	_, se, code := h.run(args...)
+	hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl key create --out NAME.seed"
+	if code != 1 || hintLine(t, se) != hint {
+		t.Fatalf("%d %q, want hint %q", code, se, hint)
+	}
+	mustMove(t, out+".pending", out+".pending.old")
+	_, args[len(args)-1], _ = epKey(t, t.TempDir(), "new")
+	if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || gone(t, out) {
+		t.Fatalf("after the hint: %d %q", code, se)
+	}
+}

@@ -416,6 +416,17 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 				e = e.WithHint(hint)
 			}
 		}
+		// The supplied key of this path's marker is refused. A run with another key would be told that the reissue of
+		// this one finishes the marker (epOthersPending), so the hint moves the marker aside.
+		if (f.code == enroll.CodeKeyRevoked || f.code == "no_room") && !t.makeKey && !f.noHint && f.hint != setupFix {
+			if marked, _ := epMarkerMatches(t.outPath, pub, addr); marked {
+				next := f.hint
+				if next == "" || strings.HasPrefix(next, "mash key ") {
+					next = "mashctl key create --out NAME.seed"
+				}
+				e = e.WithHint(epAsideHint(t.outPath+".pending", next))
+			}
+		}
 		if f.code == "endpoint_missing" {
 			e = e.WithHint(in.cmd("mashctl endpoint list"))
 		}

@@ -113,6 +113,9 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 						hint = reissue
 					}
 				}
+				if c.verb == "reissue" && c.named && !c.staged { // the marker is this key's: it is moved aside
+					hint = "mv -n " + pending + " " + pending + ".old && mashctl key create --out NAME.seed"
+				}
 				if old {
 					hint, more = setupFix, ""
 				}
@@ -153,18 +156,13 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				case c.staged:
 					mustMove(t, pending, filepath.Join(t.TempDir(), "moved.pending"))
 				default:
+					if c.verb == "reissue" && c.named { // the hint's first step
+						mustMove(t, pending, pending+".old")
+					}
 					_, file, _ := epKey(t, t.TempDir(), "new")
 					args[len(args)-1] = file
 				}
 				so, se, code := h.run(args...)
-				if !old && c.verb == "reissue" && c.named && !c.staged {
-					// The marker of the stopped run is of the old key, so it is not this rotation's (ADR 0297): its
-					// hint moves it aside and runs again.
-					if code != 1 || !strings.Contains(flat(se), "staged file: it was kept") {
-						t.Fatalf("the earlier marker: %d %q %q", code, so, se)
-					}
-					so, se, code = followHint(t, h, hintLine(t, se))
-				}
 				if code != 0 || !gone(t, pending) || gone(t, out) {
 					t.Fatalf("after the hint: %d %q %q", code, so, se)
 				}
