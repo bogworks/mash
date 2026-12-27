@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -211,7 +212,7 @@ func epOthersPending(outPath string, addr sap.Address, pub, again, reissueOut st
 	// reissueOut names addr once; the public key file's name is not known.
 	finish := strings.Replace(reissueOut, " "+addr.String(), " "+maddr.String(), 1) + " --public-key PATH"
 	if _, err := os.Lstat(outPath); err == nil {
-		if _, ours := epMarkedJoin(outPath, mpub, maddr); !ours {
+		if _, _, ours := epMarkedJoin(outPath, mpub, maddr); !ours {
 			finish = epAsideHint(outPath, finish)
 		}
 	}
@@ -236,8 +237,8 @@ func epReadMarker(pending string) (pub string, addr sap.Address, ok bool) {
 	if addr, err = sap.ParseAddress(lines[1]); err != nil {
 		return "", addr, false
 	}
-	ok = bytes.Equal(b, epMarker(lines[0], addr, false)) || bytes.Equal(b, epMarker(lines[0], addr, true))
-	if !ok {
+	rest, named := bytes.CutPrefix(b, epMarker(lines[0], addr, false))
+	if !named || !epRestoreLine.Match(rest) {
 		return "", addr, false
 	}
 	return lines[0], addr, true
@@ -363,7 +364,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		if _, perr := os.Lstat(outPath + ".pending"); perr == nil {
 			outFree = nil
 			if !t.makeKey {
-				if _, ours := epMarkedJoin(outPath, pub, addr); !ours {
+				if _, _, ours := epMarkedJoin(outPath, pub, addr); !ours {
 					outFree = epPathFree
 				}
 			}
@@ -506,7 +507,7 @@ func policyReissuedLine(name string, pr *policyReissued) string {
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address, and for
 // the restore case (the directory already named the key) a third line, so that the rerun of a stopped run knows that
-// nothing was cancelled.
+// nothing was cancelled. The third line also names the file that was at out (epSawFile); 0.6.6 wrote it without.
 func epMarker(pub string, addr sap.Address, restore bool) []byte {
 	m := pub + "\n" + addr.String() + "\n"
 	if restore {
@@ -515,39 +516,67 @@ func epMarker(pub string, addr sap.Address, restore bool) []byte {
 	return []byte(m)
 }
 
-// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
-func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
+// epSawFile is what a restore marker says about the file at path: its sha256, or "none" when there is no file.
+func epSawFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "none", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer clear(b)
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
+// epRestoreLine is what may follow the key and the address in a rotation marker.
+var epRestoreLine = regexp.MustCompile(`^(?:(restore)(?: (none|[0-9a-f]{64}))?\n)?$`)
+
+// epMarkerFor reports whether the marker file for outPath names pub and addr, whether it marks a restore, and what it
+// says of the file that was at outPath then (epSawFile), "" when it does not say.
+func epMarkerFor(outPath, pub string, addr sap.Address) (ok, restore bool, saw string) {
 	fi, err := os.Lstat(outPath + ".pending")
 	if err != nil || !fi.Mode().IsRegular() {
-		return false, false
+		return false, false, ""
 	}
 	b, err := os.ReadFile(outPath + ".pending")
 	if err != nil {
-		return false, false
+		return false, false, ""
 	}
-	restore = bytes.Equal(b, epMarker(pub, addr, true))
-	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
+	rest, named := bytes.CutPrefix(b, epMarker(pub, addr, false))
+	m := epRestoreLine.FindSubmatch(rest)
+	if !named || m == nil {
+		return false, false, ""
+	}
+	return true, len(m[1]) > 0, string(m[2])
+}
+
+// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
+func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
+	ok, restore, _ = epMarkerFor(outPath, pub, addr)
+	return ok, restore
 }
 
 // epMarkedJoin reports whether the file at outPath is the join file of an earlier run for the supplied key pub: the
-// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat.
-func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, ok bool) {
+// rotation marker names pub and addr, the file is for addr, and it holds a credential of both, issued at iat. sum is
+// the sha256 of the file, as a restore marker writes it.
+func epMarkedJoin(outPath, pub string, addr sap.Address) (iat int64, sum string, ok bool) {
 	if marked, _ := epMarkerMatches(outPath, pub, addr); !marked {
-		return 0, false
+		return 0, "", false
 	}
 	raw, err := os.ReadFile(outPath)
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	j, err := joinfile.Parse(raw)
 	if err != nil || j.Address != addr.String() {
-		return 0, false
+		return 0, "", false
 	}
 	uc, err := jwt.DecodeUserClaims(j.UserJWT)
 	if err != nil || uc.Subject != pub || uc.Name != addr.String() {
-		return 0, false
+		return 0, "", false
 	}
-	return uc.IssuedAt, true
+	return uc.IssuedAt, fmt.Sprintf("%x", sha256.Sum256(raw)), true
 }
 
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
@@ -850,23 +879,12 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		// The one file that may be there and stays is the join file an earlier run of this command wrote before it was
 		// stopped. Any other is backed up (existed) or was put there since the command looked.
 		if there {
-			iat, ours := epMarkedJoin(outPath, pub, addr)
+			iat, sum, ours := epMarkedJoin(outPath, pub, addr)
 			switch {
 			case resume && ours:
-				// A restore that was stopped before it recorded the key did not write this file: it is from before, so it
-				// is backed up and a new one is signed and written (ADR 0304).
-				recorded := true
-				if _, restore := epMarkerMatches(outPath, pub, addr); restore {
-					var err error
-					recorded, err = epIssueRecorded(r.ctx, r.adm, pub)
-					switch {
-					case errors.Is(err, admin.ErrNotPlain): // the record is there, over one that was deleted
-						recorded = true
-					case err != nil:
-						return k, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
-					}
-				}
-				if !recorded {
+				// The file a restore found at the path is not the output of its stopped run, so it is backed up and a new one
+				// is signed and written (ADR 0307). A marker that does not say which file that was counts it as that one.
+				if _, restore, saw := epMarkerFor(outPath, pub, addr); restore && (saw == "" || saw == sum) {
 					k.existed = true
 					break
 				}
@@ -1146,7 +1164,17 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// A marker of this rotation that an earlier run left stays; look has refused anything else, and the write does not
 		// go over a file.
 		if ok, _ := epMarkerMatches(outPath, pub, addr); !ok {
-			if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
+			m := epMarker(pub, addr, *r.restored)
+			var err error
+			if *r.restored {
+				var saw string
+				saw, err = epSawFile(outPath)
+				m = fmt.Appendf(bytes.TrimSuffix(m, []byte("\n")), " %s\n", saw)
+			}
+			if err == nil {
+				err = epWriteNew(marker, m)
+			}
+			if err != nil {
 				return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 			}
 			made = true
@@ -1436,6 +1464,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if !makeKey {
 				undoMade()
 			}
+			if n := *r.cancelled; n > 0 { // the earlier keys were cancelled before the write refused
+				did := strings.Join(strings.Fields(reissueAgain("this run cancelled", n, addr.String(), "accepted")), " ")
+				f.detail = strings.Replace(f.detail, "nothing was changed", did, 1)
+			}
 			return "", 0, nil, f
 		}
 		if ref, ok := epRefusalOf(err); ok {
@@ -1478,7 +1510,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		if replace {
 			// Only the file that look saw is written over, not another one that is there now.
-			iat, ours := epMarkedJoin(outPath, res.PublicKey, addr)
+			iat, _, ours := epMarkedJoin(outPath, res.PublicKey, addr)
 			replace = ours && iat == k.iat
 		}
 		if j := r.base.withJWT(addr.String(), res.JWT); replace {
@@ -1548,6 +1580,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	return res.PublicKey, acked, pol, nil
 }
+
+// epNoRoomUserOf is create's read of the endpoint's record for its "no room" refusal; a test seam.
+var epNoRoomUserOf = (*admin.Admin).UserOf
 
 // epBeforeReissueLock is a test seam called before a reissue takes its locks.
 var epBeforeReissueLock func()
