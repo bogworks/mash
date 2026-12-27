@@ -841,6 +841,7 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 
 // dropCopyLocked drops the copy p beside the caller, who does not wait for a log that blocks: the log line first, then
 // the ack. A copy whose drop cannot be noted is handed back, to be tried again, and is aside until then.
+// If the program starts again before it is noted, the copy is handed out: twice rather than never, as serve does it.
 func (r *Receiver) dropCopyLocked(en *receiveEntry, p pending) {
 	en.dropping = true
 	r.wg.Add(1)
