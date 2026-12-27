@@ -5,6 +5,7 @@ package mashdoor
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
@@ -42,6 +43,7 @@ type Core interface {
 	TakeCredentials(ctx context.Context) (reports []string, err error)
 	SelfRegistered(ctx context.Context) (bool, error)
 	RefusedCounts(ctx context.Context) (endpoint.RefusedCounts, error)
+	StatusNotes(ctx context.Context, now time.Time) endpoint.Notes
 	Display() string
 }
 

@@ -20,7 +20,8 @@ func TestWhatTheDoorOffers(t *testing.T) {
 		methods = append(methods, core.Method(i).Name)
 	}
 	want := []string{"AdoptLaunchInstance", "AnswersNotVerified", "DiscoverRecipient", "Display", "OwnLease", "Prompt",
-		"ReadInbox", "ReadRef", "Refresh", "RefusedCounts", "Run", "SelfRegistered", "SendDetailed", "TakeCredentials", "Who"}
+		"ReadInbox", "ReadRef", "Refresh", "RefusedCounts", "Run", "SelfRegistered", "SendDetailed", "StatusNotes",
+		"TakeCredentials", "Who"}
 	if !slices.Equal(methods, want) {
 		t.Errorf("methods of Core: %q, want %q", methods, want)
 	}
