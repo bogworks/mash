@@ -16,22 +16,23 @@ import (
 // address included; a dot before a letter does not end one, so "acme.demo" is not a command word.
 const (
 	hintWords    = `(mashctl|mash) ([a-z][a-z-]*(?: [a-z][a-z-]*)?)(?:$|[\s,;"'\\)]|\.(?:\s|$))`
-	hintInSource = `(?:^|with: )` + hintWords
+	hintInSource = `(?:^|&& |with: |: |run )` + hintWords
 	hintInSpec   = `(?:hint: |&& |"hint": ")` + hintWords
 )
 
 // hintCommands adds the commands pattern finds in s to named: binary and command words -> where.
 func hintCommands(named map[[2]string]string, pattern, s, where string) {
 	for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(s, -1) {
-		// "mash is not set up here" is prose, and so is a usage message that says what a command needs.
-		if words := strings.Fields(m[2]); words[0] != "is" && !slices.Contains(words, "needs") {
+		// "mash is not set up here" is prose, and so are a usage message that says what a command needs and a sentence
+		// that says to run one again.
+		if words := strings.Fields(m[2]); words[0] != "is" && !slices.Contains(words, "needs") && !slices.Contains(words, "again") {
 			named[[2]string{m[1], m[2]}] = where
 		}
 	}
 }
 
-// isCommand reports whether the words c name a command: its --help succeeds. limits takes any word before --help, so
-// there the help has to name the command too. The second value is what the run printed.
+// isCommand reports whether the words c name a command: its --help succeeds and names them, whole words. limits and
+// doctor take any word before --help, so success alone does not tell. The second value is what the run printed.
 func isCommand(t *testing.T, h *fleetEnv, c [2]string) (string, bool) {
 	t.Helper()
 	run := h.run
@@ -40,11 +41,12 @@ func isCommand(t *testing.T, h *fleetEnv, c [2]string) (string, bool) {
 	}
 	words := strings.Fields(c[1])
 	so, se, code := run(append(words, "--help")...)
-	return so + se, code == 0 && (words[0] != "limits" || strings.Contains(so, c[0]+" "+c[1]))
+	named := regexp.MustCompile(`(?:^|[^a-z-])` + c[0] + " " + c[1] + `(?:$|[^a-z-])`)
+	return so + se, code == 0 && named.MatchString(so)
 }
 
 // Every command that a mashctl hint names is a command of mashctl or of mash. Looked at: the strings of this package's
-// source that start with one or follow "with: ", and the hints of spec/mashctl.json.
+// source that start with one or follow "&& ", ": " or "run ", and the hints of spec/mashctl.json.
 func TestEveryHintNamesARegisteredCommand(t *testing.T) {
 	named := map[[2]string]string{}
 	files, err := filepath.Glob("*.go")
@@ -95,6 +97,9 @@ func TestHintCommandCheckRejectsUnknownCommands(t *testing.T) {
 		"mashctl policy nonexistent ":                    "policy nonexistent",
 		"mashctl nonexistent acme.demo.bob":              "nonexistent",
 		"the key is gone; make one with: mash key frob ": "key frob",
+		"mashctl limits appl":                            "limits appl",
+		"mashctl doctor nonexistent":                     "doctor nonexistent",
+		"mv -n a b && mashctl key create --out X":        "key create",
 	} {
 		named := map[[2]string]string{}
 		hintCommands(named, hintInSource, hint, "here")
