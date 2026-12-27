@@ -915,10 +915,12 @@ func TestReceiveListDoesNotGrow(t *testing.T) {
 type lateDelivery struct {
 	jetstream.Msg
 	stream, consumer uint64
+	at               time.Time
 }
 
 func (d lateDelivery) Metadata() (*jetstream.MsgMetadata, error) {
-	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: d.stream, Consumer: d.consumer}}, nil
+	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: d.stream, Consumer: d.consumer},
+		Timestamp: d.at}, nil
 }
 
 func (d lateDelivery) Ack() error { return nil }
@@ -930,7 +932,8 @@ func TestReceiveKeepsWhatIsOnItsWay(t *testing.T) {
 	g.unverified = true
 	p := g.hold()
 	publishRaw(t, g.f.e.ConnAs(t, g.f.creds["b"], tkey("b")), taddr("a").MailSubject(), "", "unsigned")
-	g.confirm(p, g.next(p, 1))
+	first := g.next(p, 1)
+	g.confirm(p, first)
 	sent := g.info().Delivered.Consumer
 	p.r.mu.Lock()
 	p.r.top = sent - 1 // the last delivery has not arrived
@@ -939,7 +942,7 @@ func TestReceiveKeepsWhatIsOnItsWay(t *testing.T) {
 	if n := g.listed(p); n != 1 {
 		t.Fatalf("%d on the list while a delivery is on its way", n)
 	}
-	if p.r.arrive(lateDelivery{stream: 1, consumer: sent}) {
+	if p.r.arrive(lateDelivery{stream: 1, consumer: sent, at: first.Mail.At}) {
 		t.Fatal("the late delivery waits to be handed out")
 	}
 	g.nothing(p, 300*time.Millisecond)
@@ -1287,8 +1290,9 @@ func (g *rig) cameWithAGap(p program, seq uint64) {
 	sent := g.info().Delivered.Consumer
 	p.r.mu.Lock()
 	p.r.top = sent - 2
+	at := p.r.list[seq].at
 	p.r.mu.Unlock()
-	p.r.arrive(lateDelivery{stream: seq, consumer: sent})
+	p.r.arrive(lateDelivery{stream: seq, consumer: sent, at: at})
 }
 
 // Another received and let go, and a later delivery reaches the running pull loop before the name is found free.

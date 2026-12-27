@@ -60,6 +60,7 @@ type Received struct {
 type receiveEntry struct {
 	msg  jetstream.Msg // the newest delivery, until done
 	p    pending       // the mail, until done
+	at   time.Time     // when the stream stored it
 	done bool
 }
 
@@ -74,11 +75,14 @@ type Receiver struct {
 	ctx    context.Context // ends with Stop
 	cancel context.CancelFunc
 	freed  chan struct{} // the name was found free
+	remade chan struct{} // a delivery showed that the stream was made anew
 	quit   chan struct{}
 	exited chan struct{} // closed when run has returned
 	wg     sync.WaitGroup
 	stop   sync.Once
 	told   atomic.Bool // that the consumer cannot be read was logged
+	// identity is that of the stream received from (streamIdentity).
+	identity string
 
 	// Read once at the start, so that tests may change the package variables.
 	working, try, retry, tidy time.Duration
@@ -124,13 +128,18 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		return nil, notHeld
 	}
 	stream := e.ident.InboxStream()
+	st, err := e.js.Stream(ctx, stream) // before the consumer: one made anew in between is then found in step
+	if err != nil {
+		return nil, fmt.Errorf("mash: inbox stream: %w", err)
+	}
 	cons, err := e.js.Consumer(ctx, stream, store.Consumer)
 	if err != nil {
 		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
 	}
 	ci := cons.CachedInfo()
 	r := &Receiver{e: e, stream: stream, cons: cons, loss: lease, renew: renew,
-		freed: make(chan struct{}, 1), quit: make(chan struct{}), exited: make(chan struct{}),
+		freed: make(chan struct{}, 1), remade: make(chan struct{}, 1), identity: streamIdentity(st.CachedInfo()),
+		quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
 		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, changed: make(chan struct{}),
 		seen: newSeenSet(e.dupWindow()),
@@ -213,6 +222,9 @@ func (r *Receiver) run() {
 			}
 		case <-r.freed:
 			r.endPull()
+		case <-r.remade:
+			r.endPull() // first: what giveUp hands back is not pulled again
+			r.giveUp()
 		case <-closed:
 			ended := r.ending
 			r.mu.Lock()
@@ -283,6 +295,18 @@ func (r *Receiver) step() {
 	}
 	r.mu.Lock()
 	anew := !ci.Created.Equal(r.created)
+	r.mu.Unlock()
+	if anew { // the stream too? Its sequences would start again, and new mail pass for mail that is done.
+		st, err := e.js.Stream(ctx, r.stream)
+		if err != nil {
+			return // nothing is noted: the next tick asks again
+		}
+		if streamIdentity(st.CachedInfo()) != r.identity {
+			r.giveUp()
+			return
+		}
+	}
+	r.mu.Lock()
 	differs := anew || ci.Delivered.Consumer != r.top || r.gap != 0
 	if !free {
 		// Held since the last look: whatever was delivered and did not arrive was not another's.
@@ -549,6 +573,17 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 			return false
 		}
 		if en := r.list[meta.Sequence.Stream]; en != nil {
+			if !meta.Timestamp.Equal(en.at) { // the stream was made anew: another mail has this sequence now
+				r.err = &LeaseLostError{Key: e.key} // at once: nothing is taken or confirmed any more
+				r.wakeLocked()
+				r.mu.Unlock()
+				_ = m.Nak()
+				select { // giveUp waits, so not here: run does it
+				case r.remade <- struct{}{}:
+				default:
+				}
+				return false
+			}
 			done := en.done
 			if !done {
 				en.msg = m
@@ -588,7 +623,7 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		_ = m.Nak()
 		return false
 	}
-	en := &receiveEntry{msg: m, p: p}
+	en := &receiveEntry{msg: m, p: p, at: p.mail.At}
 	r.list[p.mail.Seq] = en
 	r.waitLocked(en)
 	r.open++

@@ -137,9 +137,9 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 }
 
 // seenSet is the recipient's memory of signed mail already shown, keyed by (user, nonce) with the stream sequence and
-// store time it was shown at. It serves two purposes. A redelivery (a lost ack, a nak) has the same stream sequence as
-// the delivery shown: it is dropped. A second message with the same (user, nonce) and a different sequence is either a
-// replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window of one shown, before
+// store time it was shown at. It serves two purposes. A redelivery (a lost ack, a nak) has the same stream sequence and
+// store time as the delivery shown (a stream made anew starts its sequences again): it is dropped. A second message
+// with the same (user, nonce) and a different sequence is either a replay or a re-send of a deterministic "send --id" nonce: inside the stream's duplicate window of one shown, before
 // or after it, it is dropped (the stream would have dropped a genuine re-send itself, so this is a replay). Stored a
 // window or more away from every one shown, it is a new send and is shown (mail does not always come in stream order:
 // what was not acknowledged is sent again), unless it carries the same signed timestamp: a genuine re-send is signed
@@ -157,7 +157,7 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 type seenSet struct {
 	window time.Duration
 	m      map[string]seenEntry
-	seqs   map[msgref.Ref]struct{} // (stream, sequence) of signed mail shown
+	seqs   map[msgref.Ref]time.Time // (stream, sequence) of signed mail shown -> its store time
 
 	// ackFloors is each stream's consumer's ack floor (stream sequence); false when unknown. A stream with none is never
 	// pruned. Each stream's shown sequences are pruned by its own floor only; the (user, nonce) keys are global.
@@ -180,7 +180,7 @@ type seenEntry struct {
 }
 
 func newSeenSet(window time.Duration) *seenSet {
-	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[msgref.Ref]struct{}{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
+	return &seenSet{window: window, m: map[string]seenEntry{}, seqs: map[msgref.Ref]time.Time{}, pruneAt: seqPruneAt, pruneEvery: seqPruneEvery}
 }
 
 // dup reports whether p repeats mail already recorded.
@@ -188,7 +188,7 @@ func (s *seenSet) dup(p pending) bool {
 	if p.key == "" {
 		return false
 	}
-	if _, ok := s.seqs[refOf(p.mail)]; ok {
+	if s.shown(p) {
 		return true
 	}
 	en, ok := s.m[p.key]
@@ -200,7 +200,7 @@ func (s *seenSet) dup(p pending) bool {
 		d := p.mail.At.Sub(at)
 		return d < s.window && d > -s.window
 	}
-	if en.ref == refOf(p.mail) || near(en.at) {
+	if en.delivery(p) || near(en.at) {
 		return true
 	}
 	for _, at := range en.tss {
@@ -213,13 +213,19 @@ func (s *seenSet) dup(p pending) bool {
 	return p.ts != "" && copied
 }
 
-// shownSeq reports whether the (stream, sequence) of p is a delivery already shown: a redelivery, not a copy.
-func (s *seenSet) shownSeq(p pending) bool {
-	if _, ok := s.seqs[refOf(p.mail)]; ok {
-		return true
-	}
-	return s.m[p.key].ref == refOf(p.mail)
+// shown reports whether the delivery p is listed among the sequences shown.
+func (s *seenSet) shown(p pending) bool {
+	at, ok := s.seqs[refOf(p.mail)]
+	return ok && at.Equal(p.mail.At)
 }
+
+// delivery reports whether p is the delivery en names.
+func (en seenEntry) delivery(p pending) bool {
+	return en.ref == refOf(p.mail) && en.at.Equal(p.mail.At)
+}
+
+// shownSeq reports whether p is a delivery already shown: a redelivery, not a copy.
+func (s *seenSet) shownSeq(p pending) bool { return s.shown(p) || s.m[p.key].delivery(p) }
 
 // forget undoes mark for p, a message that was recorded but not shown (a held message dropped unacked): its
 // redelivery must be shown, not taken for a repeat.
@@ -227,8 +233,9 @@ func (s *seenSet) forget(p pending) {
 	if s == nil || p.key == "" {
 		return
 	}
-	ref := refOf(p.mail)
-	delete(s.seqs, ref)
+	if s.shown(p) {
+		delete(s.seqs, refOf(p.mail))
+	}
 	en, ok := s.m[p.key]
 	if !ok {
 		return
@@ -236,11 +243,11 @@ func (s *seenSet) forget(p pending) {
 	if at, ok := en.tss[p.ts]; ok && at.Equal(p.mail.At) { // its own, not that of a mail it is a copy of
 		delete(en.tss, p.ts)
 	}
-	if len(en.tss) == 0 && (en.ref == ref || en.ref == (msgref.Ref{})) {
+	if len(en.tss) == 0 && (en.delivery(p) || en.ref == (msgref.Ref{})) {
 		delete(s.m, p.key)
 		return
 	}
-	if en.ref == ref {
+	if en.delivery(p) {
 		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown messages stay remembered
 		s.m[p.key] = en
 	}
@@ -287,7 +294,7 @@ func (s *seenSet) mark(p pending) {
 		ref, at = en.ref, en.at
 	}
 	s.m[p.key] = seenEntry{ref: ref, at: at, tss: tss}
-	s.seqs[refOf(p.mail)] = struct{}{}
+	s.seqs[refOf(p.mail)] = p.mail.At
 	s.pruneSeqs()
 }
 
