@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/cellwidth"
+	"github.com/bogworks/mash/internal/credswap"
 )
 
 // freshCreds rewrites the join file with new creds for bob.
@@ -107,10 +112,19 @@ func TestJoinReplaceKeepsTheOldCreds(t *testing.T) {
 func TestJoinResumedWithTheSameCredsMakesNoCredsBackup(t *testing.T) {
 	for _, args := range [][]string{{"join", "acme.demo.bob.join"}, {"join", "acme.demo.bob.join", "--replace"}} {
 		w := newJoinWorld(t)
-		w.halfDone(true, true)
+		cfg, ca := w.halfDone(true, true)
+		before, _ := os.Stat(w.credsFile())
 		r := w.run(args...)
 		if r.code != 0 || r.errs != "" || len(w.baks("acme.demo.bob.creds")) != 0 || len(w.baks("config.json")) != 0 {
 			t.Errorf("%v: %+v", args, r)
+		}
+		for name, want := range map[string][]byte{"config.json": cfg, "ca.pem": ca} {
+			if got, err := os.ReadFile(filepath.Join(w.cfg, name)); err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%v: %s: %q, %v", args, name, got, err)
+			}
+		}
+		if after, err := os.Stat(w.credsFile()); err != nil || !os.SameFile(before, after) {
+			t.Errorf("%v: the creds file was written: %v", args, err)
 		}
 	}
 }
@@ -124,6 +138,7 @@ func TestJoinRolledBackLeavesNoBackup(t *testing.T) {
 			old := []byte(`{"owner":"acme"}`)
 			os.WriteFile(filepath.Join(w.cfg, "config.json"), old, 0o600)
 			w.freshCreds()
+			w.keptLock()
 			before := treeSnapshot(t, w.cfg)
 			failJoinSteps(t, suffix, "")
 			r := w.run("join", "acme.demo.bob.join", "--replace")
@@ -137,66 +152,235 @@ func TestJoinRolledBackLeavesNoBackup(t *testing.T) {
 	}
 }
 
-// lockedCreds sets up a folder with a config.json to rewrite and creds nobody may read.
-func (w *joinWorld) lockedCreds() {
+// keptLock makes the creds lock a --replace takes, so that a folder snapshot holds it before the run too.
+func (w *joinWorld) keptLock() {
 	w.t.Helper()
-	if os.Geteuid() == 0 {
-		w.t.Skip("root reads a mode 0000 file")
-	}
-	os.MkdirAll(w.cfg, 0o700)
-	os.WriteFile(filepath.Join(w.cfg, "config.json"), []byte(`{"owner":"acme"}`), 0o600)
-	os.WriteFile(w.credsFile(), []byte("old creds"), 0o600)
-	if err := os.Chmod(w.credsFile(), 0); err != nil {
+	if err := os.WriteFile(w.credsFile()+".lock", nil, 0o600); err != nil {
 		w.t.Fatal(err)
 	}
 }
 
-func TestJoinReplaceMovesAsideCredsItCannotRead(t *testing.T) {
-	for _, extra := range [][]string{nil, {"--json"}} {
-		w := newJoinWorld(t)
-		w.lockedCreds()
-		args := append([]string{"join", "acme.demo.bob.join", "--replace"}, extra...)
-		if r := w.run(append(args, "--dry-run")...); r.code != 0 || r.errs != "" || len(w.baks("acme.demo.bob.creds")) != 0 {
-			t.Fatalf("--dry-run: %+v", r)
+// squeezed is text with its line breaks and runs of spaces as one space, to compare folded output.
+func squeezed(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// unreadableAt are the ways a creds path holds something that cannot be read.
+var unreadableAt = map[string]func(w *joinWorld){
+	"mode 0000": func(w *joinWorld) {
+		os.WriteFile(w.credsFile(), []byte("old creds"), 0o600)
+		if err := os.Chmod(w.credsFile(), 0); err != nil {
+			w.t.Fatal(err)
 		}
-		r := w.run(args...)
-		if r.code != 0 {
-			t.Fatalf("%+v", r)
+	},
+	"dangling link": func(w *joinWorld) {
+		if err := os.Symlink(filepath.Join(w.home, "gone"), w.credsFile()); err != nil {
+			w.t.Fatal(err)
 		}
-		w.checkBackup(r.errs, "acme.demo.bob.creds", []byte("old creds"))
-		if got, _ := os.ReadFile(w.credsFile()); !bytes.Equal(got, w.m.creds) {
-			t.Error("the creds were not replaced")
+	},
+	"link into a folder that cannot be searched": func(w *joinWorld) {
+		closed := filepath.Join(w.home, "closed")
+		os.Mkdir(closed, 0o700)
+		os.WriteFile(filepath.Join(closed, "creds"), []byte("old creds"), 0o600)
+		if err := os.Symlink(filepath.Join(closed, "creds"), w.credsFile()); err != nil {
+			w.t.Fatal(err)
 		}
-		w.noJoinLeftovers()
+		if err := os.Chmod(closed, 0); err != nil {
+			w.t.Fatal(err)
+		}
+		w.t.Cleanup(func() { os.Chmod(closed, 0o700) })
+	},
+}
+
+// Creds that cannot be read are refused and nothing is changed; the hint moves them aside and joins again.
+func TestJoinReplaceRefusesCredsItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 0000 file")
+	}
+	for name, put := range unreadableAt {
+		for _, extra := range [][]string{nil, {"--json"}, {"--dry-run"}} {
+			t.Run(name+strings.Join(extra, ""), func(t *testing.T) {
+				w := newJoinWorld(t)
+				os.MkdirAll(w.cfg, 0o700)
+				os.WriteFile(filepath.Join(w.cfg, "config.json"), []byte(`{"owner":"acme"}`), 0o600)
+				put(w)
+				w.keptLock()
+				before, _ := os.Lstat(w.credsFile())
+				names := dirNames(t, w.cfg)
+				r := w.run(append([]string{"join", "acme.demo.bob.join", "--replace"}, extra...)...)
+				said := squeezed(r.out + r.errs)
+				hint := "mv -n " + w.credsFile() + " " + w.credsFile() + ".old && mash join acme.demo.bob.join --replace"
+				if r.code != 1 || !strings.Contains(said, "cannot read ~/.config/mash/acme.demo.bob.creds") ||
+					!strings.Contains(said, hint) || strings.Contains(said, "backed up") {
+					t.Fatalf("%+v", r)
+				}
+				after, err := os.Lstat(w.credsFile())
+				if err != nil || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+					t.Errorf("creds changed: %v %v", after, err)
+				}
+				if got := dirNames(t, w.cfg); got != names {
+					t.Errorf("folder: %s, was %s", got, names)
+				}
+				// the hint, done by hand: move the file aside and join again
+				if err := os.Rename(w.credsFile(), w.credsFile()+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if r := w.run("join", "acme.demo.bob.join", "--replace"); r.code != 0 {
+					t.Errorf("after the move: %+v", r)
+				}
+			})
+		}
 	}
 }
 
-// A join that fails after the rename puts the file back under its name, with its mode, and says nothing of a backup.
-func TestJoinRolledBackPutsBackCredsItCannotRead(t *testing.T) {
-	for _, suffix := range []string{"ca.pem", "config.json"} {
-		for _, extra := range [][]string{nil, {"--json"}} {
-			w := newJoinWorld(t)
-			w.lockedCreds()
-			before, _ := os.Lstat(w.credsFile())
-			failJoinSteps(t, suffix, "")
-			r := w.run(append([]string{"join", "acme.demo.bob.join", "--replace"}, extra...)...)
-			if r.code != 1 || !strings.Contains(r.out+r.errs, "nothing was installed") || strings.Contains(r.out+r.errs, "backed up") {
-				t.Errorf("%s: %+v", suffix, r)
-			}
-			after, err := os.Lstat(w.credsFile())
-			if err != nil || after.Mode() != before.Mode() || !os.SameFile(before, after) {
-				t.Fatalf("%s: creds: %v, %v", suffix, after, err)
-			}
-			os.Chmod(w.credsFile(), 0o600)
-			if got, _ := os.ReadFile(w.credsFile()); string(got) != "old creds" {
-				t.Errorf("%s: creds hold %q", suffix, got)
-			}
-			if len(w.baks("config.json")) != 0 || len(w.baks("acme.demo.bob.creds")) != 0 {
-				t.Errorf("%s: a backup was left", suffix)
-			}
-			w.noJoinLeftovers()
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return strings.Join(out, " ")
+}
+
+// A link that leads nowhere is not "nothing there": the join stops and keeps it.
+func TestJoinStopsAtALinkThatLeadsNowhere(t *testing.T) {
+	for _, name := range []string{"config.json", "ca.pem"} {
+		for _, extra := range [][]string{nil, {"--replace"}, {"--dry-run"}} {
+			t.Run(name+strings.Join(extra, ""), func(t *testing.T) {
+				w := newJoinWorld(t)
+				os.MkdirAll(w.cfg, 0o700)
+				at := filepath.Join(w.cfg, name)
+				gone := filepath.Join(w.home, "gone")
+				if err := os.Symlink(gone, at); err != nil {
+					t.Fatal(err)
+				}
+				r := w.run(append([]string{"join", "acme.demo.bob.join"}, extra...)...)
+				if r.code != 1 || !strings.Contains(squeezed(r.errs), "cannot read ~/.config/mash/"+name) {
+					t.Errorf("%+v", r)
+				}
+				if got, err := os.Readlink(at); err != nil || got != gone {
+					t.Errorf("the link changed: %q %v", got, err)
+				}
+				if got := dirNames(t, w.cfg); got != name {
+					t.Errorf("folder: %s", got)
+				}
+			})
 		}
 	}
+}
+
+// lockedBy takes the flock of path as a renewal does, and returns the release.
+func lockedBy(t *testing.T, path string) (release func(), ok bool) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, false
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, true
+}
+
+// A --replace while another writer holds the creds lock, or the lock of the file a creds link leads to, changes
+// nothing and says so.
+func TestJoinReplaceWaitsForTheCredsLock(t *testing.T) {
+	defer credswap.SetLockWaitForTest(100 * time.Millisecond)()
+	for _, link := range []bool{false, true} {
+		t.Run(fmt.Sprint("link ", link), func(t *testing.T) {
+			w := newJoinWorld(t)
+			if r := w.run("join", "acme.demo.bob.join"); r.code != 0 {
+				t.Fatal(r)
+			}
+			held := w.credsFile()
+			if link {
+				held = filepath.Join(w.home, "real.creds")
+				if err := os.Rename(w.credsFile(), held); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(held, w.credsFile()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.freshCreds()
+			w.keptLock()
+			release, ok := lockedBy(t, held+".lock")
+			if !ok {
+				t.Fatal("cannot lock")
+			}
+			defer release()
+			before := treeSnapshot(t, w.cfg)
+			r := w.run("join", "acme.demo.bob.join", "--replace")
+			if r.code != 1 || !strings.Contains(squeezed(r.errs), "locked by another writer; nothing was changed") {
+				t.Errorf("%+v", r)
+			}
+			if got := treeSnapshot(t, w.cfg); got != before {
+				t.Errorf("folder changed:\n%s\nwas:\n%s", got, before)
+			}
+			if got, _ := os.ReadFile(held); !bytes.Equal(got, w.m.creds) {
+				t.Error("the creds changed")
+			}
+		})
+	}
+}
+
+// The creds lock is held from before the backup to the end of the run, and through a rollback.
+func TestJoinReplaceHoldsTheCredsLock(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprint("fails ", fails), func(t *testing.T) {
+			w := newJoinWorld(t)
+			w.halfDone(true, true)
+			w.freshCreds()
+			old := joinRename
+			t.Cleanup(func() { joinRename = old })
+			free := func(when string) {
+				if release, ok := lockedBy(t, w.credsFile()+".lock"); ok {
+					release()
+					t.Errorf("the creds lock was free %s", when)
+				}
+			}
+			joinRename = func(from, to string) error {
+				switch {
+				case strings.HasSuffix(to, "config.json"):
+					free("at the config.json step")
+					if fails {
+						return &os.LinkError{Op: "rename", Old: from, New: to, Err: errors.New("injected failure")}
+					}
+				case strings.Contains(to, ".join-undo-"):
+					free("in the rollback")
+				}
+				return old(from, to)
+			}
+			if r := w.run("join", "acme.demo.bob.join", "--replace"); (r.code != 0) != fails {
+				t.Fatalf("%+v", r)
+			}
+			release, ok := lockedBy(t, w.credsFile()+".lock")
+			if !ok {
+				t.Fatal("the creds lock was not released")
+			}
+			release()
+		})
+	}
+}
+
+// Creds damaged past decoding, the seed intact, are still a creds file: saved, then replaced.
+func TestJoinReplaceReplacesDamagedCreds(t *testing.T) {
+	w := newJoinWorld(t)
+	if r := w.run("join", "acme.demo.bob.join"); r.code != 0 {
+		t.Fatal(r)
+	}
+	damaged := bytes.Replace(w.m.creds, []byte("eyJ"), []byte("xxx"), 1)
+	if err := os.WriteFile(w.credsFile(), damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := w.run("join", "acme.demo.bob.join", "--replace")
+	if r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	w.checkBackup(r.errs, "acme.demo.bob.creds", damaged)
 }
 
 // --replace never replaces a private key that is not part of a creds file, and changes nothing when it refuses one.
@@ -238,6 +422,7 @@ func TestJoinReplaceRefusesAPrivateKey(t *testing.T) {
 					}
 				}
 				os.WriteFile(at, key, 0o600)
+				w.keptLock()
 				before := treeSnapshot(t, w.cfg)
 				r := w.run(append([]string{"join", "acme.demo.bob.join", "--replace"}, extra...)...)
 				said := strings.Join(strings.Fields(r.out+r.errs), " ")

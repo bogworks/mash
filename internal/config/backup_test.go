@@ -128,6 +128,9 @@ func TestBackupCopy(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(target, 0o644); err != nil { // whatever the umask
+		t.Fatal(err)
+	}
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip(err)
 	}

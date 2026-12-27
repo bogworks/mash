@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/joinfile"
 )
 
@@ -282,6 +283,68 @@ func TestJoinMatchesSpec(t *testing.T) {
 		e := joinSvc{home: w.home}.undoFailure(left, kept)
 		got := ran{code: e.Code, errs: "error: " + e.Msg + "\nhint: " + e.Hint + "\n"}
 		c.check(t, got)
+	})
+	// the backup line and the hint hold absolute paths, which the spec writes under /home/ada
+	here := func(w *joinWorld, text string) string {
+		return strings.ReplaceAll(text, "/home/ada/.config/mash", w.cfg)
+	}
+	backedUp := func(w *joinWorld, c specCase, name string, r ran) {
+		baks := w.baks(name)
+		if len(baks) != 1 {
+			w.t.Fatalf("backups of %s: %v, %+v", name, baks, r)
+		}
+		want := strings.ReplaceAll(here(w, c.Text), filepath.Join(w.cfg, name)+".bak.20261224T120000Z", baks[0]) + "\n"
+		if r.code != c.Exit || r.errs != want || r.out != "Joined as acme.demo.bob\n" {
+			w.t.Errorf("%s: want stderr %q; got %+v", c.Case, want, r)
+		}
+	}
+	installed := func(w *joinWorld) {
+		if r := w.run("join", "acme.demo.bob.join"); r.code != 0 {
+			w.t.Fatal(r)
+		}
+	}
+	do("A rewritten config.json is backed up", func(w *joinWorld, c specCase) {
+		os.MkdirAll(w.cfg, 0o700)
+		os.WriteFile(filepath.Join(w.cfg, "config.json"), []byte(`{"owner":"acme"}`), 0o600)
+		backedUp(w, c, "config.json", w.run("join", "acme.demo.bob.join"))
+	})
+	do("--replace saves the old creds", func(w *joinWorld, c specCase) {
+		installed(w)
+		w.freshCreds()
+		backedUp(w, c, "acme.demo.bob.creds", w.run("join", "acme.demo.bob.join", "--replace"))
+	})
+	do("--replace over a private key", func(w *joinWorld, c specCase) {
+		os.MkdirAll(w.cfg, 0o700)
+		os.WriteFile(w.credsFile(), []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o600)
+		c.check(t, w.run("join", "acme.demo.bob.join", "--replace"))
+	})
+	do("Creds that cannot be read", func(w *joinWorld, c specCase) {
+		if os.Geteuid() == 0 {
+			w.t.Skip("root reads a mode 0000 file")
+		}
+		installed(w)
+		if err := os.Chmod(w.credsFile(), 0); err != nil {
+			w.t.Fatal(err)
+		}
+		c.Text = here(w, c.Text)
+		c.check(t, w.run("join", "acme.demo.bob.join", "--replace"))
+	})
+	do("Another writer holds the creds lock", func(w *joinWorld, c specCase) {
+		defer credswap.SetLockWaitForTest(100 * time.Millisecond)()
+		installed(w)
+		release, ok := lockedBy(w.t, w.credsFile()+".lock")
+		if !ok {
+			w.t.Fatal("cannot lock")
+		}
+		defer release()
+		c.check(t, w.run("join", "acme.demo.bob.join", "--replace"))
+	})
+	do("A file of the folder is a link that leads nowhere", func(w *joinWorld, c specCase) {
+		os.MkdirAll(w.cfg, 0o700)
+		if err := os.Symlink("gone", filepath.Join(w.cfg, "config.json")); err != nil {
+			w.t.Fatal(err)
+		}
+		c.check(t, w.run("join", "acme.demo.bob.join"))
 	})
 	for name := range cases {
 		if !seen[name] {
@@ -1014,7 +1077,7 @@ func TestJoinReplaceChangesOnlyTheCreds(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(w.cfg, "config.json")); !bytes.Equal(got, cfgBefore) {
 		t.Error("config.json changed")
 	}
-	if ents, _ := os.ReadDir(w.cfg); len(ents) != 4 { // creds, its backup, ca.pem, config.json: no temporary left
+	if ents, _ := os.ReadDir(w.cfg); len(ents) != 5 { // creds, its backup and lock, ca.pem, config.json: no temporary left
 		t.Errorf("folder: %v", ents)
 	}
 }
