@@ -92,7 +92,8 @@ func (e *Endpoint) who(ctx context.Context) ([]Peer, error) {
 		if e.closed.Load() {
 			return nil, errClosed
 		}
-		return nil, fmt.Errorf("mash: the context ended while Who waited for another Who: %w", ctx.Err())
+		return nil, ownLimit(caller, ctx,
+			fmt.Errorf("mash: the context ended while Who waited for another Who: %w", ctx.Err()))
 	}
 	if e.closed.Load() {
 		<-e.whoTurn
@@ -137,8 +138,8 @@ func (e *Endpoint) who(ctx context.Context) ([]Peer, error) {
 			cause: fmt.Errorf("%w: %w", caller.Err(), err)}
 	// call_timeout ended the wait for answers, after the server had given the directory.
 	case errors.As(err, &waiting):
-		return nil, &apiError{text: "mash: the time (call_timeout) ran out while Who waited for the answers to who is " +
-			"online; give the context a later deadline", cause: err}
+		return nil, ownLimit(caller, ctx, &apiError{text: "mash: the time (call_timeout) ran out while Who waited for " +
+			"the answers to who is online; give the context a later deadline", cause: err})
 	case err != nil:
 		return nil, apiErr(err)
 	}

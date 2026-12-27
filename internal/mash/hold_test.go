@@ -463,7 +463,11 @@ func TestHoldContextEndsOnAHealthyServer(t *testing.T) {
 						cancel()
 					}()
 				}
-				err := holdFails(t, e, ctx, nil)
+				var kind error
+				if how == "call_timeout" { // mash's own limit: Hold may be called again
+					kind = ErrUnreachable
+				}
+				err := holdFails(t, e, ctx, kind)
 				select {
 				case <-stalled:
 				default:
@@ -618,19 +622,57 @@ func TestLossWithoutAHolderNamed(t *testing.T) {
 	e := openOK(t, a)
 	for _, c := range []struct {
 		lost endpoint.LeaseLostError
+		want error
 		says string
 	}{
-		{endpoint.LeaseLostError{Key: "k"},
+		{endpoint.LeaseLostError{Key: "k"}, ErrNotHeld,
 			"mash: the name " + alice + " was given up because another program may have used it; " +
 				"Close this Endpoint and Open a new one"},
-		{endpoint.LeaseLostError{Key: "k", Host: "h", PID: "1"},
+		{endpoint.LeaseLostError{Key: "k", Host: "h", PID: "1"}, ErrNameHeld,
 			"mash: another program took the name " + alice + " over; Close this Endpoint and Open a new one"},
 	} {
 		err := e.lossError(&c.lost)
-		wantKind(t, err, ErrNameHeld)
+		wantKind(t, err, c.want)
 		if err.Error() != c.says {
 			t.Errorf("host %q, pid %q: %q, want %q", c.lost.Host, c.lost.PID, err, c.says)
 		}
 		saidNothingInternal(t, err)
 	}
+}
+
+// The mailbox is made anew: the name is given up and nobody is named. Hold returns that loss and takes nothing.
+func TestHoldAfterALossWithoutAHolderDoesNotTakeTheName(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	e := openOK(t, a)
+	holdOK(t, e)
+	sendOK(t, other, alice, "one", SendOptions{})
+	old := receiveOK(t, e)
+	js, ci := d.inbox(t, alice)
+	ctx := context.Background()
+	st, err := js.Stream(ctx, ci.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream(ctx, ci.Stream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, st.CachedInfo().Config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateConsumer(ctx, ci.Stream, ci.Config); err != nil {
+		t.Fatal(err)
+	}
+	sendOK(t, other, alice, "new", SendOptions{})
+	select {
+	case <-e.kept:
+	case <-time.After(90 * time.Second):
+		t.Fatal("the name was not given up")
+	}
+	lost := e.holding()
+	wantKind(t, lost, ErrNotHeld)
+	wantKind(t, e.Confirm(within(t, 5*time.Second), old), ErrNotHeld)
+	if err := e.Hold(within(t, 5*time.Second)); err != lost {
+		t.Errorf("Hold: %v, want the loss", err)
+	}
+	holdOK(t, openOK(t, a)) // nobody has the name
 }

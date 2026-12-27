@@ -25,6 +25,7 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("mash: the context had ended before Hold started: %w", err)
 	}
+	caller := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -35,9 +36,11 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	case <-e.life.Done():
 		return errClosed
 	case <-ctx.Done():
-		return fmt.Errorf("mash: the context ended while Hold waited for another Hold: %w", ctx.Err())
+		return ownLimit(caller, ctx, fmt.Errorf("mash: the context ended while Hold waited for another Hold: %w",
+			ctx.Err()))
 	}
-	if err := e.holding(); !errors.Is(err, ErrNotHeld) {
+	// The value, not errors.Is: a lost name can answer ErrNotHeld too, and is not taken again.
+	if err := e.holding(); err != errNotHeld {
 		<-e.holdTurn
 		return err // nil: it holds already
 	}
@@ -52,11 +55,12 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	})
 	switch {
 	case ok:
-		return err
+		return ownLimit(caller, ctx, err)
 	case e.holding() == nil:
 		return nil // it took the name before ctx ended
 	}
-	return e.holdError(ctx, fmt.Errorf("the context ended while Hold took the name: %w", ctx.Err()))
+	err = e.holdError(ctx, fmt.Errorf("the context ended while Hold took the name: %w", ctx.Err()))
+	return ownLimit(caller, ctx, err)
 }
 
 // take takes the name, shows the program online and starts to keep the name. After an error nothing is held. The caller
@@ -225,13 +229,12 @@ func (e *Endpoint) lossError(err error) error {
 	var lost *endpoint.LeaseLostError
 	switch {
 	case errors.As(err, &lost):
-		why := "another program took the name " + e.ep.Display() + " over"
+		kind, why := ErrNameHeld, "another program took the name "+e.ep.Display()+" over"
 		// No holder named: the core could not rule out that another had the name, and knows no more.
 		if lost.Host == "" && lost.PID == "" {
-			why = "the name " + e.ep.Display() + " was given up because another program may have used it"
+			kind, why = ErrNotHeld, "the name "+e.ep.Display()+" was given up because another program may have used it"
 		}
-		return &apiError{text: "mash: " + why + "; Close this Endpoint and Open a new one",
-			kind: ErrNameHeld, cause: err}
+		return &apiError{text: "mash: " + why + "; Close this Endpoint and Open a new one", kind: kind, cause: err}
 	case errors.Is(err, endpoint.ErrDeprovisioned):
 		return &apiError{text: "mash: the endpoint " + e.ep.Display() + " was removed; ask the administrator",
 			kind: ErrCredentials, cause: err}

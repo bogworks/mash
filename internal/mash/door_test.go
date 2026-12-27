@@ -2,9 +2,15 @@ package mash
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -39,16 +45,32 @@ func TestHandleOfTheDoorDoesNotHoldOrReceive(t *testing.T) {
 					t.Errorf("%s: %v, want %v", call, err, errThroughDoor)
 				}
 			}
-			if _, held := mashdoor.Of(h).OwnLease(ctx); held != takeName {
+			of := mashdoor.Of(h)
+			if _, ok := any(of).(*endpoint.Endpoint); ok {
+				t.Error("Of returns the core's own type")
+			}
+			if got, want := methodNames(reflect.TypeOf(of)), methodNames(reflect.TypeFor[mashdoor.Core]()); !slices.Equal(got, want) {
+				t.Errorf("the methods of what Of returns: %q, want %q", got, want)
+			}
+			if _, held := of.OwnLease(ctx); held != takeName {
 				t.Errorf("the lease is held: %t, want %t", held, takeName)
 			}
 		})
 	}
 }
 
+func methodNames(t reflect.Type) []string {
+	var names []string
+	for i := range t.NumMethod() {
+		names = append(names, t.Method(i).Name)
+	}
+	return names
+}
+
 // A failed open returns no handle: not an interface that holds a nil *Endpoint.
 func TestDoorOpenThatFailsReturnsNoHandle(t *testing.T) {
-	o := Options{Address: alice, Servers: []string{"tls://127.0.0.1:1"}, Credentials: "/nonexistent"}
+	// The open reads the credentials file before it dials, so no server is needed.
+	o := Options{Address: alice, Servers: []string{"tls://127.0.0.1:1"}, Credentials: filepath.Join(t.TempDir(), "creds")}
 	cfg, err := o.config()
 	if err != nil {
 		t.Fatal(err)
@@ -56,5 +78,8 @@ func TestDoorOpenThatFailsReturnsNoHandle(t *testing.T) {
 	h, err := mashdoor.Open(within(t, 10*time.Second), mashdoor.Spec{Config: cfg})
 	if err == nil || h != nil {
 		t.Fatalf("handle %v, error %v; want no handle and an error", h, err)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error %v; want that of the missing file", err)
 	}
 }

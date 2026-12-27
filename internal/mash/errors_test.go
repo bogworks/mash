@@ -5,13 +5,20 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -132,4 +139,129 @@ func TestUncertainError(t *testing.T) {
 			t.Errorf("%q names a part of the mash command", s)
 		}
 	}
+}
+
+// Each place where the package makes an error after which the same call can be made again.
+func TestErrorsThatCanBeTriedAgain(t *testing.T) {
+	_, a, _, _ := holdPair(t)
+	up := openOK(t, a)
+	o := a
+	g := newCutter(t, strings.Join(a.Servers, ","))
+	o.Servers = g.urls
+	down := openOK(t, o)
+	g.set(gateRefuses)
+	eventually(t, "down", down.ep.Down)
+	o = a
+	o.Servers = flaky(t, strings.Join(a.Servers, ","), func(int32) int { return dropConn })
+	o.callTimeout = time.Minute
+	_, whoLost := openOK(t, o).Who(context.Background())
+
+	bg := context.Background()
+	ended, cancel := context.WithTimeout(bg, 0)
+	defer cancel()
+	other := errors.New("mash: something else")
+	answered := func(code int, errCode jetstream.ErrorCode) error {
+		return fmt.Errorf("mash: inbox: %w", &jetstream.APIError{Code: code, ErrorCode: errCode, Description: "d"})
+	}
+	moved := func(text string) error { return fmt.Errorf("mash: reading the directory: %w", errors.New(text)) }
+	for name, err := range map[string]error{
+		"record not read": apiErr(fmt.Errorf("mash: x is not provisioned: %w: %w", endpoint.ErrNotProvisioned,
+			context.DeadlineExceeded)),
+		"directory moved":  apiErr(moved("mash: directory: it changed while it was read; try again")),
+		"records moved":    apiErr(moved("a record changed while it was read; try again")),
+		"record moved":     apiErr(moved("the directory record changed while it was read; try again")),
+		"passing answer":   apiErr(answered(503, 10008)),
+		"no connection":    apiErr(syscall.ECONNREFUSED),
+		"start to receive": up.holdError(bg, receivingError(fmt.Errorf("mash: inbox: %w", context.DeadlineExceeded))),
+		"hold, down":       down.holdError(bg, other),
+		"send":             up.sendError(nats.ErrReconnectBufExceeded),
+		"send, down":       downError(nil),
+		"receive, answer":  up.receiveError(bg, bg, answered(500, 1), "x"),
+		"receive, silence": up.receiveError(bg, bg, other, "x"),
+		"receive, down":    down.receiveError(bg, bg, other, "x"),
+		"receive, ended":   down.receiveError(bg, ended, nil, "x"),
+		"ask, cut":         up.askError(bg, peer, &cutError{}),
+		"ask, maybe cut":   up.askError(bg, peer, &cutError{unsure: true}),
+		"ask, lost":        up.askError(bg, peer, &lostError{noTime, other}),
+		"ask, down":        down.askError(bg, peer, other),
+		"who, lost":        whoLost,
+		"answer, lost":     up.answerError(bg, bg, other),
+		"answer, not sent": down.answerError(bg, bg, endpoint.ErrAnswerNotSent),
+		"answer, ended":    down.answerError(bg, ended, fmt.Errorf("%w: %w", endpoint.ErrAnswerNotSent, ended.Err())),
+		"answer, down":     down.answerError(bg, bg, other),
+	} {
+		t.Run(name, func(t *testing.T) { wantKind(t, err, ErrUnreachable) })
+	}
+	unknown := up.answerError(bg, bg, endpoint.ErrAnswerUnknown)
+	wantKind(t, unknown, nil)
+	const notKnown = "mash: the answer was sent, but it is not known whether the server let it through; " + mayHave
+	if unknown.Error() != notKnown || errors.Is(unknown, ErrNotAllowed) {
+		t.Errorf("answer, not known: %v", unknown)
+	}
+	// These stay: they need something else than the same call.
+	for _, err := range []error{
+		apiErr(answered(503, jetstream.JSErrCodeJetStreamNotEnabled)),
+		apiErr(answered(503, jetstream.JSErrCodeJetStreamNotEnabledForAccount)),
+		apiErr(answered(503, 10077)), // the store refused the mail: the mailbox is full
+		apiErr(answered(400, 10003)),
+		apiErr(errors.New("mash: the server address contains a password; take it out and try again")),
+	} {
+		wantKind(t, err, nil)
+	}
+}
+
+// A text that says "try again" is in an error that answers to ErrUnreachable.
+func TestTryAgainTextsAreUnreachable(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var outer []ast.Node // the nodes around n
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				outer = outer[:len(outer)-1]
+				return true
+			}
+			if s, ok := n.(*ast.BasicLit); ok && s.Kind == token.STRING {
+				if text, _ := strconv.Unquote(s.Value); strings.Contains(text, "try again") {
+					found++
+					if !slices.ContainsFunc(outer, triedAgain) {
+						t.Errorf("%s: %s without ErrUnreachable", fset.Position(s.Pos()), s.Value)
+					}
+				}
+			}
+			outer = append(outer, n)
+			return true
+		})
+	}
+	if found == 0 {
+		t.Error("no text found")
+	}
+}
+
+// triedAgain is whether n gives its text ErrUnreachable, or only looks for the text.
+func triedAgain(n ast.Node) bool {
+	is := func(x ast.Expr, name string) bool { id, ok := x.(*ast.Ident); return ok && id.Name == name }
+	switch n := n.(type) {
+	case *ast.CompositeLit:
+		return is(n.Type, "apiError") && slices.ContainsFunc(n.Elts, func(x ast.Expr) bool {
+			kv, ok := x.(*ast.KeyValueExpr)
+			return ok && is(kv.Key, "kind") && is(kv.Value, "ErrUnreachable")
+		})
+	case *ast.CallExpr:
+		sel, ok := n.Fun.(*ast.SelectorExpr)
+		return ok && is(sel.X, "strings") && sel.Sel.Name == "Contains" ||
+			is(n.Fun, "as") && len(n.Args) > 0 && is(n.Args[0], "ErrUnreachable")
+	}
+	return false
 }

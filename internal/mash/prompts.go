@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -66,9 +67,12 @@ func (q *promptQueue) add(p endpoint.PromptEvent) bool {
 }
 
 // take removes and returns the oldest prompt that is not over, and wakes the next caller when more wait.
-func (q *promptQueue) take() (endpoint.PromptEvent, bool) {
+func (q *promptQueue) take(ctx context.Context) (endpoint.PromptEvent, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if ctx.Err() != nil { // it can end during the wait for the lock, and a call that has ended takes nothing
+		return endpoint.PromptEvent{}, false
+	}
 	q.waiting = slices.DeleteFunc(q.waiting, over)
 	if len(q.waiting) == 0 {
 		return endpoint.PromptEvent{}, false
@@ -139,9 +143,9 @@ func (e *Endpoint) nextPrompt(ctx context.Context) (*Prompt, error) {
 		}
 		if ctx.Err() != nil {
 			q.passOn()
-			return nil, e.receiveError(ctx, nil, "NextPrompt waited for a prompt")
+			return nil, e.receiveError(ctx, ctx, nil, "NextPrompt waited for a prompt")
 		}
-		if p, ok := q.take(); ok {
+		if p, ok := q.take(ctx); ok {
 			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID}, nil
 		}
 		select {
@@ -168,6 +172,11 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 		return fmt.Errorf("mash: the context had ended before Answer started, so nothing was sent and Answer can be "+
 			"called again: %w", err)
 	}
+	// While the connection is down nothing can be sent. The core is not asked: it could wait for the NATS client.
+	if e.ep.Down() {
+		return e.answerError(ctx, ctx, endpoint.ErrAnswerNotSent)
+	}
+	caller := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -177,15 +186,31 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	act, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(e.life, cancel)()
-	err, ok := beside(act, func() error { return e.ep.AnswerPrompt(act, p.id, text) })
-	if ok && err == nil {
+	// The call and this wait for it each try to take it first: then the other knows that it was.
+	var taken atomic.Bool
+	err, ok := beside(act, func() error {
+		if e.beforeAnswer != nil {
+			e.beforeAnswer()
+		}
+		err := e.ep.AnswerPromptUnless(act, p.id, text, &taken)
+		if e.afterAnswer != nil {
+			e.afterAnswer()
+		}
+		return err
+	})
+	switch {
+	case ok && err == nil:
 		return nil
+	case !ok && taken.CompareAndSwap(false, true): // it can no longer publish
+		err = fmt.Errorf("%w: %w", endpoint.ErrAnswerNotSent, act.Err())
 	}
-	return e.answerError(ctx, err)
+	return e.answerError(caller, ctx, err)
 }
 
-// answerError words why Answer failed; err is nil when the wait was given up.
-func (e *Endpoint) answerError(ctx context.Context, err error) error {
+// answerError words why Answer failed; err is nil when the wait was given up. caller is the context as it was given,
+// ctx the one with the call's time limit. From that limit only an error that says that nothing was sent gets
+// ErrUnreachable.
+func (e *Endpoint) answerError(caller, ctx context.Context, err error) error {
 	var large *endpoint.AnswerTooLargeError
 	var gone *endpoint.NoOpenPromptError
 	var refused *namerule.Refusal
@@ -203,12 +228,30 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 	case errors.Is(err, nats.ErrPermissionViolation):
 		return &apiError{text: "mash: the server does not allow this endpoint to publish to the asker, so the asker does " +
 			"not have the answer; ask the administrator what the endpoint may do", kind: ErrNotAllowed, cause: err}
+	case e.closed.Load() && errors.Is(err, endpoint.ErrAnswerNotSent):
+		return errClosed
 	case e.closed.Load():
 		return fmt.Errorf("%w; %s", errClosed, mayHave)
 	case errors.Is(err, endpoint.ErrAnswerNotSent):
+		if end := ctx.Err(); end != nil && errors.Is(err, end) {
+			out := &apiError{text: "mash: the context ended before the answer was sent, so nothing was sent and Answer " +
+				"can be called again: " + end.Error(), cause: err}
+			if e.ep.Down() {
+				down := downError(e.ep.Disconnected())
+				out.text, out.kind = out.text+"; the connection is down: "+said(down), downKind(caller, down)
+			}
+			return ownLimit(caller, ctx, out)
+		}
 		down := downError(e.ep.Disconnected())
-		return &apiError{text: "mash: nothing was sent and Answer can be called again; the connection is down: " +
-			said(down), kind: down, cause: err}
+		cause := err
+		if end := ctx.Err(); end != nil {
+			cause = errors.Join(err, end)
+		}
+		return ownLimit(caller, ctx, &apiError{text: "mash: nothing was sent and Answer can be called again; " +
+			"the connection is down: " + said(down), kind: downKind(caller, down), cause: cause})
+	case errors.Is(err, endpoint.ErrAnswerUnknown):
+		return &apiError{text: "mash: the answer was sent, but it is not known whether the server let it through; " +
+			mayHave, cause: err}
 	}
 	var down error
 	if e.ep.Down() {
@@ -218,7 +261,10 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 		out := &apiError{text: "mash: the context ended while Answer sent the answer; " + mayHave + ": " + end.Error(),
 			cause: end}
 		if down != nil {
-			out.text, out.kind = out.text+"; the connection is down: "+said(down), down
+			out.text += "; the connection is down: " + said(down)
+			if !errors.Is(down, ErrUnreachable) { // the answer may have arrived: only a remedy is kept
+				out.kind = down
+			}
 		}
 		return out
 	}
