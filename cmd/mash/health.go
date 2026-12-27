@@ -34,7 +34,7 @@ type healthSvc struct {
 	// lease says, in a session, whether it holds its endpoint now: "" when it does (or at a shell, where it is nil),
 	// else cmds.LeaseOther, LeaseLost or LeaseFailed with the cause of the last.
 	lease func() (state, cause string)
-	// hooks says, in a session, whether the agent host's hooks have delivered mail in it: endpoint.HookRan, HookNotRun,
+	// hooks says, in a session, whether the agent host's hooks have delivered mail in it: delivery.HookRan, HookNotRun,
 	// HookSuspected, HookDegraded or HookRefused. nil at a shell.
 	hooks func() string
 }
@@ -315,9 +315,9 @@ func (h *healthSvc) deliveryCheck() cmds.HealthCheck {
 	}
 	if h.hooks != nil {
 		switch h.hooks() {
-		case endpoint.HookNotRun:
+		case delivery.HookNotRun:
 			return cmds.HealthCheck{Name: cmds.CheckDelivery, State: cmds.CheckWarn, Detail: cmds.ReasonHooksNotRun}
-		case endpoint.HookSuspected, endpoint.HookDegraded, endpoint.HookRefused:
+		case delivery.HookSuspected, delivery.HookDegraded, delivery.HookRefused:
 			return cmds.HealthCheck{Name: cmds.CheckDelivery, State: cmds.CheckFail, Detail: cmds.ReasonHooksFailing, Fix: cmds.HooksFailingFix}
 		}
 	}
@@ -332,7 +332,7 @@ func (h *healthSvc) sessionOnDisk() (*cmds.SessionState, bool) {
 	if err != nil {
 		return nil, false
 	}
-	d, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
+	d, ok := delivery.SessionOnDisk(spool.Spool{Dir: dir})
 	if !ok {
 		return nil, false
 	}
@@ -435,7 +435,7 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 			rep.StoredScan = true
 		}
 		if dir, err := endpoint.SpoolDir(h.cfg); err == nil {
-			rep.StoredSkipDir = config.Tilde(endpoint.ScanSkipOnDisk(spool.Spool{Dir: dir}))
+			rep.StoredSkipDir = config.Tilde(delivery.ScanSkipOnDisk(spool.Spool{Dir: dir}, endpoint.StoredScanDone))
 		}
 	}
 	if rep.Lease, rep.LeaseCause = h.leaseNow(); rep.Lease != "" {

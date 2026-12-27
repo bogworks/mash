@@ -4,53 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/bogworks/mash/internal/delivery"
-	"github.com/bogworks/mash/internal/spool"
 )
-
-// The hook states of a session (mash status --detail, mash doctor): whether the agent host's hooks have delivered mail in
-// it. They have the meanings 0.5.5's delivery line had.
-const (
-	HookRan       = "ran"       // a hook has run in this session
-	HookNotRun    = "not_run"   // none has yet: normal until the first prompt or tool call
-	HookSuspected = "suspected" // wakes were sent and no hook ran (Hookless suspected)
-	HookDegraded  = "degraded"  // tool calls ended well apart and no hook ran (Hookless proven)
-	HookRefused   = "refused"   // a hook ran, but was refused as another session's
-)
-
-// The storage words of a session: decided by whoever asks, by trying the folder (spool.Spool.Writable); nothing about
-// storage is recorded.
-const (
-	StorageOK      = "ok"
-	StorageFailing = "failing"
-)
-
-// HookRecord is what serve records in the spool (spool.NoteHookState) when its detectors change, so that mash status at
-// the session's shell reads what the tool says. It holds no mail and no secret: the detector's verdict, when the serve
-// bound the spool, and which serve wrote it. It exists only while that serve holds the endpoint: serve removes it when it
-// stops holding it. At is when it was written.
-type HookRecord struct {
-	Hooks string `json:"hooks"` // "", HookSuspected or HookDegraded: what only serve knows
-	// Scanning is true while serve checks the stored mail before it delivers any (malformed.go): status at a shell says not ready.
-	Scanning bool      `json:"scanning,omitempty"`
-	Since    time.Time `json:"since"`
-	Host     string    `json:"host"`
-	PID      string    `json:"pid"`
-	Start    string    `json:"start,omitempty"`
-	At       time.Time `json:"at"`
-	// Traffic is the connection's last hour as of the serve's last sample (traffic.go); a shell shows it as the session's.
-	Traffic *Traffic `json:"traffic,omitempty"`
-	// ChannelWrites is how many mail wakes this serve has written to its client since it started, and
-	// LastChannelWrite when the last was (nil for none). A write is not delivery: mash cannot see whether the client takes it.
-	// ChannelWrites is nil in a record from a serve that did not count them; this serve always writes it, 0 included.
-	ChannelWrites    *int64     `json:"channel_writes,omitempty"`
-	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
-}
 
 // NoteChannelWrites tells the endpoint that serve has written its n-th mail wake, at at. It records them in
 // the hook record, at most once per wake, from the recorder's own goroutine: it never waits for the spool.
@@ -87,67 +46,59 @@ type chanWrites struct {
 	at time.Time
 }
 
-// hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
-// main session's or its subagent's) wins; then the detector's proven verdict, a refusal since the bind, and the
-// suspected verdict, in the order 0.5.5's delivery line used.
-func hookStateOf(sp spool.Spool, since time.Time, det Hookless) string {
-	if at, ok := sp.LastHook(); (ok && !at.Before(since)) || sp.AliveSince(since) {
-		return HookRan
-	}
-	if det == HooklessProven {
-		return HookDegraded
-	}
-	if at, _, ok := sp.Refused(); ok && at.After(since) {
-		return HookRefused
-	}
-	if det == HooklessSuspected {
-		return HookSuspected
-	}
-	return HookNotRun
-}
-
 // HookState is this session's hook state now: HookRan, HookNotRun, HookSuspected, HookDegraded or HookRefused. Before the
 // spool is bound no hook can have run.
 func (e *Endpoint) HookState() string {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	if !bound {
-		return HookNotRun
+		return delivery.HookNotRun
 	}
-	return hookStateOf(sp, since, e.delivery.hl.state(time.Time{}))
+	return delivery.HookStateOf(sp, since, e.delivery.hl.State(time.Time{}))
 }
 
 // MainHookRan reports whether a hook of the main session itself has run since the spool was bound. A subagent's hook
 // (which also makes HookState say ran) does not count.
 func (e *Endpoint) MainHookRan() bool {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	return bound && sp.HookedSince(since)
+}
+
+// ToolCalled records that one of this session's mash tool calls ended at at (delivery.HooklessDetector.ToolCalled).
+func (e *Endpoint) ToolCalled(at time.Time) { e.delivery.hl.ToolCalled(at) }
+
+// Hookless reports whether no hook runs in this session, counting the call being made now as one that ends now, and
+// how many wakes have been sent with no hook run. Used by the status tool.
+func (e *Endpoint) Hookless() (delivery.Hookless, int) {
+	st := e.delivery.hl.State(time.Now())
+	return st, e.delivery.hl.Wakes()
+}
+
+// MarkRead marks a held message drained, so serve acks it, once the read tool has shown the model its body, when
+// delivery says it was seen only so (delivery.HooklessDetector.MarkRead). It reports whether it drained. Call it only
+// after a successful Read; the inbox tool never calls it.
+func (e *Endpoint) MarkRead(seq MsgRef) bool {
+	return e.delivery.hl.MarkRead(seq, e.serveCtx, e.log.Printf)
 }
 
 // NoteSpoolUnbound records that serve could not create or bind the spool folder, so StorageState says failing until a
 // later bind succeeds. It changes nothing about delivery.
 func (e *Endpoint) NoteSpoolUnbound(err error) {
 	if err != nil {
-		e.delivery.hl.noteUnbound(err)
+		e.delivery.hl.NoteUnbound(err)
 	}
 }
 
 // StorageState is StorageOK or StorageFailing for the folder this session spools to: failing when serve reports the
 // folder it requires as failing, or when a try at writing to it fails now. Before the spool is bound there is no folder.
 func (e *Endpoint) StorageState() string {
-	e.delivery.hl.mu.Lock()
-	sp, bound, unbound := e.delivery.hl.sp, e.delivery.hl.bound, e.delivery.hl.unbound
-	e.delivery.hl.mu.Unlock()
+	sp, _, bound, unbound := e.delivery.hl.Binding()
 	if !bound && unbound != "" {
-		return StorageFailing
+		return delivery.StorageFailing
 	}
 	if _, failing := e.SpoolFaultLine(); failing || (bound && !sp.Writable()) {
-		return StorageFailing
+		return delivery.StorageFailing
 	}
-	return StorageOK
+	return delivery.StorageOK
 }
 
 // RecordHookState writes the detectors' state to the spool when it differs from what was last written (the mail
@@ -156,9 +107,7 @@ func (e *Endpoint) StorageState() string {
 func (e *Endpoint) RecordHookState() { e.recordHookState(e.serveCtx()) }
 
 func (e *Endpoint) recordHookState(ctx context.Context) {
-	e.delivery.hl.mu.Lock()
-	sp, since, bound := e.delivery.hl.sp, e.delivery.hl.since, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, since, bound, _ := e.delivery.hl.Binding()
 	if !bound {
 		return
 	}
@@ -190,13 +139,13 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	// by a clear).
 	own := false
 	if b, found := sp.HookState(); found {
-		var cur HookRecord
+		var cur delivery.HookRecord
 		own = json.Unmarshal(b, &cur) == nil && cur.PID == strconv.Itoa(os.Getpid())
 	}
 	if !own {
 		e.delivery.hookRecorded.Store(nil)
 	}
-	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
+	rec := delivery.HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
 	rec.Host, _ = os.Hostname()
 	rec.Start, _ = procStart(os.Getpid())
 	if tr := e.trafficSnap.Load(); tr != nil {
@@ -210,11 +159,11 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
-	switch e.delivery.hl.state(time.Time{}) {
-	case HooklessProven:
-		rec.Hooks = HookDegraded
-	case HooklessSuspected:
-		rec.Hooks = HookSuspected
+	switch e.delivery.hl.State(time.Time{}) {
+	case delivery.HooklessProven:
+		rec.Hooks = delivery.HookDegraded
+	case delivery.HooklessSuspected:
+		rec.Hooks = delivery.HookSuspected
 	}
 	kb, _ := json.Marshal(rec) // without At: the key of what was last written
 	if last := e.delivery.hookRecorded.Load(); last != nil && *last == string(kb) {
@@ -282,9 +231,7 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 // clearHookState removes the record when it is this serve's own: a newer serve of the session may already have written its
 // own, which stays. The spool's lock is held across the check and the removal.
 func (e *Endpoint) clearHookState() {
-	e.delivery.hl.mu.Lock()
-	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
+	sp, _, bound, _ := e.delivery.hl.Binding()
 	if !bound {
 		return
 	}
@@ -299,7 +246,7 @@ func (e *Endpoint) clearHookState() {
 	}
 	defer unlock()
 	if b, found := sp.HookState(); found {
-		var rec HookRecord
+		var rec delivery.HookRecord
 		if json.Unmarshal(b, &rec) == nil && rec.PID != strconv.Itoa(os.Getpid()) {
 			return
 		}
@@ -308,98 +255,9 @@ func (e *Endpoint) clearHookState() {
 	e.delivery.hookRecorded.Store(nil)
 }
 
-// WakeGrace is how long after a mail wake the lack of a hook run says nothing: a turn needs a moment to start, and
-// its first hook a moment more.
-const WakeGrace = 30 * time.Second
-
-// noHookSinceWake is whether a mail wake was written, long enough ago, and no hook has run since: neither the main
-// session's nor a subagent's. It says nothing when the hooks are degraded or refused: they are then the known problem.
-// The session and a shell both decide with it, so that they agree.
-func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.Time) bool {
-	if hooks == HookDegraded || hooks == HookRefused || writes <= 0 || last.IsZero() || now.Sub(last) < WakeGrace {
-		return false
-	}
-	return !sp.HookedSince(last) && !sp.AliveSince(last)
-}
-
-// NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes mail wakes, the last at
+// NoHookSinceWake is delivery.NoHookSinceWake for this session, whose serve has written writes mail wakes, the last at
 // last. Before the spool is bound it is false: there is no record of hook runs to read.
 func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
-	e.delivery.hl.mu.Lock()
-	sp, bound := e.delivery.hl.sp, e.delivery.hl.bound
-	e.delivery.hl.mu.Unlock()
-	return bound && noHookSinceWake(sp, e.HookState(), writes, last, time.Now())
-}
-
-// DiskSession is what a shell knows about the session on this machine, all from one read of its serve's record.
-type DiskSession struct {
-	Hooks, Storage string
-	// MainHook is true when a hook of the main session itself has run since the record's Since (what
-	// Endpoint.MainHookRan says in the session).
-	MainHook bool
-	// Scanning is true while serve checks the stored mail before it delivers any (StoredScanRunning).
-	Scanning bool
-	// Traffic is the last hour as of serve's last sample (up to a minute old); nil before there are figures.
-	Traffic *Traffic
-	// ChannelWrites is how many mail wakes serve recorded as written, and LastChannelWrite when the last was
-	// (zero if none). nil when the record has no count (a serve from before it was kept): nothing is known then, which is
-	// not the same as none.
-	ChannelWrites    *int64
-	LastChannelWrite time.Time
-	// NoHookSinceWake is what Endpoint.NoHookSinceWake says in the session.
-	NoHookSinceWake bool
-}
-
-// SessionOnDisk is what mash status at a shell says about the session on this machine whose serve recorded its state in
-// the spool. The storage word is decided here, by trying the folder. ok is false when no live serve of this machine
-// recorded one (no session, or one that no longer holds the endpoint). The serve's process must still exist: a killed
-// serve leaves its file behind.
-func SessionOnDisk(sp spool.Spool) (DiskSession, bool) {
-	rec, ok := liveRecord(sp)
-	if !ok {
-		return DiskSession{}, false
-	}
-	det := HooklessNone
-	switch rec.Hooks {
-	case HookDegraded:
-		det = HooklessProven
-	case HookSuspected:
-		det = HooklessSuspected
-	}
-	d := DiskSession{Hooks: hookStateOf(sp, rec.Since, det), Storage: StorageOK, MainHook: sp.HookedSince(rec.Since),
-		Scanning: rec.Scanning, Traffic: rec.Traffic, ChannelWrites: rec.ChannelWrites}
-	if !sp.Writable() {
-		d.Storage = StorageFailing
-	}
-	if rec.ChannelWrites != nil && rec.LastChannelWrite != nil {
-		d.LastChannelWrite = rec.LastChannelWrite.UTC()
-		d.NoHookSinceWake = noHookSinceWake(sp, d.Hooks, *rec.ChannelWrites, d.LastChannelWrite, time.Now())
-	}
-	return d, true
-}
-
-// ScanSkipOnDisk is, at a shell, the state directory the stored-mail scan skips ("" when it does not): the scan is not
-// done (the list has no "scanned" line) and this process cannot write the directory, which is what makes serve skip it.
-// It is derived, not read from a record, because the record is kept in the very directory that is not writable.
-func ScanSkipOnDisk(sp spool.Spool) string {
-	if sp.Dir == "" || readSeqList(filepath.Join(sp.Dir, malformedSeqsFile)).Done || !delivery.SpoolFolderUnwritable(sp.Dir) {
-		return ""
-	}
-	return sp.Dir
-}
-
-// liveRecord is the record of a serve of this machine that still exists.
-func liveRecord(sp spool.Spool) (HookRecord, bool) {
-	b, found := sp.HookState()
-	if !found {
-		return HookRecord{}, false
-	}
-	var rec HookRecord
-	if json.Unmarshal(b, &rec) != nil || rec.PID == "" {
-		return HookRecord{}, false
-	}
-	if host, _ := os.Hostname(); rec.Host != host || holderGone(rec.PID, rec.Start) {
-		return HookRecord{}, false
-	}
-	return rec, true
+	sp, _, bound, _ := e.delivery.hl.Binding()
+	return bound && delivery.NoHookSinceWake(sp, e.HookState(), writes, last, time.Now())
 }

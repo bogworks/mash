@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/testenv"
@@ -159,7 +160,7 @@ func shellOf(t *testing.T, w *world, extra map[string]string) (reasonCode, sessi
 
 func hooksRecord(t *testing.T, sp spool.Spool, host, pid, hooks string) {
 	t.Helper()
-	b, _ := json.Marshal(endpoint.HookRecord{Hooks: hooks, Since: time.Now().Add(-time.Hour), Host: host, PID: pid, At: time.Now()})
+	b, _ := json.Marshal(delivery.HookRecord{Hooks: hooks, Since: time.Now().Add(-time.Hour), Host: host, PID: pid, At: time.Now()})
 	if err := sp.NoteHookState(b); err != nil {
 		t.Fatal(err)
 	}

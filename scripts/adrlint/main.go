@@ -76,7 +76,10 @@ const (
 // protected are the paths where "Decision: none" needs a reviewer's decision-confirmed label. A trailing slash is a
 // directory prefix; anything else is one file. They are the decision-bearing code: the SAP wire, the store, permissions,
 // config, the endpoint, the plugin, the MCP server (ADR 0023), the host adapter seam (ADR 0032), the spool (ADR 0025), the
-// render compatibility contract (ADR 0034), and the records themselves. The merge gate (.mergify.yml), the workflows
+// render compatibility contract (ADR 0034), and the records themselves. So are the delivery package (ADR 0302), the
+// process liveness check that decides whether a name's holder is gone (internal/proc) and the message identity the core
+// and the spool share (internal/msgref), both code of the core in packages of their own, and the public Go package
+// (internal/mash, ADR 0300), whose names other programs will build on. The merge gate (.mergify.yml), the workflows
 // (.github/workflows/), composite actions (.github/actions/), this linter's own source (scripts/adrlint/), the release
 // tests (internal/release/: mergify_test.go and the workflow tests run from the pull request's head and assert the gate's
 // shape) and the settings record (docs/branch-protection.md) are in too: they decide what may merge or say how it is
