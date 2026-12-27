@@ -1973,7 +1973,7 @@
      },
      {
       "name": "reissue",
-      "description": "Give an endpoint new credentials and cancel the old ones.",
+      "description": "Give an endpoint new credentials and cancel the old ones. Mail it sent that is not read yet will be refused: let the receivers read it first.",
       "arguments": [
        {
         "name": "address",
@@ -2050,7 +2050,7 @@
         "value": [
          {
           "case": "Reissued",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file: acme.demo.bob.join",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500",
@@ -2058,22 +2058,22 @@
          },
          {
           "case": "Reissued, installed here",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.\nMail it sent that is not read yet will be refused: send that once more.",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500",
-          "note": "Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
+          "note": "With --dry-run, for a key that would change, after the Would line: 'Mail acme.demo.bob sent that is not read yet would be refused.' and 'Let the receivers read it first.' (ADR 0319). Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
          },
          {
           "case": "With --detail",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2500"
          },
          {
           "case": "With proof lines",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
           "stream": "stdout",
           "exit": 0,
           "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them.",
@@ -2123,7 +2123,7 @@
          },
          {
           "case": "A server still accepts an earlier key",
-          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nMail it sent that is not read yet will be refused: send that once more.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",

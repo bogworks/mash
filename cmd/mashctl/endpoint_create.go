@@ -561,6 +561,10 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		return
 	case res.planned:
 		fmt.Fprintln(w, headNameOwner("Would reissue credentials for", t))
+		if res.rotated { // ADR 0319: what the key signed and nobody has read yet is refused after this
+			fmt.Fprintln(w, cliframe.Fold("Mail "+name+" sent that is not read yet would be refused."))
+			fmt.Fprintln(w, "Let the receivers read it first.")
+		}
 		if res.cancelledAgain > 0 {
 			fmt.Fprintln(w, reissueAgain("Would cancel", res.cancelledAgain, name, "accepts"))
 		}
@@ -581,6 +585,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		if res.rotated {
 			fmt.Fprintln(w, reissueNextLine(name, t.join, !t.makeKey, t.outPath))
 		}
+	}
+	if verb == "reissue" && res.rotated { // ADR 0319
+		fmt.Fprintln(w, "Mail it sent that is not read yet will be refused: send that once more.")
 	}
 	var rows []cliframe.Row
 	if t.join {

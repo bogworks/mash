@@ -55,6 +55,8 @@ type Presentation struct {
 	Name, Owner           string
 	Event                 string // the Trigger's event, for hosts that echo it
 	BatchMsgs, BatchBytes int
+	// Notice is mash's own text to show after the mail, "" for none. It counts towards the host's limit.
+	Notice string
 }
 
 // Select returns the adapter for a host name: "" or "claude" is Claude Code.
