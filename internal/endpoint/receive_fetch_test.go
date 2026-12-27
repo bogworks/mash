@@ -380,3 +380,26 @@ func TestReceiveFetchAside(t *testing.T) {
 		})
 	}
 }
+
+// The mailbox is full with copies of a confirmed mail: Fetch drops them, which makes room, and returns what was behind.
+func TestReceiveFetchCopiesFillTheLimit(t *testing.T) {
+	g := newRig(t, 0)
+	g.limit(2)
+	subj := taddr("a").MailSubject()
+	h, err := identity(t, g.f.creds["b"]).Sign(subj, []byte("thrice"), tkey("b"), time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := g.f.e.ConnAs(t, g.f.creds["b"], tkey("b"))
+	for range 3 {
+		publishRaw(t, nc, subj, h.Encode(), "thrice")
+	}
+	g.send("new")
+	p := g.hold()
+	g.confirm(p, g.next(p, 1))
+	g.waiting(p, 2)
+	got, err := p.r.Fetch(ctxFor(t, 15*time.Second), 10)
+	if err != nil || len(got) != 1 || got[0].Mail.Seq != 4 {
+		t.Fatalf("Fetch: %d mails, %v; want the new one\nlog:\n%s", len(got), err, p.log)
+	}
+}
