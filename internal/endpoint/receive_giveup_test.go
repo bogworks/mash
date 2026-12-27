@@ -53,6 +53,14 @@ func TestReceiveGiveUpAfterDropName(t *testing.T) {
 				if then == "dropped" {
 					held.release()
 					<-gaveUp
+					if p.ep.leaseGone.Load() {
+						t.Error("the name that was given back counts as lost")
+					}
+					select {
+					case err := <-p.ep.leaseLost:
+						t.Errorf("reported: %v", err)
+					default:
+					}
 					return
 				}
 				p = g.take(p)

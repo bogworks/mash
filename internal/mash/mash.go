@@ -93,6 +93,9 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
 // "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost, Close
 // this Endpoint and Open a new one.
+//
+// Where an older mash serve ran on this address, start the new mash serve once before a program holds the name.
+// Otherwise mash read and mash inbox can show mail that the program refused.
 func (e *Endpoint) Hold(ctx context.Context) error { return e.hold(ctx) }
 
 // Close gives the name back and disconnects. Mail that was not confirmed stays in the mailbox.
@@ -166,7 +169,8 @@ type Signed struct {
 // once; then Receive waits, and Fetch returns none, until one is confirmed.
 func (e *Endpoint) Receive(ctx context.Context) (*Mail, error) { return e.receive(ctx) }
 
-// Fetch returns up to max mails that are waiting now, oldest first, and none when there are none. It needs Hold. Mail
+// Fetch returns up to max mails that are waiting now, and none when there are none. It needs Hold. They are oldest
+// first within one call; a mail that is being sent again can come in a later call than a newer one. Mail
 // that a program held when it was killed can take 30 seconds to be waiting again. A context without a deadline gets the
 // configuration's call_timeout, or 15 seconds. After an error no mail was taken, and unless the name or the Endpoint is
 // gone it can be called again.
@@ -180,6 +184,10 @@ func (e *Endpoint) Fetch(ctx context.Context, max int) ([]*Mail, error) { return
 //
 // While the connection is down it goes on trying. When it gives up, the confirm may still arrive later. A context
 // without a deadline gets the configuration's call_timeout, or 15 seconds.
+//
+// When the mailbox is deleted and made anew while the program holds the name, the old mail is given up and the program
+// gets ErrNameHeld, within about a minute. A Confirm of an old mail before that can confirm a new one, which is then
+// not handed out.
 func (e *Endpoint) Confirm(ctx context.Context, m *Mail) error { return e.confirm(ctx, m) }
 
 // SendOptions are the parts of a mail beside its text. The zero value is a task.

@@ -117,7 +117,8 @@ func TestSeenSetOtherStoreTime(t *testing.T) {
 		t.Error("the delivery shown is not known")
 	}
 	s.forget(mail("u\x00one", at.Add(time.Hour))) // not the one shown: it stays
-	if _, ok := s.seqs[msgref.Ref{Seq: 1}]; !ok || !s.dup(mail("u\x00one", at)) {
+	ref := msgref.Ref{Seq: 1}
+	if _, ok := s.seqs[ref]; !ok || s.m["u\x00one"].ref != ref || len(s.m["u\x00one"].tss) != 1 {
 		t.Error("forget took a delivery that was not shown")
 	}
 }

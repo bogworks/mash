@@ -40,11 +40,13 @@ func TestReceiveFetchPartialThenEnded(t *testing.T) {
 				defer p.r.mu.Unlock()
 				return len(p.r.list) == n && len(p.r.waiting) == 0
 			}, nil)
+			var next program
 			if how == "Stop" {
 				p.r.Stop()
 			} else {
 				g.freeName()
-				if err := g.open(g.line.url()).ep.TakeName(ctxFor(t, 10*time.Second)); err != nil {
+				next = g.open(g.line.url())
+				if err := next.ep.TakeName(ctxFor(t, 10*time.Second)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -54,6 +56,24 @@ func TestReceiveFetchPartialThenEnded(t *testing.T) {
 			}
 			if how == "name lost" {
 				wantLost(t, "Fetch", err)
+				r, err := next.ep.StartReceiving(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(r.Stop)
+				next.r = r
+			} else {
+				p.ep.Close()
+				next = g.hold()
+			}
+			// Handed back, so here long before the server's 30 s are over.
+			again, back := ctxFor(t, 10*time.Second), 0
+			for back < n {
+				got, err := next.r.Fetch(again, n)
+				if err != nil {
+					t.Fatalf("the next holder got %d of %d: %v", back, n, err)
+				}
+				back += len(got)
 			}
 		})
 	}

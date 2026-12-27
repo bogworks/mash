@@ -423,7 +423,12 @@ func TestReceive(t *testing.T) {
 		m := g.next(p, g.send("one"))
 		g.reconnect(p, func() { time.Sleep(1500 * time.Millisecond) })
 		untilWithin(t, 5*time.Second, "sent again", func() bool { return g.info().NumRedelivered == 1 }, nil)
-		g.nothing(p, 500*time.Millisecond)
+		untilWithin(t, 5*time.Second, "the newest delivery kept", func() bool {
+			p.r.mu.Lock()
+			defer p.r.mu.Unlock()
+			md, err := m.en.msg.Metadata()
+			return err == nil && md.NumDelivered == 2
+		}, nil)
 		g.confirm(p, m)
 		g.wantUnconfirmed(0)
 	})
@@ -781,9 +786,11 @@ func TestReceiveStuckLog(t *testing.T) {
 			if m == nil || next(s2) == nil {
 				return
 			}
-			ctx := ctxFor(t, time.Second)
-			if err := p.r.Confirm(ctx, m); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("Confirm: %v", err)
+			if err := p.r.Confirm(ctxFor(t, time.Second), m); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("Confirm with no answer from the server: %v", err)
+			}
+			if got, err := p.r.Fetch(ctxFor(t, time.Second), 1); len(got) != 0 || err == nil {
+				t.Errorf("Fetch: %d mails, %v; want the consumer missed", len(got), err)
 			}
 			if _, err := p.r.Next(ctxFor(t, time.Second)); !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("Next: %v", err)

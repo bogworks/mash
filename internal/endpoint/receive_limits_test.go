@@ -1,0 +1,263 @@
+package endpoint
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/store"
+)
+
+func (g *rig) waiting(p program, n int) {
+	g.t.Helper()
+	untilWithin(g.t, 15*time.Second, "mail waiting", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.waiting) == n
+	}, nil)
+}
+
+// keepNewest has the mailbox drop all but its n newest mails, as a full one does.
+func (g *rig) keepNewest(n int64) {
+	g.t.Helper()
+	st, err := g.js.Stream(context.Background(), taddr("a").InboxStream())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cfg := st.CachedInfo().Config
+	cfg.MaxMsgs = n
+	if _, err := g.js.UpdateStream(context.Background(), cfg); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// No more is handed out than the server leaves unconfirmed, also after the mailbox dropped an unconfirmed mail.
+func TestReceiveNoMoreThanTheLimit(t *testing.T) {
+	g := newRig(t, 0)
+	cfg := g.info().Config
+	cfg.MaxAckPending = 2
+	if _, err := g.js.UpdateConsumer(context.Background(), taddr("a").InboxStream(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		g.send("mail")
+	}
+	p := g.hold()
+	g.next(p, 1)
+	second := g.next(p, 2)
+	g.keepNewest(2)
+	g.waiting(p, 1) // the server sends another
+	g.nothing(p, 500*time.Millisecond)
+	if got, err := p.r.Fetch(ctxFor(t, 10*time.Second), 10); err != nil || len(got) != 0 {
+		t.Fatalf("Fetch at the limit: %d mails, %v", len(got), err)
+	}
+	g.confirm(p, second)
+	g.next(p, 3)
+}
+
+// A mail that the mailbox dropped does not stand for one still on its way.
+func TestReceiveFetchDroppedUnconfirmed(t *testing.T) {
+	g := newRig(t, 0)
+	g.send("gone")
+	g.send("late")
+	c, err := g.js.Consumer(context.Background(), taddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Duration{300 * time.Millisecond, 3 * time.Second} {
+		m, err := c.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.NakWithDelay(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := g.hold()
+	g.next(p, 1)
+	g.keepNewest(1)
+	got, err := p.r.Fetch(ctxFor(t, 15*time.Second), 10)
+	if err != nil || len(got) != 1 || string(got[0].Mail.Body) != "late" {
+		t.Fatalf("Fetch: %d mails, %v; want the one on its way", len(got), err)
+	}
+}
+
+// A refusal that is finished after the receiver has ended is not acknowledged.
+func TestReceiveNoRefusalAckAfterTheEnd(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.open(g.line.url())
+	l := &stuckLog{free: make(chan struct{})}
+	p.ep.log.SetOutput(l)
+	p = g.take(p)
+	release := sync.OnceFunc(func() { close(l.free) })
+	t.Cleanup(release) // first of the cleanups
+	var acks, naks atomic.Int32
+	tap := g.f.e.Conn(t, g.f.e.AdminCreds)
+	if _, err := tap.Subscribe("$JS.ACK.>", func(m *nats.Msg) {
+		switch s := string(m.Data); {
+		case s == "" || s == "+ACK":
+			acks.Add(1)
+		case strings.HasPrefix(s, "-NAK"):
+			naks.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tap.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	l.blocked.Store(true) // the line about the refusal blocks, and its ack comes after it
+	publishRaw(t, g.f.e.ConnAs(t, g.f.creds["b"], tkey("b")), taddr("a").MailSubject(), "", "unsigned")
+	untilWithin(t, 10*time.Second, "the refusal held", func() bool { return l.stuck.Load() > 0 }, nil)
+	p.r.finish(errReceiverStopped)
+	release()
+	untilWithin(t, 10*time.Second, "an answer to the server", func() bool { return acks.Load()+naks.Load() > 0 }, nil)
+	if a := acks.Load(); a != 0 {
+		t.Fatalf("%d acknowledgements, want the mail handed back", a)
+	}
+}
+
+// infoCount counts the questions about the consumer.
+type infoCount struct {
+	jetstream.Consumer
+	n *atomic.Int32
+}
+
+func (c infoCount) Info(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+	c.n.Add(1)
+	return c.Consumer.Info(ctx)
+}
+
+// A confirmed mail leaves the list once what was sent before has arrived, also with newer deliveries on their way, and
+// without another question to the server.
+func TestReceiveDoneLeavesByItself(t *testing.T) {
+	setVar(t, &receiveTidy, time.Hour) // the test tidies itself
+	setVar(t, &receiveRetry, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	setTop := func(n uint64) {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		p.r.top = n
+	}
+	g.confirm(p, g.next(p, g.send("one")))
+	first := g.info().Delivered.Consumer
+	setTop(first - 1) // the last delivery has not arrived
+	p.r.dropDone()
+	if n := g.listed(p); n != 1 {
+		t.Fatalf("%d on the list while a delivery is on its way", n)
+	}
+	second := g.next(p, g.send("two"))
+	g.confirm(p, second)
+	setTop(first) // the one of "one" has arrived, that of "two" has not
+	p.r.dropDone()
+	p.r.mu.Lock()
+	_, kept := p.r.list[second.Mail.Seq]
+	n := len(p.r.list)
+	p.r.mu.Unlock()
+	if n != 1 || !kept {
+		t.Fatalf("%d on the list, the newer one among them: %v", n, kept)
+	}
+	var asked atomic.Int32
+	p.r.cons = infoCount{p.r.cons, &asked}
+	p.r.dropDone()
+	setTop(first + 1)
+	p.r.dropDone()
+	if n, q := g.listed(p), asked.Load(); n != 0 || q != 0 {
+		t.Fatalf("%d on the list after %d questions, want 0 and 0", n, q)
+	}
+}
+
+// A mail put back twice waits once.
+func TestReceivePutBackTwice(t *testing.T) {
+	g := newRig(t, 0)
+	p := g.hold()
+	seq := g.send("one")
+	m := g.next(p, seq)
+	p.r.PutBack(m)
+	p.r.PutBack(m)
+	m = g.next(p, seq)
+	g.nothing(p, 300*time.Millisecond)
+	g.wantUnconfirmed(1)
+	g.confirm(p, m)
+}
+
+// The mailbox is gone after a reconnect: said once.
+func TestReceiveMailboxGone(t *testing.T) {
+	setVar(t, &receiveRetry, 100*time.Millisecond)
+	g := newRig(t, 0)
+	p := g.hold()
+	g.confirm(p, g.next(p, g.send("one")))
+	g.reconnect(p, func() {
+		if err := g.js.DeleteStream(context.Background(), taddr("a").InboxStream()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const line = "the inbox cannot be read; tried again"
+	untilWithin(t, 10*time.Second, "told", func() bool { return strings.Contains(p.log.String(), line) }, p.log.String)
+	time.Sleep(500 * time.Millisecond) // several tries: nothing to wait for
+	if n := strings.Count(p.log.String(), line); n != 1 {
+		t.Fatalf("told %d times:\n%s", n, p.log)
+	}
+}
+
+// No Confirm goes out once the receiver gives up, also while the mail is being handed back.
+func TestReceiveNoConfirmWhileGivingUp(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, time.Hour)
+	setVar(t, &receiveTidy, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
+	g := newRig(t, 0)
+	p := g.hold()
+	m := g.next(p, g.send("one"))
+	held := newHeldAt(t)
+	p.r.mu.Lock()
+	p.r.list[0] = &receiveEntry{msg: stuckNak{h: held}} // handed back first: m is not yet when the handing back is held
+	p.r.mu.Unlock()
+	gaveUp := held.start(t, func() error { p.r.giveUp(); return nil })
+	wantLost(t, "Confirm", p.r.Confirm(ctxFor(t, 10*time.Second), m))
+	g.wantUnconfirmed(1)
+	held.release()
+	<-gaveUp
+}
+
+// The mailbox is made anew while so much mail waits that nothing is asked of the server: the receiver gives up, and the
+// new mail with the number of an old one is not acknowledged.
+func TestReceiveMadeAnewWithMailWaiting(t *testing.T) {
+	setVar(t, &receiveWorking, time.Hour)
+	setVar(t, &receiveRetry, time.Hour)
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	for range pullMessages + 1 {
+		g.send("old")
+	}
+	p := g.hold()
+	g.waiting(p, pullMessages)
+	old := g.next(p, 1)
+	ctx := context.Background()
+	stream := taddr("a").InboxStream()
+	st, err := g.js.Stream(ctx, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scfg, ccfg := st.CachedInfo().Config, g.info().Config
+	if err := g.js.DeleteStream(ctx, stream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.js.CreateStream(ctx, scfg); err != nil {
+		t.Fatal(err)
+	}
+	g.createConsumer(ccfg)
+	if seq := g.send("new"); seq != 1 {
+		t.Fatalf("the new mail is #%d, want #1", seq)
+	}
+	untilWithin(t, 10*time.Second, "the name given back", func() bool { return p.ep.leaseGone.Load() }, p.log.String)
+	wantLost(t, "Confirm", p.r.Confirm(ctxFor(t, 10*time.Second), old))
+	g.wantUnconfirmed(1)
+}
