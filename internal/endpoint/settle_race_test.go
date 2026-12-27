@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -20,7 +21,7 @@ func TestSettleDoesNotRingAnUrgentMessageTheHookJustDrained(t *testing.T) {
 	var stage atomic.Int32 // 0 idle, 1 pre-drain the fyi in this pass, 2 drain the urgent in the pass after, 3 done
 	var sp spool.Spool
 	var fyiSeq, urgentSeq uint64
-	testSettleSeam = func() {
+	delivery.TestSettleSeam = func() {
 		switch stage.Load() {
 		case 1:
 			if err := sp.Drained(spool.Ref{Seq: fyiSeq}); err != nil {
@@ -34,7 +35,7 @@ func TestSettleDoesNotRingAnUrgentMessageTheHookJustDrained(t *testing.T) {
 			stage.Store(3)
 		}
 	}
-	t.Cleanup(func() { testSettleSeam = nil }) // registered before the endpoint's, so it runs after the endpoint stops
+	t.Cleanup(func() { delivery.TestSettleSeam = nil }) // registered before the endpoint's, so it runs after the endpoint stops
 
 	fakeStreamBytes(t, 0, 1<<40, nil)
 	f := newFixture(t, "a", "b")

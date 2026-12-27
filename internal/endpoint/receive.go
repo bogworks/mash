@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/credswap"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -65,15 +66,15 @@ type Received struct {
 // receiveEntry is one stream sequence on the list. It waits, is with the program, or is done: confirmed, or dropped as
 // a copy. A done one holds no message.
 type receiveEntry struct {
-	msg  jetstream.Msg // the newest delivery, until done
-	p    pending       // the mail, until done
-	at   time.Time     // when the stream stored it
+	msg  jetstream.Msg    // the newest delivery, until done
+	p    delivery.Pending // the mail, until done
+	at   time.Time        // when the stream stored it
 	done bool
 	// after is, for a done one, the consumer sequence by which every delivery of it has arrived; 0: not known.
 	after uint64
 	// unnoted is set, for a done one, while it is a copy whose drop is not noted: no delivery of it is confirmed.
 	// dropping: a try to note it is under way. tries counts those that failed.
-	unnoted  *pending
+	unnoted  *delivery.Pending
 	dropping bool
 	tries    uint64
 }
@@ -656,13 +657,13 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 				done = false // a copy that is not to be confirmed yet
 				if !en.dropping {
 					p := *en.unnoted
-					p.msg = m
+					p.Msg = m
 					r.dropCopyLocked(en, p)
 				}
 			}
 			r.mu.Unlock()
 			if done {
-				r.ackDone(pending{}, m)
+				r.ackDone(delivery.Pending{}, m)
 			}
 			return false
 		}
@@ -696,10 +697,10 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		}
 		return false
 	}
-	p.msg = m // not jm, which is for the judging only
-	delete(r.unchecked, p.mail.Seq)
-	if r.aside[p.mail.Seq] {
-		delete(r.aside, p.mail.Seq) // counted already
+	p.Msg = m // not jm, which is for the judging only
+	delete(r.unchecked, p.Mail.Seq)
+	if r.aside[p.Mail.Seq] {
+		delete(r.aside, p.Mail.Seq) // counted already
 	} else {
 		r.judged++
 	}
@@ -707,8 +708,8 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		_ = m.Nak()
 		return false
 	}
-	en := &receiveEntry{msg: m, p: p, at: p.mail.At}
-	r.list[p.mail.Seq] = en
+	en := &receiveEntry{msg: m, p: p, at: p.Mail.At}
+	r.list[p.Mail.Seq] = en
 	r.waitLocked(en)
 	r.open++
 	return true
@@ -763,7 +764,7 @@ func (r *Receiver) nameHeld(ctx context.Context) bool {
 }
 
 // ackDone acknowledges a delivery of mail that is done with, unless r has ended or its lease is no longer the one held.
-func (r *Receiver) ackDone(p pending, m interface{ Ack() error }) {
+func (r *Receiver) ackDone(p delivery.Pending, m interface{ Ack() error }) {
 	if r.e.mayAck(p) && r.current() {
 		_ = m.Ack()
 	}
@@ -819,19 +820,19 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 		p := en.p
 		if r.seen.dup(p) { // the first is with the program or confirmed by it
 			r.seen.leave(p)
-			en.done, en.msg, en.p = true, nil, pending{}
+			en.done, en.msg, en.p = true, nil, delivery.Pending{}
 			r.open--
 			r.settled++
 			if !r.e.noRecords {
-				en.unnoted = &pending{mail: render.Mail{Seq: p.mail.Seq, From: p.mail.From}}
+				en.unnoted = &delivery.Pending{Mail: render.Mail{Seq: p.Mail.Seq, From: p.Mail.From}}
 			}
 			r.dropCopyLocked(en, p)
 			r.mu.Unlock()
 			continue
 		}
-		r.seen.mark(p)
-		m = &Received{Mail: p.mail, Subject: en.msg.Subject(), Sender: en.msg.Headers().Get(sap.HeaderName), r: r, en: en}
-		if user, nonce, ok := strings.Cut(p.key, "\x00"); ok {
+		r.seen.Mark(p)
+		m = &Received{Mail: p.Mail, Subject: en.msg.Subject(), Sender: en.msg.Headers().Get(sap.HeaderName), r: r, en: en}
+		if user, nonce, ok := strings.Cut(p.Key, "\x00"); ok {
 			m.PublicKey, m.Nonce = user, nonce
 		}
 		r.mu.Unlock()
@@ -842,31 +843,31 @@ func (r *Receiver) take(ctx context.Context) (m *Received, blocked bool, err err
 // dropCopyLocked drops the copy p beside the caller, who does not wait for a log that blocks: the log line first, then
 // the ack. A copy whose drop cannot be noted is handed back, to be tried again, and is aside until then.
 // If the program starts again before it is noted, the copy is handed out: twice rather than never, as serve does it.
-func (r *Receiver) dropCopyLocked(en *receiveEntry, p pending) {
+func (r *Receiver) dropCopyLocked(en *receiveEntry, p delivery.Pending) {
 	en.dropping = true
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()
-		err := r.e.Drop(p.mail.Seq, p.mail.From, "a copy of a message already handed out")
+		err := r.e.Drop(p.Mail.Seq, p.Mail.From, "a copy of a message already handed out")
 		r.mu.Lock()
 		en.dropping = false
 		if err != nil {
-			r.aside[p.mail.Seq] = true // the server still counts it
+			r.aside[p.Mail.Seq] = true // the server still counts it
 			en.tries++
 			wait := unreadRetryDelay(en.tries)
 			r.wakeLocked()
 			r.mu.Unlock()
-			_ = p.msg.NakWithDelay(wait)
+			_ = p.Msg.NakWithDelay(wait)
 			return
 		}
 		en.unnoted = nil
-		if r.aside[p.mail.Seq] {
-			delete(r.aside, p.mail.Seq) // before the server can have the ack, as in judgedMsg.ack
+		if r.aside[p.Mail.Seq] {
+			delete(r.aside, p.Mail.Seq) // before the server can have the ack, as in judgedMsg.ack
 			r.settled++
 			r.wakeLocked()
 		}
 		r.mu.Unlock()
-		r.ackDone(p, p.msg)
+		r.ackDone(p, p.Msg)
 	}()
 }
 
@@ -910,7 +911,7 @@ func (r *Receiver) PutBack(m *Received) {
 	if !r.Gave(m) || m.en.done || r.failedLocked() != nil || slices.Contains(r.waiting, m.en) {
 		return
 	}
-	r.seen.forget(m.en.p)
+	r.seen.Forget(m.en.p)
 	r.waitLocked(m.en)
 	if r.pull != nil {
 		r.pull.Taken(-1) // it counts as open again; a later loop counts what waits when it starts
@@ -920,8 +921,8 @@ func (r *Receiver) PutBack(m *Received) {
 
 // waitLocked puts en among the waiting mail, oldest first.
 func (r *Receiver) waitLocked(en *receiveEntry) {
-	i, _ := slices.BinarySearchFunc(r.waiting, en.p.mail.Seq,
-		func(w *receiveEntry, seq uint64) int { return cmp.Compare(w.p.mail.Seq, seq) })
+	i, _ := slices.BinarySearchFunc(r.waiting, en.p.Mail.Seq,
+		func(w *receiveEntry, seq uint64) int { return cmp.Compare(w.p.Mail.Seq, seq) })
 	r.waiting = slices.Insert(r.waiting, i, en)
 }
 
@@ -1138,7 +1139,7 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 	r.settled++
 	r.settling--
 	if err == nil && !en.done {
-		en.done, en.msg, en.p = true, nil, pending{}
+		en.done, en.msg, en.p = true, nil, delivery.Pending{}
 		r.open = max(r.open-1, 0)
 	}
 	r.wakeLocked()
@@ -1295,7 +1296,7 @@ func (r *Receiver) look(again []uint64, after uint64) {
 	scan := func(start, last uint64) (scanned uint64, on bool) {
 		scanned, err := e.scanCredentials(ctx, s, start, last, incomplete,
 			func(raw *jetstream.RawStreamMsg) (bool, error) {
-				if !e.mayAck(pending{}) {
+				if !e.mayAck(delivery.Pending{}) {
 					return true, errNameNotHeld
 				}
 				taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
@@ -1349,7 +1350,7 @@ func (r *Receiver) stillWorking() {
 		}
 	}
 	r.mu.Unlock()
-	if len(msgs) == 0 || !r.e.mayAck(pending{}) {
+	if len(msgs) == 0 || !r.e.mayAck(delivery.Pending{}) {
 		return
 	}
 	for _, m := range msgs {

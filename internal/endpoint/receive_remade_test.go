@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/msgref"
 	"github.com/bogworks/mash/internal/render"
 )
@@ -119,17 +120,17 @@ func TestReceiveOtherStoreTime(t *testing.T) {
 func TestSeenSetOtherStoreTime(t *testing.T) {
 	s := newSeenSet(time.Minute)
 	at := time.Now()
-	mail := func(key string, at time.Time) pending {
-		return pending{mail: render.Mail{Seq: 1, At: at}, key: key, ts: key}
+	mail := func(key string, at time.Time) delivery.Pending {
+		return delivery.Pending{Mail: render.Mail{Seq: 1, At: at}, Key: key, Ts: key}
 	}
-	s.mark(mail("u\x00one", at))
+	s.Mark(mail("u\x00one", at))
 	if other := mail("u\x00two", at.Add(time.Second)); s.dup(other) || s.shownSeq(other) {
 		t.Error("another store time and nonce is taken for the mail shown")
 	}
 	if same := mail("u\x00one", at); !s.dup(same) || !s.shownSeq(same) {
 		t.Error("the delivery shown is not known")
 	}
-	s.forget(mail("u\x00one", at.Add(time.Hour))) // not the one shown: it stays
+	s.Forget(mail("u\x00one", at.Add(time.Hour))) // not the one shown: it stays
 	ref := msgref.Ref{Seq: 1}
 	if _, ok := s.seqs[ref]; !ok || s.m["u\x00one"].ref != ref || len(s.m["u\x00one"].tss) != 1 {
 		t.Error("forget took a delivery that was not shown")

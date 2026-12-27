@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -36,9 +37,9 @@ func (f *fixture) runSpooledClaudeFromStart(t *testing.T, name string) (*Endpoin
 // has run is spooled and held unacked: no channel event carries its body, the wake (at once, before any hook) is the summary line alone, and
 // the ack waits for the drain.
 func TestSpoolFromStartClaudeHoldsMailSentBeforeAnyHook(t *testing.T) {
-	oi := IdleWake
-	IdleWake = 30 * time.Second // well past the test's own run time (about 2 s, more on a slow runner) and past waitFor
-	t.Cleanup(func() { IdleWake = oi })
+	oi := delivery.IdleWake
+	delivery.IdleWake = 30 * time.Second // well past the test's own run time (about 2 s, more on a slow runner) and past waitFor
+	t.Cleanup(func() { delivery.IdleWake = oi })
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a") // sp.Touch is never called
 	if _, err := f.client(t, "b").SendWith(context.Background(), tdot("a"), "startup body", SendOptions{Kind: kind.Question}); err != nil {
@@ -46,7 +47,7 @@ func TestSpoolFromStartClaudeHoldsMailSentBeforeAnyHook(t *testing.T) {
 	}
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
 	for i := 0; i < 3; i++ {
-		time.Sleep(SpoolCheck)
+		time.Sleep(delivery.SpoolCheck)
 		if n := unread(t, a); n != 1 {
 			t.Fatalf("unread %d, want 1: nothing is acked before a hook shows it", n)
 		}
@@ -55,7 +56,7 @@ func TestSpoolFromStartClaudeHoldsMailSentBeforeAnyHook(t *testing.T) {
 	if got[0] != "1 message from "+tdot("b")+" (question)" || strings.Contains(got[0], "startup body") {
 		t.Fatalf("the wake %q, want the summary line alone", got[0])
 	}
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if n := unread(t, a); n != 1 {
 		t.Fatalf("unread %d after the wake, want 1 (a wake is not a receipt)", n)
 	}

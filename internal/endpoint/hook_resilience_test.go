@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
@@ -81,17 +82,17 @@ func TestAckKeepsTheTombstoneUntilConfirmed(t *testing.T) {
 	if err := sp.Init(); err != nil {
 		t.Fatal(err)
 	}
-	e := &Endpoint{delivery: deliveryState{spool: &sp}, log: log.New(io.Discard, "", 0)}
+	e := &Endpoint{delivery: delivery.DeliveryState{Spool: &sp}, log: log.New(io.Discard, "", 0)}
 	if err := sp.Drained(spool.Ref{Seq: 7}); err != nil {
 		t.Fatal(err)
 	}
 	m := &ackFake{fail: true}
-	e.ack(pending{mail: render.Mail{Seq: 7}, msg: m})
+	e.holding().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
 	if !sp.IsDrained(spool.Ref{Seq: 7}) {
 		t.Fatalf("tombstone removed though the ack was not confirmed (acks=%d doubles=%d)", m.acks, m.doubles)
 	}
 	m.fail = false
-	e.ack(pending{mail: render.Mail{Seq: 7}, msg: m})
+	e.holding().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
 	if sp.IsDrained(spool.Ref{Seq: 7}) {
 		t.Fatal("tombstone kept after a confirmed ack")
 	}
@@ -124,7 +125,7 @@ func TestHookAckLostToANatsRestartIsRedeliveredAndAcked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(4 * SpoolCheck) // serve tries to ack
+	time.Sleep(4 * delivery.SpoolCheck) // serve tries to ack
 	f.e.Restart(t)
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		c, err := ajs.Consumer(context.Background(), taddr("a").InboxStream(), store.Consumer)
@@ -139,7 +140,7 @@ func TestHookAckLostToANatsRestartIsRedeliveredAndAcked(t *testing.T) {
 	}
 	// The ack may have been applied after the restart with only its confirmation lost, leaving a harmless tombstone
 	// no redelivery will clear; what matters is the message is acked and never spooled or shown again.
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	if w := waiting(t, sp); len(w) != 0 {
 		t.Fatalf("spooled again: %+v", w)
 	}
@@ -151,9 +152,9 @@ func TestHookAckLostToANatsRestartIsRedeliveredAndAcked(t *testing.T) {
 // Review item 3: held mail no hook shows wakes the session again, with backoff: 2x IdleWake after the previous wake,
 // then 4x, and so on; a drain resets it.
 func TestHookReWakesWithBackoff(t *testing.T) {
-	oi, oc := IdleWake, SpoolCheck
-	IdleWake, SpoolCheck = 200*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { IdleWake, SpoolCheck = oi, oc })
+	oi, oc := delivery.IdleWake, delivery.SpoolCheck
+	delivery.IdleWake, delivery.SpoolCheck = 200*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { delivery.IdleWake, delivery.SpoolCheck = oi, oc })
 	f := newFixture(t, "a", "b")
 	var mu sync.Mutex
 	var wakes []time.Time
@@ -179,7 +180,7 @@ func TestHookReWakesWithBackoff(t *testing.T) {
 	}
 	mu.Lock()
 	for i, want := range []time.Duration{2, 4, 8} { // gaps after the first wake: 2x, 4x, 8x IdleWake
-		gap, min := wakes[i+1].Sub(wakes[i]), want*IdleWake
+		gap, min := wakes[i+1].Sub(wakes[i]), want*delivery.IdleWake
 		if gap < min-30*time.Millisecond || gap >= 2*min { // never early; late up to the next doubling on a loaded runner (#2341)
 			t.Errorf("gap %d is %s, want about %s", i+1, gap, min)
 		}
@@ -190,9 +191,9 @@ func TestHookReWakesWithBackoff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(6 * SpoolCheck)
+	time.Sleep(6 * delivery.SpoolCheck)
 	n := count()
-	time.Sleep(3 * IdleWake)
+	time.Sleep(3 * delivery.IdleWake)
 	if count() != n {
 		t.Fatalf("woke after a drain with nothing held")
 	}
@@ -201,7 +202,7 @@ func TestHookReWakesWithBackoff(t *testing.T) {
 	}
 	until(t, "the next idle spell wakes again", func() bool { return count() == n+1 })
 	mu.Lock()
-	if gap := wakes[n].Sub(wakes[n-1]); gap < 3*IdleWake {
+	if gap := wakes[n].Sub(wakes[n-1]); gap < 3*delivery.IdleWake {
 		t.Errorf("gap to the next spell's wake %s", gap)
 	}
 	mu.Unlock()
@@ -216,11 +217,11 @@ func TestWakeBackoffDoublesToTheCap(t *testing.T) {
 		{45 * time.Second, []time.Duration{45 * time.Second, 90 * time.Second, 3 * time.Minute, 6 * time.Minute, 12 * time.Minute, 24 * time.Minute, 30 * time.Minute, 30 * time.Minute}},
 	} {
 		for i, want := range c.want {
-			if got := wakeBackoff(c.base, i); got != want {
+			if got := delivery.WakeBackoff(c.base, i); got != want {
 				t.Errorf("wakeBackoff(%s, %d) = %s, want %s", c.base, i, got, want)
 			}
 		}
-		if got := wakeBackoff(c.base, 99); got != 30*time.Minute {
+		if got := delivery.WakeBackoff(c.base, 99); got != 30*time.Minute {
 			t.Errorf("wakeBackoff(%s, 99) = %s", c.base, got)
 		}
 	}
@@ -384,7 +385,7 @@ func TestHookSpoolFileSelfHeals(t *testing.T) {
 				t.Fatal(err)
 			}
 			until(t, "acked", func() bool { return unread(t, a) == 0 })
-			time.Sleep(3 * SpoolCheck)
+			time.Sleep(3 * delivery.SpoolCheck)
 			if w := waiting(t, sp); len(w) != 0 {
 				t.Fatalf("a drained message came back: %+v", w)
 			}

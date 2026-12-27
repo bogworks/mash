@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -95,7 +96,7 @@ func TestEarlierServeAcksNothingAfterTakeover(t *testing.T) {
 	}
 	defer second.Close()
 	until(t, "the earlier serve drops its held mail", func() bool { return len(waiting(t, sp)) == 0 })
-	time.Sleep(3 * SpoolCheck)
+	time.Sleep(3 * delivery.SpoolCheck)
 	floor, pend, ackp := consumerState(t, second, "a")
 	if floor != 0 || pend+ackp != n {
 		t.Fatalf("ack floor %d, pending %d, ack pending %d: the earlier serve acked mail it never delivered", floor, pend, ackp)
@@ -123,8 +124,8 @@ func TestEarlierServeAcksNothingAfterTakeover(t *testing.T) {
 func TestMayAckFalseOnceOwnLeaseLost(t *testing.T) {
 	f := newFixture(t, "a")
 	ep, _ := f.run(t, "a")
-	p := pending{}
-	p.mail.Stream = ""
+	p := delivery.Pending{}
+	p.Mail.Stream = ""
 	if !ep.mayAck(p) {
 		t.Fatal("must ack while the lease is held")
 	}
@@ -140,9 +141,9 @@ var _ = spool.Spool{}
 func TestPutEntryOwnStreamRefusedOnceLeaseGone(t *testing.T) {
 	f := newFixture(t, "a")
 	ep, _ := f.run(t, "a")
-	p := pending{}
+	p := delivery.Pending{}
 	ep.leaseGone.Store(true)
-	if wrote, err := ep.putEntry(p); wrote || err != nil {
+	if wrote, err := ep.holding().PutEntry(p); wrote || err != nil {
 		t.Fatalf("wrote %v, err %v after the own lease was lost", wrote, err)
 	}
 }

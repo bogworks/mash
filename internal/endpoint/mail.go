@@ -207,20 +207,20 @@ func newSeenSet(window time.Duration) *seenSet {
 }
 
 // dup reports whether p repeats mail already recorded.
-func (s *seenSet) dup(p pending) bool {
-	if p.key == "" {
+func (s *seenSet) dup(p delivery.Pending) bool {
+	if p.Key == "" {
 		return false
 	}
 	if s.shown(p) {
 		return true
 	}
-	en, ok := s.m[p.key]
+	en, ok := s.m[p.Key]
 	if !ok {
 		return false
 	}
 	// near reports whether p was stored less than a window before or after at.
 	near := func(at time.Time) bool {
-		d := p.mail.At.Sub(at)
+		d := p.Mail.At.Sub(at)
 		return d < s.window && d > -s.window
 	}
 	if en.delivery(p) || near(en.at) {
@@ -232,31 +232,31 @@ func (s *seenSet) dup(p pending) bool {
 		}
 	}
 	// Past the window: the same signed timestamp is a copy of the signed bytes, a new one a genuine re-send.
-	_, copied := en.tss[p.ts]
+	_, copied := en.tss[p.Ts]
 	if !copied { // a copy is stored after what it is a copy of: an earlier one, or its own redelivery, was not shown yet
-		at, ok := en.left[p.ts]
-		copied = ok && p.mail.At.After(at)
+		at, ok := en.left[p.Ts]
+		copied = ok && p.Mail.At.After(at)
 	}
-	return p.ts != "" && copied
+	return p.Ts != "" && copied
 }
 
 // leave remembers the signed timestamp of p, which is dropped as a repeat, so that a later copy of it is known.
-func (s *seenSet) leave(p pending) {
-	if p.key == "" || p.ts == "" || s.shown(p) {
+func (s *seenSet) leave(p delivery.Pending) {
+	if p.Key == "" || p.Ts == "" || s.shown(p) {
 		return
 	}
-	en := s.m[p.key]
-	if _, ok := en.tss[p.ts]; ok {
+	en := s.m[p.Key]
+	if _, ok := en.tss[p.Ts]; ok {
 		return
 	}
 	if en.left == nil {
 		en.left = map[string]time.Time{}
 	}
-	if at, ok := en.left[p.ts]; !ok || p.mail.At.Before(at) {
-		en.left[p.ts] = p.mail.At
+	if at, ok := en.left[p.Ts]; !ok || p.Mail.At.Before(at) {
+		en.left[p.Ts] = p.Mail.At
 	}
 	trimSeen(en.left)
-	s.m[p.key] = en
+	s.m[p.Key] = en
 }
 
 // trimSeen takes the oldest by store time out of m until it holds seenPerKey.
@@ -274,41 +274,41 @@ func trimSeen(m map[string]time.Time) {
 }
 
 // shown reports whether the delivery p is listed among the sequences shown.
-func (s *seenSet) shown(p pending) bool {
-	at, ok := s.seqs[refOf(p.mail)]
-	return ok && at.Equal(p.mail.At)
+func (s *seenSet) shown(p delivery.Pending) bool {
+	at, ok := s.seqs[refOf(p.Mail)]
+	return ok && at.Equal(p.Mail.At)
 }
 
 // delivery reports whether p is the delivery en names.
-func (en seenEntry) delivery(p pending) bool {
-	return en.ref == refOf(p.mail) && en.at.Equal(p.mail.At)
+func (en seenEntry) delivery(p delivery.Pending) bool {
+	return en.ref == refOf(p.Mail) && en.at.Equal(p.Mail.At)
 }
 
 // shownSeq reports whether p is a delivery already shown: a redelivery, not a copy.
-func (s *seenSet) shownSeq(p pending) bool { return s.shown(p) || s.m[p.key].delivery(p) }
+func (s *seenSet) shownSeq(p delivery.Pending) bool { return s.shown(p) || s.m[p.Key].delivery(p) }
 
-// forget undoes mark for p, a message that was recorded but not shown (a held message dropped unacked): its
+// Forget undoes mark for p, a message that was recorded but not shown (a held message dropped unacked): its
 // redelivery must be shown, not taken for a repeat.
-func (s *seenSet) forget(p pending) {
-	if s == nil || p.key == "" {
+func (s *seenSet) Forget(p delivery.Pending) {
+	if s == nil || p.Key == "" {
 		return
 	}
 	if s.shown(p) {
-		delete(s.seqs, refOf(p.mail))
+		delete(s.seqs, refOf(p.Mail))
 	}
-	en, ok := s.m[p.key]
+	en, ok := s.m[p.Key]
 	if !ok {
 		return
 	}
-	if at, ok := en.tss[p.ts]; ok && at.Equal(p.mail.At) { // its own, not that of a mail it is a copy of
-		delete(en.tss, p.ts)
+	if at, ok := en.tss[p.Ts]; ok && at.Equal(p.Mail.At) { // its own, not that of a mail it is a copy of
+		delete(en.tss, p.Ts)
 	}
 	if en.delivery(p) {
 		en.ref, en.at = msgref.Ref{}, time.Time{} // timestamps of other shown mail and of dropped repeats stay
-		s.m[p.key] = en
+		s.m[p.Key] = en
 	}
 	if len(en.tss) == 0 && len(en.left) == 0 && en.ref == (msgref.Ref{}) {
-		delete(s.m, p.key)
+		delete(s.m, p.Key)
 	}
 }
 
@@ -318,17 +318,17 @@ func (s *seenSet) retention() time.Duration {
 	return max(s.window, MaxSignedAge+sap.LiveSkew)
 }
 
-// mark records p as shown and, when the set is large, forgets the other keys of which everything, shown or dropped as a
+// Mark records p as shown and, when the set is large, forgets the other keys of which everything, shown or dropped as a
 // repeat, was stored at least the retention before it.
-func (s *seenSet) mark(p pending) {
-	if p.key == "" {
+func (s *seenSet) Mark(p delivery.Pending) {
+	if p.Key == "" {
 		return
 	}
 	if len(s.m) >= 256 {
-		old := func(at time.Time) bool { return p.mail.At.Sub(at) >= s.retention() }
+		old := func(at time.Time) bool { return p.Mail.At.Sub(at) >= s.retention() }
 	entries:
 		for k, en := range s.m {
-			if k == p.key || !old(en.at) { // the zero time is old: the loops decide then
+			if k == p.Key || !old(en.at) { // the zero time is old: the loops decide then
 				continue
 			}
 			for _, times := range []map[string]time.Time{en.tss, en.left} { // one may be later than at
@@ -341,20 +341,20 @@ func (s *seenSet) mark(p pending) {
 			delete(s.m, k)
 		}
 	}
-	en := s.m[p.key]
+	en := s.m[p.Key]
 	if en.tss == nil {
 		en.tss = map[string]time.Time{}
 	}
-	if p.ts != "" {
-		delete(en.left, p.ts) // shown: from here on forget decides about it
-		en.tss[p.ts] = p.mail.At
+	if p.Ts != "" {
+		delete(en.left, p.Ts) // shown: from here on forget decides about it
+		en.tss[p.Ts] = p.Mail.At
 		trimSeen(en.tss)
 	}
-	if !p.mail.At.Before(en.at) { // an older mail does not move the latest back
-		en.ref, en.at = refOf(p.mail), p.mail.At
+	if !p.Mail.At.Before(en.at) { // an older mail does not move the latest back
+		en.ref, en.at = refOf(p.Mail), p.Mail.At
 	}
-	s.m[p.key] = en
-	s.seqs[refOf(p.mail)] = p.mail.At
+	s.m[p.Key] = en
+	s.seqs[refOf(p.Mail)] = p.Mail.At
 	s.pruneSeqs()
 }
 
@@ -437,16 +437,6 @@ func (e *Endpoint) dupWindow() time.Duration {
 	return store.InboxDuplicateWindow
 }
 
-type pending struct {
-	mail render.Mail
-	msg  delivery.Handle
-	wire int    // the stored subject and headers, as delivery.WireSize counts them; kept with msg
-	key  string // (user, nonce) of signed mail, for de-duplication
-	ts   string // the signed timestamp of signed mail, to tell a copy from a re-send
-	// again: judge handed this key on before, so this may be a copy: it counts as judged once dedupe decides.
-	again bool
-}
-
 // consume starts the inbox consumer and its delivery worker. The consumer's
 // callback only classifies and queues; one worker goroutine gathers messages
 // until SettleMS pass with no new one, pushes them as one event, then acks
@@ -477,7 +467,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	if err != nil {
 		return nil, fmt.Errorf("mash: inbox consumer: %w", err)
 	}
-	queue := make(chan pending, maxPending)
+	queue := make(chan delivery.Pending, maxPending)
 	// The startup messages are those the consumer held unacked or pending, all at or below Delivered + NumPending, read in
 	// one consumer info (no extra round trip; startup is budgeted). A gap among the pending (a deleted message) only
 	// lowers this bound, which delays readiness to the server's rule and never makes it early; a later arrival is above it.
@@ -491,12 +481,12 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	handler := func(m jetstream.Msg) {
 		p, checked, ok := e.judge(ctx, m)
 		if checked {
-			defer e.waking.received(refOf(p.mail))
+			defer e.waking.received(refOf(p.Mail))
 		}
 		if !ok {
 			return
 		}
-		e.waking.add(refOf(p.mail), p.mail.Urgent || e.wakes(p.mail))
+		e.waking.add(refOf(p.Mail), p.Mail.Urgent || e.wakes(p.Mail))
 		select {
 		case queue <- p:
 		case <-quit:
@@ -529,7 +519,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 // judge decides what a delivered message is. ok is true for mail to hand on, and p is that mail. With ok false the
 // message is disposed of here (refused, a credential, malformed, nak'd). checked is true when it was judged: its number
 // is then in p, also when ok is false.
-func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, checked, ok bool) {
+func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p delivery.Pending, checked, ok bool) {
 	meta, err := m.Metadata()
 	if err != nil {
 		e.log.Printf("message without metadata: %v", err)
@@ -546,7 +536,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 				e.log.Printf("refused count not repaired: %v", err)
 			}
 			e.noteJudged(ref.Seq, true)
-			if e.mayAck(pending{}) {
+			if e.mayAck(delivery.Pending{}) {
 				_ = m.Ack()
 			} else {
 				_ = m.Nak()
@@ -570,7 +560,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		_ = m.NakWithDelay(time.Second)
 		return p, false, false
 	}
-	p.mail.Seq, checked = ref.Seq, true
+	p.Mail.Seq, checked = ref.Seq, true
 	if !mail {
 		// Not mail of this inbox: refused before the signature or a credential in it
 		// is looked at, with the one terminal disposition of a malformed message.
@@ -614,7 +604,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 	if e.refuses(trust) && !e.deliveredEarlier(ref.Seq) {
 		// Dropped and counted, never delivered: acked so it is not redelivered for ever. The sender is told nothing.
 		// Without the lease the new holder gets it (and counts it), so it is nak'd, not counted.
-		if e.mayAck(pending{}) {
+		if e.mayAck(delivery.Pending{}) {
 			recorded, _ := e.refuse(ref.Seq, claimedAddress(h, from), trust)
 			if e.refusedHook != nil {
 				e.refusedHook()
@@ -626,7 +616,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 			if !recorded {
 				// Not recorded: acking would let the message read as mail later. Retried.
 				_ = m.NakWithDelay(time.Second)
-			} else if e.mayAck(pending{}) {
+			} else if e.mayAck(delivery.Pending{}) {
 				_ = m.Ack()
 			} else {
 				_ = m.Nak()
@@ -646,25 +636,25 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p pending, check
 		e.log.Printf("#%s: relay declaration not honoured: %v", FormatMsgRef(ref), err)
 		via = v
 	}
-	p = pending{msg: m, wire: delivery.WireSize(m.Subject(), m.Headers()), key: key, ts: h.TS, mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
+	p = delivery.Pending{Msg: m, Wire: delivery.WireSize(m.Subject(), m.Headers()), Key: key, Ts: h.TS, Mail: render.Mail{ReplyTo: replyTo, Via: via, Seq: ref.Seq, From: from, Trust: trust,
 		At: meta.Timestamp, Body: m.Data(), Instance: senderInstance(m.Headers(), trust, h), Owner: e.ownerOf(from),
 		Urgent: trust == sap.TrustVerified && sap.VerifyUrgent(m.Headers().Get(UrgentHeader), h),
 		Kind:   kind.Of(m.Headers().Get(KindHeader))}}
 	e.relayInboundRef(ref, from, trust, via)
-	p.again = e.noteKey(p)
-	e.noteJudged(ref.Seq, !p.again)
+	p.Again = e.noteKey(p)
+	e.noteJudged(ref.Seq, !p.Again)
 	return p, true, true
 }
 
 // deliverLoop is the single writer of channel events (see consume).
-func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-chan struct{}, done chan<- struct{}, ackFloors map[string]func() (uint64, bool)) {
+func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending, quit <-chan struct{}, done chan<- struct{}, ackFloors map[string]func() (uint64, bool)) {
 	defer close(done)
 	settle := time.Duration(e.cfg.SettleMS) * time.Millisecond
 	seen := newSeenSet(e.dupWindow()) // signed mail already shown, see seenSet
 	seen.ackFloors = ackFloors
 	d := e.holding()
-	h := &held{msgs: map[msgref.Ref]pending{}, at: map[msgref.Ref]time.Time{}, rung: map[msgref.Ref]bool{}, fails: map[msgref.Ref]int{}, seen: seen}
-	tick := time.NewTicker(SpoolCheck)
+	h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}, At: map[msgref.Ref]time.Time{}, Rung: map[msgref.Ref]bool{}, Fails: map[msgref.Ref]int{}, Seen: seen}
+	tick := time.NewTicker(delivery.SpoolCheck)
 	defer tick.Stop()
 	// The spool lock waits of this loop follow serve's context and end with quit too: stop joins this loop.
 	lctx, lcancel := context.WithCancel(e.serveCtx())
@@ -676,17 +666,17 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		case <-lctx.Done():
 		}
 	}()
-	h.ctx = lctx
+	h.Ctx = lctx
 	for {
-		var batch []pending
+		var batch []delivery.Pending
 		select {
 		case <-quit:
-			d.releaseOnQuit(h, nil, queue) // held messages stay unacked: redelivered to the next session
+			d.ReleaseOnQuit(h, nil, queue) // held messages stay unacked: redelivered to the next session
 			return
 		case <-tick.C:
-			d.settleHeld(deliver, h)
+			d.SettleHeld(deliver, h)
 			continue
-		case req := <-e.delivery.spoolReq:
+		case req := <-e.delivery.SpoolReq:
 			e.bindSpool(req)
 			continue
 		case p := <-queue:
@@ -696,7 +686,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 		for len(batch) < maxPending {
 			select {
 			case <-quit:
-				d.releaseOnQuit(h, batch, queue) // unacked: redelivered to the next session
+				d.ReleaseOnQuit(h, batch, queue) // unacked: redelivered to the next session
 				return
 			case p := <-queue:
 				batch = append(batch, p)
@@ -704,46 +694,23 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan pending, quit <-c
 				break gather
 			}
 		}
-		d.dropHeld(h)
+		d.DropHeld(h)
 		if batch = e.dropUnleased(batch); len(batch) == 0 {
 			continue
 		}
-		if d.holdsWithoutSpool(batch) {
+		if d.HoldsWithoutSpool(batch) {
 			continue // no spool and no channel: mail stays in the inbox, unacked
 		}
 		show := e.dedupe(batch, seen, h)
-		show = d.ackShownBefore(show)
+		show = d.AckShownBefore(show)
 		if len(show) == 0 {
 			continue
 		}
-		if d.hooked() {
+		if d.Hooked() {
 			e.spoolBatch(deliver, show, h, seen)
 			continue
 		}
 		e.deliverBatch(deliver, show, seen)
-	}
-}
-
-// releaseOnQuit is the end of the deliver loop. When the lease is gone, what the loop still holds (the gathered batch,
-// the queue, mail held for a hook) is nak'd at once, so the new holder is redelivered it now rather than after the
-// ack wait; none of it is acked. With the lease held it does nothing: that mail waits out the ack wait, as it always did.
-func (d holding) releaseOnQuit(h *held, batch []pending, queue <-chan pending) {
-	if d.core.holdsLease() {
-		return
-	}
-	d.core.dropUnleased(batch)
-	// Cleanup after quit: a fresh short bound, so a stalled hook holding the lock cannot keep serve from exiting.
-	ctx, cancel := context.WithTimeout(context.Background(), d.core.cleanupLockWait())
-	defer cancel()
-	h.ctx = ctx
-	for {
-		select {
-		case p := <-queue:
-			d.core.dropUnleased([]pending{p})
-		default:
-			d.dropHeld(h)
-			return
-		}
 	}
 }
 
@@ -752,26 +719,26 @@ func (d holding) releaseOnQuit(h *held, batch []pending, queue <-chan pending) {
 // once drained". It replaces the held handle, so the eventual ack and keep-alives use the newest delivery. The same
 // goes for a second delivery of a message of this batch, which is on its way to be shown but has not been: when this
 // loop was held up for longer than the ack wait, both deliveries are gathered together.
-func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
-	var show []pending
+func (e *Endpoint) dedupe(batch []delivery.Pending, seen *seenSet, h *delivery.Held) []delivery.Pending {
+	var show []delivery.Pending
 	inBatch := newSeenSet(e.dupWindow())
 	at := map[msgref.Ref]int{} // where in show each message is
 	for _, p := range batch {
-		if hp, ok := h.msgs[refOf(p.mail)]; ok {
-			hp.msg, hp.wire = p.msg, p.wire
-			h.msgs[refOf(p.mail)] = hp
+		if hp, ok := h.Msgs[refOf(p.Mail)]; ok {
+			hp.Msg, hp.Wire = p.Msg, p.Wire
+			h.Msgs[refOf(p.Mail)] = hp
 			e.decided(p)
 			continue
 		}
-		if i, ok := at[refOf(p.mail)]; ok {
-			show[i].msg, show[i].wire = p.msg, p.wire
+		if i, ok := at[refOf(p.Mail)]; ok {
+			show[i].Msg, show[i].Wire = p.Msg, p.Wire
 			e.decided(p)
 			continue
 		}
 		if seen.dup(p) || inBatch.dup(p) {
 			// Not for a copy of one still to be shown: marking that one records the timestamp, and if its delivery fails its
 			// redelivery must not be taken for a copy.
-			if _, ok := inBatch.m[p.key].tss[p.ts]; !ok {
+			if _, ok := inBatch.m[p.Key].tss[p.Ts]; !ok {
 				seen.leave(p)
 			}
 			inBatch.leave(p)
@@ -779,23 +746,23 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 				// A copy at another sequence is recorded before it is acked, so a shell does not take it for mail kept. A
 				// redelivery of a sequence shown is not: that sequence was delivered.
 				if !seen.shownSeq(p) && e.cfg.StateDir != "" {
-					if err := e.recordDropped(p.mail.Seq); err != nil {
-						e.log.Printf("#%d: dropped duplicate not recorded, left unacknowledged: %v", p.mail.Seq, err)
-						e.waking.done(refOf(p.mail))
+					if err := e.recordDropped(p.Mail.Seq); err != nil {
+						e.log.Printf("#%d: dropped duplicate not recorded, left unacknowledged: %v", p.Mail.Seq, err)
+						e.waking.Done(refOf(p.Mail))
 						continue
 					}
 				}
 				e.decided(p)
-				_ = p.msg.Ack()
+				_ = p.Msg.Ack()
 			} else {
-				_ = p.msg.Nak() // the lease is gone: the holder's consumer is redelivered it, nothing is acked here
+				_ = p.Msg.Nak() // the lease is gone: the holder's consumer is redelivered it, nothing is acked here
 			}
-			e.waking.done(refOf(p.mail))
+			e.waking.Done(refOf(p.Mail))
 			continue
 		}
 		e.decided(p)
-		inBatch.mark(p)
-		at[refOf(p.mail)] = len(show)
+		inBatch.Mark(p)
+		at[refOf(p.Mail)] = len(show)
 		show = append(show, p)
 	}
 	return show
@@ -1884,15 +1851,15 @@ func (r *seqRange) take(n int) []uint64 {
 }
 
 // deliverBatch is the channel path: show goes out as one event, then is acked (a failed write naks it for redelivery).
-func (e *Endpoint) deliverBatch(deliver Deliverer, show []pending, seen *seenSet) {
+func (e *Endpoint) deliverBatch(deliver Deliverer, show []delivery.Pending, seen *seenSet) {
 	if show = e.dropUnleased(show); len(show) == 0 {
 		return // the lease is gone: nothing is delivered or acked
 	}
 	mails := make([]render.Mail, len(show))
 	seqs := make([]string, len(show))
 	for i, p := range show {
-		mails[i] = p.mail
-		seqs[i] = FormatMsgRef(refOf(p.mail))
+		mails[i] = p.Mail
+		seqs[i] = FormatMsgRef(refOf(p.Mail))
 	}
 	text := render.Batch(e.cfg.Name, e.cfg.Owner, mails, e.cfg.BatchMsgs, e.cfg.BatchBytes)
 	meta := map[string]string{"to": e.cfg.Name, "count": strconv.Itoa(len(show)), "seqs": strings.Join(seqs, ",")}
@@ -1902,19 +1869,19 @@ func (e *Endpoint) deliverBatch(deliver Deliverer, show []pending, seen *seenSet
 			e.log.Printf("delivery failed, will redeliver: %v", err)
 		}
 		for _, p := range show {
-			_ = p.msg.NakWithDelay(500 * time.Millisecond)
+			_ = p.Msg.NakWithDelay(500 * time.Millisecond)
 		}
 		return
 	}
 	e.recordDeliveredBatch(show) // the write succeeded and the lease held: record before any ack
 	for _, p := range show {
-		seen.mark(p)
+		seen.Mark(p)
 		if e.mayAck(p) {
-			if err := p.msg.Ack(); err != nil {
-				e.log.Printf("ack #%s: %v", p.mail.Num(), err)
+			if err := p.Msg.Ack(); err != nil {
+				e.log.Printf("ack #%s: %v", p.Mail.Num(), err)
 			}
 		}
-		e.waking.done(refOf(p.mail))
+		e.waking.Done(refOf(p.Mail))
 	}
 }
 
@@ -1938,7 +1905,7 @@ func (e *Endpoint) checkDelivered(ctx context.Context, m jetstream.Msg, seq uint
 // one is, unless there is no state directory to record in, which waiting cannot mend. Without the lease the new
 // holder gets it, so it is nak'd.
 func (e *Endpoint) refuseMalformedMsg(m jetstream.Msg, seq uint64, class string) {
-	if !e.mayAck(pending{}) {
+	if !e.mayAck(delivery.Pending{}) {
 		e.noteJudged(seq, false)
 		_ = m.Nak()
 		return
@@ -1951,7 +1918,7 @@ func (e *Endpoint) refuseMalformedMsg(m jetstream.Msg, seq uint64, class string)
 	switch {
 	case err != nil && e.cfg.StateDir != "":
 		_ = m.NakWithDelay(time.Second)
-	case e.mayAck(pending{}):
+	case e.mayAck(delivery.Pending{}):
 		_ = m.Ack()
 	default:
 		_ = m.Nak()

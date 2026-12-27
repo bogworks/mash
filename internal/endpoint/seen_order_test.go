@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -16,14 +17,14 @@ func TestSeenSetReverseOrder(t *testing.T) {
 	w := 2 * time.Minute
 	ts := func(d time.Duration) string { return t0.Add(d).Format(time.RFC3339Nano) }
 	// at is mail of one key: sequence seq, signed and stored d after t0.
-	at := func(seq uint64, d time.Duration) pending {
-		return pending{key: "u\x00n", ts: ts(d), mail: render.Mail{Seq: seq, At: t0.Add(d)}}
+	at := func(seq uint64, d time.Duration) delivery.Pending {
+		return delivery.Pending{Key: "u\x00n", Ts: ts(d), Mail: render.Mail{Seq: seq, At: t0.Add(d)}}
 	}
 	later := at(9, 5*time.Minute)
 
 	t.Run("beyond the window", func(t *testing.T) {
 		s := newSeenSet(w)
-		s.mark(later)
+		s.Mark(later)
 		for _, d := range []time.Duration{0, 5*time.Minute - w} {
 			if s.dup(at(5, d)) {
 				t.Fatalf("mail stored %s before the one shown is a copy", 5*time.Minute-d)
@@ -32,24 +33,24 @@ func TestSeenSetReverseOrder(t *testing.T) {
 	})
 	t.Run("within the window", func(t *testing.T) {
 		s := newSeenSet(w)
-		s.mark(later)
+		s.Mark(later)
 		if !s.dup(at(5, 5*time.Minute-w+time.Second)) {
 			t.Fatal("inside the window it is a copy")
 		}
 	})
 	t.Run("same signed timestamp", func(t *testing.T) {
 		s := newSeenSet(w)
-		s.mark(later)
+		s.Mark(later)
 		p := at(5, 0)
-		p.ts = later.ts
+		p.Ts = later.Ts
 		if !s.dup(p) {
 			t.Fatal("the same signed bytes are a copy at any distance")
 		}
 	})
 	t.Run("near any delivery shown", func(t *testing.T) {
 		s := newSeenSet(w)
-		s.mark(later)
-		s.mark(at(5, 0))
+		s.Mark(later)
+		s.Mark(at(5, 0))
 		for _, d := range []time.Duration{time.Minute, 4 * time.Minute, 6 * time.Minute} {
 			if !s.dup(at(7, d)) {
 				t.Fatalf("at %s: within the window of a delivery shown", d)
@@ -58,7 +59,7 @@ func TestSeenSetReverseOrder(t *testing.T) {
 		if s.dup(at(7, 150*time.Second)) {
 			t.Fatal("outside the window of both")
 		}
-		if en := s.m["u\x00n"]; en.ref != refOf(later.mail) || !en.at.Equal(later.mail.At) || len(en.tss) != 2 {
+		if en := s.m["u\x00n"]; en.ref != refOf(later.Mail) || !en.at.Equal(later.Mail.At) || len(en.tss) != 2 {
 			t.Fatalf("an older mail moved the latest back: %+v", en)
 		}
 		if !s.shownSeq(at(5, 0)) || !s.shownSeq(later) {
@@ -68,20 +69,20 @@ func TestSeenSetReverseOrder(t *testing.T) {
 	for _, older := range []bool{true, false} {
 		t.Run(fmt.Sprintf("forget, older %v", older), func(t *testing.T) {
 			s := newSeenSet(w)
-			s.mark(later)
-			s.mark(at(5, 0))
+			s.Mark(later)
+			s.Mark(at(5, 0))
 			gone, kept := at(5, 0), later
 			if !older {
 				gone, kept = later, at(5, 0)
 			}
-			s.forget(gone)
+			s.Forget(gone)
 			if s.dup(gone) {
 				t.Fatal("its redelivery is taken for a copy")
 			}
 			if !s.dup(kept) {
 				t.Fatal("the other is forgotten too")
 			}
-			s.forget(kept)
+			s.Forget(kept)
 			if len(s.m) != 0 || len(s.seqs) != 0 {
 				t.Fatalf("left: %v %v", s.m, s.seqs)
 			}
@@ -89,10 +90,10 @@ func TestSeenSetReverseOrder(t *testing.T) {
 	}
 	t.Run("forget leaves another's timestamp", func(t *testing.T) {
 		s := newSeenSet(w)
-		s.mark(later)
+		s.Mark(later)
 		p := at(5, 0)
-		p.ts = later.ts // a copy: never recorded
-		s.forget(p)
+		p.Ts = later.Ts // a copy: never recorded
+		s.Forget(p)
 		if !s.dup(p) {
 			t.Fatal("the timestamp of the mail shown is gone")
 		}
@@ -100,29 +101,29 @@ func TestSeenSetReverseOrder(t *testing.T) {
 	t.Run("prune", func(t *testing.T) {
 		fill := func(s *seenSet, d time.Duration) {
 			for i := range 300 {
-				s.mark(pending{key: fmt.Sprint("k", i), mail: render.Mail{Seq: uint64(100 + i), At: t0.Add(d)}})
+				s.Mark(delivery.Pending{Key: fmt.Sprint("k", i), Mail: render.Mail{Seq: uint64(100 + i), At: t0.Add(d)}})
 			}
 		}
 		s := newSeenSet(w)
-		s.mark(later)
-		s.mark(at(5, -time.Hour)) // far older: prunes nothing
+		s.Mark(later)
+		s.Mark(at(5, -time.Hour)) // far older: prunes nothing
 		if !s.dup(at(7, 5*time.Minute)) || !s.dup(at(7, -time.Hour)) {
 			t.Fatal("an older mail pruned or was not recorded")
 		}
 		// After forget of the latest, an older mail does not take the remembered timestamps with it when pruned.
 		s = newSeenSet(w)
-		s.mark(later)
-		s.mark(at(11, 7*time.Minute))
-		s.forget(at(11, 7*time.Minute))
-		s.mark(at(5, -time.Hour))
+		s.Mark(later)
+		s.Mark(at(11, 7*time.Minute))
+		s.Forget(at(11, 7*time.Minute))
+		s.Mark(at(5, -time.Hour))
 		fill(s, 6*time.Minute)
 		p := at(7, 10*time.Minute)
-		p.ts = later.ts
+		p.Ts = later.Ts
 		if !s.dup(p) {
 			t.Fatal("a copy of signed bytes shown is no longer known")
 		}
 		fill(s, 24*time.Hour)
-		s.mark(pending{key: "last", mail: render.Mail{Seq: 1000, At: t0.Add(24 * time.Hour)}})
+		s.Mark(delivery.Pending{Key: "last", Mail: render.Mail{Seq: 1000, At: t0.Add(24 * time.Hour)}})
 		if _, ok := s.m["u\x00n"]; ok {
 			t.Fatal("an old entry is not pruned")
 		}

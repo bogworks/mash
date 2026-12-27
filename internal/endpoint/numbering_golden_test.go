@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
@@ -61,7 +62,7 @@ func gEndpoint(t *testing.T) (*Endpoint, spool.Spool) {
 	if err := sp.Init(); err != nil {
 		t.Fatal(err)
 	}
-	e := &Endpoint{log: log.New(io.Discard, "", 0), waking: newWakingTracker(), delivery: deliveryState{spool: &sp}}
+	e := &Endpoint{log: log.New(io.Discard, "", 0), waking: newWakingTracker(), delivery: delivery.DeliveryState{Spool: &sp}}
 	e.cfg.Name, e.cfg.Owner = "a", "o"
 	return e, sp
 }
@@ -102,16 +103,16 @@ func TestGoldenSpoolBatchDedupeAckAndWaking(t *testing.T) {
 	h := gHeld()
 	seen := newSeenSet(0)
 	m5, m6 := &dblAck{}, &dblAck{}
-	p5 := pending{mail: gMail(5, "five"), msg: m5, key: "u\x00n5"}
-	p6 := pending{mail: gMail(6, "six"), msg: m6, key: "u\x00n6"}
+	p5 := delivery.Pending{Mail: gMail(5, "five"), Msg: m5, Key: "u\x00n5"}
+	p6 := delivery.Pending{Mail: gMail(6, "six"), Msg: m6, Key: "u\x00n6"}
 	gAdd(e.waking, 5, true)
 	gAdd(e.waking, 6, true)
-	e.spoolBatch(nil, []pending{p5, p6}, h, seen)
+	e.spoolBatch(nil, []delivery.Pending{p5, p6}, h, seen)
 	if got := gFiles(t, sp.Dir); !reflect.DeepEqual(got, []string{"5.json", "6.json"}) {
 		t.Fatalf("spool files %v", got)
 	}
-	if !gHeldHas(h, 5) || !gHeldHas(h, 6) || len(h.msgs) != 2 || h.bytes != 7 || gSeen(seen) != 2 {
-		t.Fatalf("held %d, bytes %d, seen %d", len(h.msgs), h.bytes, gSeen(seen))
+	if !gHeldHas(h, 5) || !gHeldHas(h, 6) || len(h.Msgs) != 2 || h.Bytes != 7 || gSeen(seen) != 2 {
+		t.Fatalf("held %d, bytes %d, seen %d", len(h.Msgs), h.Bytes, gSeen(seen))
 	}
 	if _, ok := e.waking.snapshot(); ok {
 		t.Fatal("count known before the consumer started")
@@ -122,14 +123,14 @@ func TestGoldenSpoolBatchDedupeAckAndWaking(t *testing.T) {
 	}
 	// A redelivery of 5 replaces the held handle and is neither acked nor shown.
 	fresh := &dblAck{}
-	if got := e.dedupe([]pending{{mail: gMail(5, "five"), msg: fresh, key: "u\x00n5"}}, seen, h); len(got) != 0 || fresh.acks+fresh.dacks != 0 || gHeldMsg(h, 5) != jetstream.Msg(fresh) {
+	if got := e.dedupe([]delivery.Pending{{Mail: gMail(5, "five"), Msg: fresh, Key: "u\x00n5"}}, seen, h); len(got) != 0 || fresh.acks+fresh.dacks != 0 || gHeldMsg(h, 5) != jetstream.Msg(fresh) {
 		t.Fatalf("redelivery: shown %d, handle replaced %v", len(got), gHeldMsg(h, 5) == jetstream.Msg(fresh))
 	}
 	// A hook drains 5: settleHeld double-acks it with the newest handle, forgets it, and drops the count.
 	gDrain(t, sp, 5)
-	e.settleHeld(nil, h)
-	if fresh.dacks != 1 || m5.dacks != 0 || gHeldHas(h, 5) || !gHeldHas(h, 6) || h.bytes != 3 {
-		t.Fatalf("after drain: dacks fresh=%d old=%d held5=%v held6=%v bytes=%d", fresh.dacks, m5.dacks, gHeldHas(h, 5), gHeldHas(h, 6), h.bytes)
+	e.holding().SettleHeld(nil, h)
+	if fresh.dacks != 1 || m5.dacks != 0 || gHeldHas(h, 5) || !gHeldHas(h, 6) || h.Bytes != 3 {
+		t.Fatalf("after drain: dacks fresh=%d old=%d held5=%v held6=%v bytes=%d", fresh.dacks, m5.dacks, gHeldHas(h, 5), gHeldHas(h, 6), h.Bytes)
 	}
 	if gSpoolDrained(sp, 5) || gSpoolHas(sp, 5) {
 		t.Fatal("Acked left 5's tombstone or file")
@@ -143,7 +144,7 @@ func TestGoldenSpoolBatchDedupeAckAndWaking(t *testing.T) {
 	// A tombstone that survived a restart: a delivery of a drained message is acked, never spooled.
 	gDrain(t, sp, 9)
 	late := &dblAck{}
-	e.spoolBatch(nil, []pending{{mail: gMail(9, "nine"), msg: late, key: "u\x00n9"}}, h, seen)
+	e.spoolBatch(nil, []delivery.Pending{{Mail: gMail(9, "nine"), Msg: late, Key: "u\x00n9"}}, h, seen)
 	if late.dacks != 1 || gHeldHas(h, 9) || gSpoolHas(sp, 9) {
 		t.Fatalf("drained redelivery: dacks=%d held=%v", late.dacks, gHeldHas(h, 9))
 	}
@@ -153,11 +154,11 @@ func TestGoldenSpoolBatchDedupeAckAndWaking(t *testing.T) {
 func TestGoldenHealHeld(t *testing.T) {
 	e, sp := gEndpoint(t)
 	h := gHeld()
-	e.spoolBatch(nil, []pending{{mail: gMail(4, "four"), msg: &dblAck{}}}, h, newSeenSet(0))
+	e.spoolBatch(nil, []delivery.Pending{{Mail: gMail(4, "four"), Msg: &dblAck{}}}, h, newSeenSet(0))
 	if err := os.Remove(filepath.Join(sp.Dir, "4.json")); err != nil {
 		t.Fatal(err)
 	}
-	e.healHeld(h)
+	e.holding().HealHeld(h)
 	if got := gFiles(t, sp.Dir); !reflect.DeepEqual(got, []string{".lock", "4.json"}) {
 		t.Fatalf("after heal %v", got)
 	}
@@ -199,15 +200,15 @@ func TestGoldenWakingTracker(t *testing.T) {
 // The seen set: the same sequence is a redelivery; a new sequence with a known nonce inside the window is a replay.
 func TestGoldenSeenSet(t *testing.T) {
 	s := newSeenSet(time.Minute)
-	a := pending{key: "u\x00n", mail: gMail(5, "")}
-	s.mark(a)
-	if !s.dup(pending{key: "u\x00other", mail: gMail(5, "")}) {
+	a := delivery.Pending{Key: "u\x00n", Mail: gMail(5, "")}
+	s.Mark(a)
+	if !s.dup(delivery.Pending{Key: "u\x00other", Mail: gMail(5, "")}) {
 		t.Fatal("same sequence under another nonce is a redelivery")
 	}
-	if !s.dup(pending{key: "u\x00n", mail: gMail(6, "")}) {
+	if !s.dup(delivery.Pending{Key: "u\x00n", Mail: gMail(6, "")}) {
 		t.Fatal("a new sequence inside the window is a replay")
 	}
-	if s.dup(pending{key: "u\x00new", mail: gMail(7, "")}) {
+	if s.dup(delivery.Pending{Key: "u\x00new", Mail: gMail(7, "")}) {
 		t.Fatal("a new message is not a dup")
 	}
 }
