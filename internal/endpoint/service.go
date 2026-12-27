@@ -296,10 +296,11 @@ type service struct {
 	// heartbeat.
 	stopMu  sync.Mutex
 	stopped bool // guarded by stopMu
-	// ending counts the goroutines of endBeside; one is added only under stopMu while not stopped. waits is how many
-	// run now.
-	ending sync.WaitGroup
-	waits  atomic.Int32
+	// ending counts the goroutines of endBeside; one is added only under stopMu while noWaits, which Close alone sets,
+	// is false. waits is how many run now.
+	ending  sync.WaitGroup
+	noWaits bool // guarded by stopMu
+	waits   atomic.Int32
 	// PromptKeepalive and PromptTimeout as they were when StartServiceAs ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
@@ -846,27 +847,34 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 // maxEndWaits is how many of endBeside's goroutines a service has at once. A variable so tests can lower it.
 var maxEndWaits int32 = 1024
 
+// barEndWaits keeps endBeside from starting a goroutine from now on, so that ending may be waited for.
+func (s *service) barEndWaits() {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	s.noWaits = true
+}
+
 // endBeside is endError for a caller that must not wait, or whose time may be up: the error goes out at once, the wait
-// for the server runs beside it, for at most answerFlushLimit. Close waits for it, which closing the connection cuts
-// short. Where no goroutine is started the asker has the error alone, which ends its prompt too: a stopped service
-// starts none, as Close may be waiting already, and neither does one with maxEndWaits of them.
+// for the server runs beside it, for at most answerFlushLimit. A stopped service still does so: the connection is open.
+// Close waits for it a while and then closes the connection, which cuts it short. Where no goroutine is started the
+// asker has the error alone, which ends its prompt too: once Close bars them, as it is about to wait, and with
+// maxEndWaits of them.
 func (e *Endpoint) endBeside(s *service, reply, code, desc string) {
 	finish, limit := e.endError(reply, code, desc), answerFlushLimit
-	_ = s.unlessStopped(func() error {
-		if s.waits.Load() >= maxEndWaits {
-			return nil
-		}
-		s.waits.Add(1)
-		s.ending.Add(1)
-		go func() {
-			defer s.ending.Done()
-			defer s.waits.Add(-1)
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			finish(ctx)
-		}()
-		return nil
-	})
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	if s.noWaits || s.waits.Load() >= maxEndWaits {
+		return
+	}
+	s.waits.Add(1)
+	s.ending.Add(1)
+	go func() {
+		defer s.ending.Done()
+		defer s.waits.Add(-1)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		finish(ctx)
+	}()
 }
 
 var errAnswerRefused = fmt.Errorf("mash: the server did not let this endpoint publish to the asker, so the asker "+

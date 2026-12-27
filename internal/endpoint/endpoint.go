@@ -1355,15 +1355,32 @@ func (e *Endpoint) Disconnected() error {
 	return e.nc.LastError()
 }
 
-// Close releases the lease and closes the connection.
+// Close releases the lease and closes the connection. While connected, the empty messages still due after an error
+// (endBeside) have until ackTimeout after the start of Close; a release that takes that long leaves them no more.
 func (e *Endpoint) Close() {
+	until := time.Now().Add(ackTimeout)
 	e.delivery.stopWake()
 	e.StopService()
 	e.stopLease()
-	e.nc.Close()
-	if s := e.svc(); s != nil {
-		s.ending.Wait() // after the close, which ends their wait for the server
+	s := e.svc()
+	if s == nil {
+		e.nc.Close()
+		return
 	}
+	s.barEndWaits() // before the Wait, so that no Add runs beside it
+	ended := make(chan struct{})
+	go func() {
+		s.ending.Wait()
+		close(ended)
+	}()
+	if e.nc.Status() == nats.CONNECTED {
+		select {
+		case <-ended:
+		case <-time.After(time.Until(until)):
+		}
+	}
+	e.nc.Close()
+	<-ended // the close ends their wait for the server
 }
 
 // stopLease stops the lease's refresh and releases the lease, where there is one.

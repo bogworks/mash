@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -935,10 +936,28 @@ var writeSeqLine = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
 // brokenMark ends a line that was left without its newline, so that it is not read as a number later.
 const brokenMark = "!"
 
+// seqLockWait is how long appendSeqLine waits for the list's lock. A variable so tests can lower it.
+var seqLockWait = time.Second
+
+// lockSeqList takes an exclusive flock on the open list f, which closing f releases. False: it was not had within
+// seqLockWait, or flock failed.
+func lockSeqList(f *os.File) bool {
+	for end := time.Now().Add(seqLockWait); ; time.Sleep(5 * time.Millisecond) {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return true
+		}
+		if (err != syscall.EWOULDBLOCK && err != syscall.EINTR) || !time.Now().Before(end) {
+			return false
+		}
+	}
+}
+
 // appendSeqLine appends line, which ends in a newline, to the sequence list p. A write that fails is cut off again, so
-// that the next try does not join its number to what is left. A line that a kill or an older mash left without a
-// newline is ended first, marked as broken. The file is not written anew: two serves can write to it at a handover,
-// and a rename would lose what the other one added. The caller holds refusedMu.
+// that the next try does not join its number to what is left; only under the file's lock, without which another serve
+// (at a handover) could add a line that the cut takes away. A line left without a newline (no lock, a kill, an older
+// mash) is ended first, marked as broken. The file is not written anew: a rename would lose what the other serve
+// added. The caller holds refusedMu.
 func appendSeqLine(p, line string) (err error) {
 	f, err := openSeqList(p)
 	if err != nil {
@@ -949,6 +968,7 @@ func appendSeqLine(p, line string) (err error) {
 			err = cerr
 		}
 	}()
+	locked := lockSeqList(f) // before the read; without it the append goes on, and nothing is cut
 	old, err := io.ReadAll(f)
 	if err != nil {
 		return err
@@ -964,8 +984,8 @@ func appendSeqLine(p, line string) (err error) {
 	if err == nil && n < len(line) {
 		err = io.ErrShortWrite
 	}
-	if err != nil {
-		// Not when the file has grown by more than this write: another serve's line would go with it.
+	if err != nil && locked {
+		// Only while the file ends at our own torn piece: an older mash writes without the lock.
 		if st, serr := f.Stat(); serr == nil && st.Size() == int64(len(old)+n) {
 			if terr := f.Truncate(int64(len(old))); terr != nil {
 				err = errors.Join(err, terr)

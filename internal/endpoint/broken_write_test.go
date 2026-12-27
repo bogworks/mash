@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -146,4 +149,124 @@ func TestMailWithTheJoinedNumberIsShown(t *testing.T) {
 	untilWithin(t, 5*time.Second, "#112 shown", func() bool {
 		return strings.Contains(strings.Join(ev.all(), "\n"), "the hundred and twelfth")
 	}, nil)
+}
+
+// seqFile is a new sequence list with the number 7 in it.
+func seqFile(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), refusedSeqsFile)
+	if err := os.WriteFile(p, []byte(refusedSeqsHeader+"s\n7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// wantList wants p to hold the numbers want, in any order, and damage as given.
+func wantList(t *testing.T, p string, want []uint64, damaged bool) {
+	t.Helper()
+	l := readSeqList(p)
+	var got []uint64
+	for _, en := range l.Entries {
+		got = append(got, en.Seq)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) || l.Damaged != damaged {
+		b, _ := os.ReadFile(p)
+		t.Errorf("listed %v (damaged %v), want %v (damaged %v); the file: %q", got, l.Damaged, want, damaged, b)
+	}
+}
+
+// Two writers, as two serves at a handover: the write of the first breaks off while the second is under way.
+func TestABrokenWriteBesideAnotherWriter(t *testing.T) {
+	setVar(t, &seqLockWait, time.Minute)
+	p := seqFile(t)
+	half, second := make(chan struct{}), make(chan error, 1)
+	var after error
+	write := writeSeqLine
+	setVar(t, &writeSeqLine, func(f *os.File, b []byte) (int, error) {
+		if string(b) != "1200\n" {
+			return write(f, b)
+		}
+		n, _ := write(f, b[:2])
+		close(half)
+		select { // the second cannot end while the first has the lock: this gives it the time to be waiting
+		case after = <-second:
+			second <- after
+		case <-time.After(300 * time.Millisecond):
+		}
+		return n, errors.New("disk full")
+	})
+	go func() {
+		<-half
+		second <- appendSeqLine(p, "1300\n")
+	}()
+	if err := appendSeqLine(p, "1200\n"); err == nil {
+		t.Fatal("the broken write did not fail the call")
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	wantList(t, p, []uint64{7, 1300}, false)
+}
+
+func TestManyWritersSomeOfWhoseWritesBreakOff(t *testing.T) {
+	setVar(t, &seqLockWait, time.Minute)
+	p := seqFile(t)
+	write := writeSeqLine
+	setVar(t, &writeSeqLine, func(f *os.File, b []byte) (int, error) {
+		if n, _ := strconv.Atoi(strings.TrimSpace(string(b))); n%3 == 0 {
+			n, _ := write(f, b[:2])
+			time.Sleep(time.Millisecond)
+			return n, errors.New("disk full")
+		}
+		return write(f, b)
+	})
+	want := []uint64{7}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for seq := uint64(1000); seq < 1100; seq++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if appendSeqLine(p, strconv.FormatUint(seq, 10)+"\n") == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				want = append(want, seq)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(want) != 1+67 {
+		t.Errorf("%d writes did not fail, want 67", len(want)-1)
+	}
+	wantList(t, p, want, false)
+}
+
+// The lock is not to be had: nothing is cut, and the next append ends what was left.
+func TestABrokenWriteWithoutTheLockIsNotCut(t *testing.T) {
+	setVar(t, &seqLockWait, 50*time.Millisecond)
+	p := seqFile(t)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	breakWrite(t, refusedSeqsFile)
+	if err := appendSeqLine(p, "1200\n"); err == nil {
+		t.Fatal("the broken write did not fail the call")
+	}
+	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n7\n1") {
+		t.Errorf("the file: %q, %v; want the torn piece left", b, err)
+	}
+	if err := appendSeqLine(p, "1300\n"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n1"+brokenMark+"\n1300\n") {
+		t.Errorf("the file: %q, %v; want the torn piece ended", b, err)
+	}
+	wantList(t, p, []uint64{7, 1300}, true)
 }
