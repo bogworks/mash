@@ -199,3 +199,57 @@ func TestEndpointCreatePublicKeyRemovesTheMarkerItFinishes(t *testing.T) {
 		t.Fatalf("the next rotation: %d %q", code, se)
 	}
 }
+
+// A create or reissue that makes its own key and meets the marker of a stopped rotation, or a file it cannot use as a
+// staged key, keeps it and says what finishes or clears it, and doing that works.
+func TestEndpointMakeKeyBesideAMarkerOrAnUnusableFileHasAHint(t *testing.T) {
+	for _, verb := range []string{"create", "reissue"} {
+		for _, what := range []string{"live-marker", "dead-marker", "no-seed", "open-seed"} {
+			t.Run(verb+"-"+what, func(t *testing.T) {
+				h, _, seed := keptEnv(t)
+				a, b := ad("mm-"+verb), ad("mm-other")
+				if verb == "reissue" {
+					h.seed(a)
+				}
+				dir := t.TempDir()
+				out := filepath.Join(dir, "m.join")
+				pending := out + ".pending"
+				args := []string{"endpoint", verb, a.String(), "--out", out}
+				again := "mashctl " + strings.Join(args, " ")
+				hint := "mv -n " + pending + " " + pending + ".old && " + again
+				livePub, live, _ := epKey(t, dir, "live")
+				switch what {
+				case "live-marker":
+					h.seed(b)
+					if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", b.String(), "--out", out, "--public-key", live); code != -1 {
+						t.Fatalf("not stopped: %d", code)
+					}
+					hint = "mashctl endpoint reissue " + b.String() + " --out " + out + " --public-key PATH"
+				case "dead-marker":
+					mustWrite(t, pending, epMarker(livePub, b, false))
+				case "no-seed":
+					mustWrite(t, pending, []byte("not a seed"))
+				case "open-seed":
+					mustWrite(t, pending, seed)
+					if err := os.Chmod(pending, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				was := mustRead(t, pending)
+				_, se, code := h.run(args...)
+				if code != 1 || hintLine(t, se) != hint || string(mustRead(t, pending)) != string(was) {
+					t.Fatalf("%d %q, want hint %q", code, se, hint)
+				}
+				if what == "live-marker" {
+					_, se, code = followHint(t, h, strings.Replace(hint, "--public-key PATH", "--public-key "+live, 1))
+					finished(t, h, b, out, livePub, se, code)
+					return
+				}
+				_, se, code = followHint(t, h, hint)
+				if code != 0 || !gone(t, pending) || string(mustRead(t, pending+".old")) != string(was) {
+					t.Fatalf("after the hint: %d %q", code, se)
+				}
+			})
+		}
+	}
+}

@@ -1093,7 +1093,7 @@ func (r *epRun) plan(addr sap.Address, makeKey bool, pub, outPath string, resume
 			return len(k.lost), nil // the real run makes a new key
 		}
 		if err != nil {
-			return 0, epStageFail(pending, err)
+			return 0, r.stageFail(addr, outPath, err)
 		}
 		pub = staged
 	}
@@ -1205,7 +1205,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epBeforeStage()
 		}
 		if pub, seed, made, err = epStageKey(pending); err != nil {
-			return "", 0, nil, epStageFail(pending, err)
+			return "", 0, nil, r.stageFail(addr, outPath, err)
 		}
 		defer clear(seed)
 		// A pending file that appeared since look is another run's: beside it the output is not replaced.
@@ -1643,9 +1643,19 @@ func noteRecorded(err error) error {
 	return err
 }
 
-// epStageFail is the failure of a reissue whose staged key cannot be used or written.
-func epStageFail(pending string, err error) *epFail {
-	return &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
+// stageFail is the failure of a reissue whose staged key cannot be used or written. The marker of a rotation at that
+// path is refused with the hint it has beside --public-key; any other file there is moved aside and the command runs
+// again.
+func (r *epRun) stageFail(addr sap.Address, outPath string, err error) *epFail {
+	pending := outPath + ".pending"
+	if _, _, marker := epReadMarker(pending); marker {
+		return &epFail{bare: epOthersPending(outPath, addr, "", r.again, r.reissueOut, r.keyOf)}
+	}
+	f := &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
+	if _, lerr := os.Lstat(pending); lerr == nil {
+		f.hint = epAsideHint(pending, r.again)
+	}
+	return f
 }
 
 // epReadStaged reads the key an earlier run left in the pending file at path. The error is fs.ErrNotExist when there is

@@ -682,10 +682,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	pending := outPath + ".pending"
 	if t.makeKey {
 		if _, lerr := os.Lstat(pending); lerr == nil {
+			// The marker of a rotation is no staged key: it has the hint it has beside --public-key.
+			if _, _, marker := epReadMarker(pending); marker {
+				return t, epResult{}, epOthersPending(outPath, addr, "", t.again, t.reissueOut, t.keyOf)
+			}
 			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
 			clear(seed)
 			if kerr != nil {
-				return fail("write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
+				e := epErrOf(addr, "write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
+				return t, epResult{}, e.WithHint(epAsideHint(pending, t.again))
 			}
 			pendingKey = k
 		}
@@ -987,7 +992,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			epBeforeStage()
 		}
 		if pub, seed, madePending, err = epStageKey(pending); err != nil {
-			return fail("write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
+			e := epErrOf(addr, "write", fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err))
+			if _, lerr := os.Lstat(pending); lerr == nil { // a file there is why: moved aside, the command makes a new key
+				e = e.WithHint(epAsideHint(pending, t.again))
+			}
+			return t, epResult{}, e
 		}
 		defer clear(seed)
 		// The key this run read was judged above; another one, or a new one because the file went, is not used. The
