@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,39 @@ func TestEpLockOldDirectory(t *testing.T) {
 	d := epOldLockFail(path).Error()
 	if !strings.Contains(d, path) || !strings.Contains(d, "older mash") || !strings.Contains(d, "remove it once") {
 		t.Errorf("detail %q", d)
+	}
+}
+
+// A directory at either lock path stops create and reissue with the same words, before anything is written.
+func TestEndpointDirectoryAtALockPath(t *testing.T) {
+	for _, verb := range []string{"create", "reissue"} {
+		for _, lock := range []string{"creds", "output"} {
+			t.Run(verb+" "+lock, func(t *testing.T) {
+				h := newFleetEnv(t)
+				calls := fakeRevoke(t, nil)
+				a := ad("dirlock")
+				h.seed(a)
+				out := filepath.Join(t.TempDir(), "d.join")
+				path := h.creds(a) + ".lock"
+				if lock == "output" {
+					path = epOutLockPathMade(t, h, out)
+				}
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				pub := userOf(t, h, a)
+				_, se, code := h.run("endpoint", verb, a.String(), "--out", out)
+				if code != 1 || !strings.Contains(squeezed(se), "oldermash") || !strings.Contains(squeezed(se), squeezed(path)) {
+					t.Fatalf("%d %q", code, se)
+				}
+				if !gone(t, out) || !gone(t, out+".pending") || userOf(t, h, a) != pub || len(*calls) != 0 {
+					t.Error("something changed")
+				}
+			})
+		}
 	}
 }
 

@@ -359,6 +359,37 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	}
 }
 
+// What a receipt says of the build is what the candidate declares, not what this checkout does.
+func TestReceiptsGate_realExpectedTakesTheBuildFromTheCandidate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const theirs, theirVar = "go1.20.1", "github.com/bogworks/mash/internal/other.V"
+	write(t, f.repo, "internal/release/build.go", "package release\n\nconst Toolchain = \""+theirs+"\"\n\nconst VersionVar = \""+theirVar+"\"\n")
+	gitT(t, f.repo, "add", "internal/release/build.go")
+	gitT(t, f.repo, "commit", "-q", "-m", "another toolchain and variable")
+	x := gitT(t, f.repo, "rev-parse", "HEAD")
+	f.o.X = x
+	f.o.build = func(context.Context, string, string, string, string, string, string) (string, error) {
+		return rsha("built"), nil
+	}
+	write(t, filepath.Dir(f.o.GH), "assets.json", `{"assets":[]}`) // the previous release, which this test does not judge
+	if err := f.o.defaults(); err != nil {
+		t.Fatal(err)
+	}
+	exp, err := realExpected(context.Background(), f.o, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exp.Executables) == 0 {
+		t.Fatal("no executables")
+	}
+	for _, e := range exp.Executables {
+		if e.Build.Toolchain != theirs || !slices.ContainsFunc(e.Build.Flags, func(s string) bool { return strings.Contains(s, "-X "+theirVar+"="+f.o.Version+" ") }) {
+			t.Fatalf("%s: %+v", e.Name, e.Build)
+		}
+	}
+}
+
 // B1: publish takes --receipts (both spellings, anywhere after publish) and its pre-tag gate is held to it.
 func TestReceiptsGate_publishTakesReceipts(t *testing.T) {
 	for _, args := range [][]string{

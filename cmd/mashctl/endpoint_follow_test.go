@@ -17,8 +17,8 @@ type keptCase struct {
 }
 
 // followKept runs the refused command and then each hint as printed, while a hint runs into a further refusal that keeps
-// the file, at most steps times. It requires that the .pending file is then gone from its path: moved aside with its
-// bytes, or finished.
+// the file, at most steps times. It requires that the .pending file is then gone from its path: moved aside by a hint,
+// with its bytes where the hint put it, or else finished by a run that succeeded.
 func followKept(t *testing.T, h *fleetEnv, c keptCase, steps int) (hints []string) {
 	t.Helper()
 	was := mustRead(t, c.pending)
@@ -26,19 +26,27 @@ func followKept(t *testing.T, h *fleetEnv, c keptCase, steps int) (hints []strin
 	if code != 1 || gone(t, c.pending) {
 		t.Fatalf("not a refusal that keeps the file: %d %q", code, se)
 	}
+	aside := "" // where a hint moved the .pending file
 	for range steps {
 		hint := hintLine(t, se)
 		hints = append(hints, hint)
 		if c.public != "" {
 			hint = strings.Replace(hint, "--public-key PATH", "--public-key "+c.public, 1)
 		}
+		for _, step := range strings.Split(hint, " && ") {
+			if w := strings.Fields(step); len(w) == 4 && w[0] == "mv" && strings.Trim(w[2], "'") == c.pending {
+				aside = strings.Trim(w[3], "'")
+			}
+		}
 		_, se, code = followHint(t, h, hint)
 		if gone(t, c.pending) {
-			if aside := c.pending + ".old"; !gone(t, aside) && string(mustRead(t, aside)) != string(was) {
-				t.Fatalf("%s does not hold what was kept", aside)
-			}
-			if code != 0 && !strings.Contains(hints[len(hints)-1], "mv -n ") {
-				t.Fatalf("%q: %d %q", hints, code, se)
+			switch {
+			case aside != "":
+				if gone(t, aside) || string(mustRead(t, aside)) != string(was) {
+					t.Fatalf("%q: %s does not hold what was kept", hints, aside)
+				}
+			case code != 0:
+				t.Fatalf("%q: the file is gone and the run failed: %d %q", hints, code, se)
 			}
 			return hints
 		}

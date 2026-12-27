@@ -367,6 +367,9 @@ func TestEndpointStagedKeyOfAnotherAddressStays(t *testing.T) {
 			t.Errorf("%v changed something", args)
 		}
 	}
+	if _, ok := h.record(ad("fk-c")); ok || !gone(t, out) {
+		t.Error("the refused create left a record or an output")
+	}
 }
 
 // A second --public-key rotation on the --out path of one that was stopped is refused and leaves the first's marker,
@@ -587,6 +590,53 @@ func TestEndpointOutputLockSpansPublication(t *testing.T) {
 			}
 			if outIat(t, out, a, join) <= iat || outSubject(t, out, join) != pub || len(bakFiles(t, out)) != 0 {
 				t.Error("the output was not replaced in place by the rerun")
+			}
+		})
+	}
+}
+
+// A reissue holds the output's lock across the same spans: around each removal of <out>.pending, and from the check of
+// the staged key to past the publication.
+func TestEndpointReissueOutputLockSpans(t *testing.T) {
+	for _, c := range []string{"finished", "publication join", "publication creds"} {
+		t.Run(c, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			shortLockWait(t, 20*time.Millisecond)
+			a := ad("span-re")
+			var between []string
+			var args []string
+			var out string
+			at := func(when string) {
+				between = append(between, when)
+				secondCreate(t, h, out, when)
+			}
+			want := 3
+			if c == "finished" {
+				args, out = stoppedRun(t, h, "reissue", a, true)
+				epBeforeKeepCheck = func() { at("before the output is kept") }
+				want = 2
+			} else {
+				h.seed(a)
+				args, out = []string{"endpoint", "reissue", a.String()}, h.creds(a)
+				if c == "publication join" {
+					out = filepath.Join(t.TempDir(), "p.join")
+					args = append(args, "--out", out)
+				}
+				epAfterStage = func() { at("after the key is staged") }
+				epAfterEnroll = func() { at("before the publication") }
+			}
+			epAtRemove = func(removed bool) {
+				if removed {
+					at("after the removal")
+				} else if c == "finished" {
+					at("at the removal")
+				}
+			}
+			t.Cleanup(func() { epAtRemove, epBeforeKeepCheck, epAfterStage, epAfterEnroll = nil, nil, nil, nil })
+			if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || len(between) < want {
+				t.Fatalf("%d %q, seams %v", code, se, between)
 			}
 		})
 	}

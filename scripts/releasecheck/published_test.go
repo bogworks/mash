@@ -46,14 +46,17 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		setAssets(t, f, nil)
+		// Made-up hashes: a real build of x would download the Go it declares.
+		hashes := map[release.Binary]string{}
+		for _, b := range release.Binaries() {
+			hashes[b] = shaOf(b.AssetName())
+		}
+		setAssetsOf(t, f, hashes, nil)
 		f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), draft)
-		hashes := f.ourBuilds()
 		restore()
 		ours := len(release.Binaries())
 
-		// The assets were built above with the checkout's Go; the hook answers with those hashes and records which Go the
-		// gate asked for, so theirs is never downloaded.
+		// The hook answers with the hashes above and records which Go the gate asked for, so theirs is never downloaded.
 		asked := map[string]bool{}
 		f.o.build = func(_ context.Context, _, out, goos, goarch, _, _ string) (string, error) {
 			for _, kv := range release.BuildEnv(nil, goos, goarch) {
@@ -81,6 +84,40 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		if len(release.Binaries()) != ours {
 			t.Error("the checkout's asset set was not restored")
 		}
+	}
+}
+
+// A candidate that is not a published release is refused when it declares another Go than this checkout, before the tag
+// and as a draft, although every build of it would use the Go it declares.
+func TestCandidateWithAnotherToolchainIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const theirs = "go1.20.1"
+	build, _ := declareRelease(t, f.repo, release.Targets)
+	write(t, f.repo, "internal/release/build.go", strings.Replace(build, release.Toolchain, theirs, 1))
+	gitT(t, f.repo, "add", "internal/release")
+	gitT(t, f.repo, "commit", "-q", "-m", "another toolchain")
+	gitT(t, f.repo, "push", "-q", "origin", "main")
+	f.x = gitT(t, f.repo, "rev-parse", "HEAD")
+	f.o.X = f.x
+	f.setCI(release.RequiredChecks...)
+	write(t, filepath.Dir(f.o.GH), "x", f.x)
+	// Theirs is never downloaded: the builds are faked, and succeed.
+	f.o.build = func(_ context.Context, _, out, _, _, version, commit string) (string, error) {
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return "", err
+		}
+		return "same", writeExec(out, []byte("#!/bin/sh\necho 'mash v"+version+" ("+shortCommit(commit)+")'\n"))
+	}
+	want := "declares Go toolchain " + theirs + ", this checkout " + release.Toolchain
+	if err := f.check(); exitCode(err) != 3 || !strings.Contains(err.Error(), want) {
+		t.Errorf("before the tag: want exit 3 naming both toolchains, got %d: %v", exitCode(err), err)
+	}
+	gitT(t, f.repo, "tag", "-f", "-s", "v0.1.0", "-m", "release", f.x)
+	gitT(t, f.repo, "push", "-q", "-f", "origin", "v0.1.0")
+	write(t, filepath.Dir(f.o.GH), "assets.json", `{"isDraft":true,"assets":[]}`)
+	if err := checkAssets(context.Background(), f.o); exitCode(err) != 3 || !strings.Contains(err.Error(), want) {
+		t.Errorf("draft: want exit 3 naming both toolchains, got %d: %v", exitCode(err), err)
 	}
 }
 

@@ -114,7 +114,7 @@ func TestAsReleasedRefusesAVersionVarInAFormItCannotRead(t *testing.T) {
 
 // BuildCmd stamps the variable the source being built declares, not this checkout's.
 func TestBuildCmdStampsTheVariableTheSourceDeclares(t *testing.T) {
-	const head = "package release\n"
+	const head = "package release\nconst Toolchain = \"" + Toolchain + "\"\n"
 	for name, c := range map[string]struct{ buildGo, want string }{ // want "": an error
 		"declared":   {head + "const VersionVar = \"github.com/bogworks/mash/internal/version.Version\"\n", "7.8.9 dev"},
 		"absent":     {head, "dev 7.8.9"},
@@ -158,6 +158,84 @@ func TestBuildCmdStampsTheVariableTheSourceDeclares(t *testing.T) {
 				t.Fatalf("%q %v, want %q", got, err, c.want)
 			}
 		})
+	}
+}
+
+// BuildCmd builds with the toolchain the source declares, and refuses a source that declares none it can read.
+func TestBuildCmdTakesTheToolchainTheSourceDeclares(t *testing.T) {
+	t.Setenv("GOPROXY", "off") // the toolchain that does not exist is never looked for on a network
+	for name, c := range map[string]struct{ decl, want string }{
+		"another":    {"const Toolchain = \"go1.999.0\"\n", "go1.999.0"},
+		"absent":     {"", "no readable Toolchain"},
+		"not a pin":  {"const Toolchain = \"auto\"\n", "no readable Toolchain"},
+		"two names":  {"const Toolchain, Other = \"go1.20.1\", \"x\"\n", "no readable Toolchain"},
+		"not quoted": {"const Toolchain = other\n", "no readable Toolchain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := t.TempDir()
+			writeBuildGo(t, src, "package release\n"+c.decl)
+			if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module github.com/bogworks/mash\n\ngo 1.27\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := BuildCmd(context.Background(), src, filepath.Join(t.TempDir(), "mash"), "", "", "7.8.9", "abc123", "mash")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want an error naming %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+// Every go command of a build, the module checks as much as the compile, runs under the toolchain the source declares.
+func TestBuildCmdRunsEveryGoCommandUnderTheDeclaredToolchain(t *testing.T) {
+	bin, src := t.TempDir(), t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	// A go that records each call's toolchain and, for a build, creates what -o names.
+	fake := "#!/bin/sh\ncase \"$1\" in mod) c=\"$1 $2\" ;; *) c=$1 ;; esac\necho \"$GOTOOLCHAIN $c\" >> '" + calls + "'\n" +
+		"o=\nfor a; do [ \"$o\" = -o ] && : > \"$a\"; o=$a; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeBuildGo(t, src, "package release\nconst Toolchain = \"go1.999.0\"\n")
+	if _, err := BuildCmd(context.Background(), src, filepath.Join(t.TempDir(), "mash"), "", "", "7.8.9", "abc123", "mash"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "go1.999.0 mod download\ngo1.999.0 mod verify\ngo1.999.0 build\n"; string(got) != want {
+		t.Errorf("go was called as\n%swant\n%s", got, want)
+	}
+}
+
+// A ".." after a symlink goes up from where the link leads, so the declarations are read from that tree.
+func TestSourceBuildReadsTheTreeTheFilesystemNames(t *testing.T) {
+	root := t.TempDir()
+	named, lexical := filepath.Join(root, "far", "src"), filepath.Join(root, "near", "src")
+	writeBuildGo(t, named, "package release\nconst Toolchain = \"go1.20.1\"\n")
+	writeBuildGo(t, lexical, "package release\nconst Toolchain = \"go1.21.1\"\n")
+	if err := os.MkdirAll(filepath.Join(root, "far", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "near", "link")
+	if err := os.Symlink(filepath.Join(root, "far", "deep"), link); err != nil {
+		t.Fatal(err)
+	}
+	tc, _, err := SourceBuild(link+"/../src", "7.8.9", "abc123")
+	if err != nil || tc != "go1.20.1" {
+		t.Fatalf("%q %v, want go1.20.1", tc, err)
+	}
+}
+
+func writeBuildGo(t *testing.T, src, body string) {
+	t.Helper()
+	p := filepath.Join(src, "internal", "release", "build.go")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
