@@ -1,10 +1,10 @@
 package endpoint
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,7 +61,8 @@ func entriesOf(seqs []uint64) []seqEntry {
 // StoredScanDone reports whether the list in the state directory dir says that the stored-mail scan is done.
 func StoredScanDone(dir string) bool { return readSeqList(filepath.Join(dir, malformedSeqsFile)).Done }
 
-// readSeqList reads a list file. A missing or damaged file reads as empty; a damaged line is skipped.
+// readSeqList reads a list file. A missing or damaged file reads as empty; a damaged line is skipped. A last line
+// without its newline is damaged, whatever it reads as: a write broke off in it. The header alone is taken.
 func readSeqList(path string) seqList {
 	var l seqList
 	f, err := os.Open(path)
@@ -69,14 +70,22 @@ func readSeqList(path string) seqList {
 		return l
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		l.Damaged = true
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if rest, ok := strings.CutPrefix(line, refusedSeqsHeader); ok {
 			l.ID = strings.TrimSpace(rest)
+			continue
+		}
+		if i == len(lines)-1 || strings.HasSuffix(line, brokenMark) {
+			l.Damaged = true
 			continue
 		}
 		if rest, ok := strings.CutPrefix(line, refusedSeqsPruned); ok {
@@ -102,9 +111,6 @@ func readSeqList(path string) seqList {
 		} else {
 			l.Damaged = true
 		}
-	}
-	if sc.Err() != nil {
-		l.Damaged = true
 	}
 	return l
 }
@@ -157,15 +163,7 @@ func (e *Endpoint) appendListEntry(ctx context.Context, p string, l seqList, ent
 			}
 		}
 	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, werr := f.WriteString(entryLine(ent))
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	return werr
+	return appendSeqLine(p, entryLine(ent))
 }
 
 // malformedPath is the list file of this endpoint.

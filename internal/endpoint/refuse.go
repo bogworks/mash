@@ -1,9 +1,11 @@
 package endpoint
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"os"
@@ -921,19 +923,57 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 			}
 		}
 	}
+	return appendSeqLine(p, entryLine(seqEntry{Seq: seq}))
+}
+
+// openSeqList opens a sequence list to append to it; a var so a test can make it fail.
+var openSeqList = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_APPEND|os.O_RDWR, 0o600) }
+
+// writeSeqLine writes to a sequence list; a var so a test can make the write break off.
+var writeSeqLine = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+
+// brokenMark ends a line that was left without its newline, so that it is not read as a number later.
+const brokenMark = "!"
+
+// appendSeqLine appends line, which ends in a newline, to the sequence list p. A write that fails is cut off again, so
+// that the next try does not join its number to what is left. A line that a kill or an older mash left without a
+// newline is ended first, marked as broken. The file is not written anew: two serves can write to it at a handover,
+// and a rename would lose what the other one added. The caller holds refusedMu.
+func appendSeqLine(p, line string) (err error) {
 	f, err := openSeqList(p)
 	if err != nil {
 		return err
 	}
-	_, werr := fmt.Fprintf(f, "%d\n", seq)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	old, err := io.ReadAll(f)
+	if err != nil {
+		return err
 	}
-	return werr
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		if bytes.IndexByte(old, '\n') < 0 && bytes.HasPrefix(old, []byte(refusedSeqsHeader)) {
+			line = "\n" + line // the header alone
+		} else {
+			line = brokenMark + "\n" + line
+		}
+	}
+	n, err := writeSeqLine(f, []byte(line))
+	if err == nil && n < len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		// Not when the file has grown by more than this write: another serve's line would go with it.
+		if st, serr := f.Stat(); serr == nil && st.Size() == int64(len(old)+n) {
+			if terr := f.Truncate(int64(len(old))); terr != nil {
+				err = errors.Join(err, terr)
+			}
+		}
+	}
+	return err
 }
-
-// openSeqList opens a sequence list to append to it; a var so a test can make the write fail.
-var openSeqList = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600) }
 
 // deliveredEarlier reports whether serve recorded this unverified message as delivered, under accept_unverified, before:
 // a redelivery (its ack was lost, or serve restarted with the setting off) keeps that verdict and is not refused now,
