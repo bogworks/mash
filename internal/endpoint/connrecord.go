@@ -3,6 +3,7 @@ package endpoint
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -26,4 +27,25 @@ func isAuthFailure(err error) bool {
 	t := strings.ToLower(err.Error())
 	return strings.Contains(t, "authorization violation") || strings.Contains(t, "authentication revoked") ||
 		strings.Contains(t, "authentication expired")
+}
+
+// refusalLogEvery is how often a sign-in that stays refused is logged again (ClientOptions.KeepTrying).
+const refusalLogEvery = time.Minute
+
+// refusalLog keeps the log of a refused sign-in from flooding: every try is refused and reported.
+type refusalLog struct{ at time.Time } // the last line; zero: nothing is refused
+
+func (r *refusalLog) due(now time.Time) bool {
+	if !r.at.IsZero() && now.Sub(r.at) < refusalLogEvery {
+		return false
+	}
+	r.at = now
+	return true
+}
+
+// over reports that a refusal was logged and ends it.
+func (r *refusalLog) over() bool {
+	was := !r.at.IsZero()
+	r.at = time.Time{}
+	return was
 }

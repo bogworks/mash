@@ -593,6 +593,10 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		// -1: nothing is kept while cut off, so a send that failed cannot go out later, after its retry window.
 		more = append(more, nats.ReconnectBufSize(-1), nats.DisconnectErrHandler(is), nats.ReconnectErrHandler(is))
 	}
+	var refused refusalLog // used by the callbacks only, which run one at a time
+	if opts.KeepTrying {
+		more = append(more, nats.IgnoreAuthErrorAbort())
+	}
 	nc, err := connect(ctx, cfg.URL, append(append(append(more, natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)...), tlsReq...),
 		creds,
 		nats.Name("mash "+ident.String()),
@@ -601,7 +605,12 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectWait(2*time.Second),
 		nats.ReconnectJitter(5*time.Second, 5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-			plain.Printf("nats: %v", err)
+			switch {
+			case !opts.KeepTrying || !isAuthFailure(err):
+				plain.Printf("nats: %v", err)
+			case refused.due(time.Now()):
+				plain.Printf("nats: %v (still trying)", err)
+			}
 			refs.note(err)
 			if isAuthFailure(err) {
 				call(err)
@@ -610,6 +619,9 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectHandler(func(*nats.Conn) {
 			if down != nil { // the callbacks run one at a time
 				down.Store(&connState{reconnects: read(down).reconnects + 1})
+			}
+			if refused.over() {
+				plain.Print("nats: the server accepts the sign-in again")
 			}
 			call(nil)
 		}),
