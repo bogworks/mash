@@ -812,3 +812,30 @@ func bakFiles(t *testing.T, path string) []string {
 	}
 	return m
 }
+
+// A creds file whose user JWT no longer decodes is still a creds file: backed up and replaced, not refused. A seed
+// without the block is a private key.
+func TestOutFreeCountsAUserJWTBlockAsCreds(t *testing.T) {
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "x.creds")
+	damaged := "-----BEGIN NATS USER JWT-----\ndamaged\n------END NATS USER JWT------\n\n" + string(seed) + "\n"
+	if err := os.WriteFile(p, []byte(damaged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ref := epOutFree(p); ref != nil {
+		t.Errorf("damaged creds refused: %s", ref.Detail)
+	}
+	if err := os.WriteFile(p, seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if epOutFree(p) == nil {
+		t.Error("a bare seed is not refused")
+	}
+}

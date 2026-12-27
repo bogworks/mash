@@ -4,8 +4,6 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/cliframe"
-	"github.com/bogworks/mash/internal/config"
-	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/natsauth"
 )
 
@@ -68,9 +66,5 @@ func flagWord(flag, value, placeholder string) string {
 
 // againWord is value as one word of a shell command, or placeholder when it is empty or must not be shown.
 func againWord(value, placeholder string) string {
-	v := config.Escape(value)                       // not cut: the command is run again as printed
-	if v == "" || v != value || echo.Path(v) != v { // an escaped value names something else
-		return placeholder
-	}
-	return shellQuote(v)
+	return cliframe.ShellWord(value, placeholder)
 }

@@ -106,8 +106,8 @@ func lockFile(ctx context.Context, path string) (*os.File, func(), error) {
 
 // afterCheck runs between the check and the final read before the rename; tests use it to change the file there. The
 // final read is a best-effort check: it narrows, but cannot close, the window for a writer that takes no lock, because
-// the read and the rename are two operations. Swap and mashctl's reissue and renew take "<path>.lock"; "mash join"
-// does not, so this re-read is what narrows the window for it.
+// the read and the rename are two operations. Swap, "mash join --replace" and mashctl's endpoint create, reissue and
+// renew take "<path>.lock"; a person editing the file does not.
 var afterCheck = func() {}
 
 // SetAfterCheckForTest installs f as the hook Swap runs between its check and its final read, and returns the function
@@ -236,15 +236,50 @@ func sameFile(f *os.File, path string) bool {
 	return herr == nil && nerr == nil && os.SameFile(held, named)
 }
 
+// ResolveError is Lock's failure for a creds path whose links cannot be followed: one that leads nowhere, or into a
+// folder that cannot be searched.
+type ResolveError struct{ Err error }
+
+func (e *ResolveError) Error() string { return "credswap: " + e.Err.Error() }
+
+// Unwrap returns the failure of the file system.
+func (e *ResolveError) Unwrap() error { return e.Err }
+
+// Lock takes the lock that every writer of the creds file at path holds while it reads and replaces it: "<path>.lock",
+// and then, when path is a symlink, the lock of the file it leads to, so every alias of one file contends on that
+// file's lock (unless that is the lock file already held: only a folder on the way is a symlink). It returns the
+// resolved path, which is resolved under the first lock, and the func that releases both. A lock held too long
+// (lockWait, or ctx done first) is ErrLockTimeout; a path that cannot be resolved is a *ResolveError.
+func Lock(ctx context.Context, path string) (resolved string, unlock func(), err error) {
+	locked, unlockSupplied, err := lockFile(ctx, path)
+	if err != nil {
+		return "", nil, err
+	}
+	resolved, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		unlockSupplied()
+		return "", nil, &ResolveError{err}
+	}
+	if resolved == path || sameFile(locked, resolved+".lock") {
+		return resolved, unlockSupplied, nil
+	}
+	// The supplied path's lock first, then the resolved file's. A writer through the target alone takes only the
+	// resolved lock, so this order cannot deadlock.
+	_, unlockResolved, err := lockFile(ctx, resolved)
+	if err != nil {
+		unlockSupplied()
+		return "", nil, err
+	}
+	return resolved, func() { unlockResolved(); unlockSupplied() }, nil
+}
+
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and renew take an exclusive lock on
-// "<path>.lock". Swap holds it from the read to the rename, so two deliveries cannot cross: the one that waits re-reads
-// the file and is judged against the newer credential. "mash join" takes no lock; the re-read before the rename is a
-// best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If
-// path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link; it
-// then also takes "<resolved>.lock", so every alias of one file contends on that file's lock, unless that is the lock
-// file it already holds (only a folder on the way is a symlink). A failed check, a changed file or a lock held too long
+// only if the file still holds the bytes Check judged. It takes Lock and holds it from the read to the rename, so two
+// deliveries cannot cross: the one that waits re-reads the file and is judged against the newer credential. "mash join
+// --replace" and mashctl's endpoint create, reissue and renew take "<path>.lock" too. The re-read before the rename is
+// a best-effort check for a writer that takes no lock. If path is a symlink, Swap replaces the file it points to, not
+// the link. A failed check, a changed file or a lock held too long
 // (lockWait, or ctx done first, in SwapContext) replaces nothing. The file is read as the rest of mash reads creds
 // (config.ReadCredsFile): a regular file, not readable by other users.
 func Swap(path, delivered string, want Want) error {
@@ -254,25 +289,11 @@ func Swap(path, delivered string, want Want) error {
 // SwapContext is Swap with a context: a wait for either lock (the supplied path's, then the resolved file's, both under
 // ctx) ends when ctx is done, as ErrLockTimeout, so a caller with a deadline is not held up for lockWait per lock.
 func SwapContext(ctx context.Context, path, delivered string, want Want) error {
-	locked, unlock, err := lockFile(ctx, path)
+	path, unlock, err := Lock(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	supplied := path
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
-		return fmt.Errorf("credswap: %w", err)
-	}
-	if path != supplied && !sameFile(locked, path+".lock") {
-		// The supplied path's lock first, then the resolved file's. A swap through the target alone takes only the
-		// resolved lock, so this order cannot deadlock.
-		_, unlockResolved, err := lockFile(ctx, path)
-		if err != nil {
-			return err
-		}
-		defer unlockResolved()
-	}
 	cur, err := config.ReadCredsFile(path)
 	if err != nil {
 		return fmt.Errorf("credswap: %w", err)

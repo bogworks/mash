@@ -1872,6 +1872,48 @@
         "exit": 1
        },
        {
+        "case": "A rewritten config.json is backed up",
+        "text": "backed up\n  /home/ada/.config/mash/config.json\n  to\n  /home/ada/.config/mash/config.json.bak.20261224T120000Z",
+        "stream": "stderr",
+        "exit": 0,
+        "note": "standard output is the success text, as above. The line is printed only when the join succeeds, with --json too. A line of at most 80 columns stays on one: 'backed up PATH to PATH.bak.TIME'; a longer one is printed as shown. The paths are absolute and the time is UTC."
+       },
+       {
+        "case": "--replace saves the old creds",
+        "text": "backed up\n  /home/ada/.config/mash/acme.demo.bob.creds\n  to\n  /home/ada/.config/mash/acme.demo.bob.creds.bak.20261224T120000Z",
+        "stream": "stderr",
+        "exit": 0,
+        "note": "standard output is the success text, as above. The line is printed only when the join succeeds, with --json too. A line of at most 80 columns stays on one: 'backed up PATH to PATH.bak.TIME'; a longer one is printed as shown. The paths are absolute and the time is UTC."
+       },
+       {
+        "case": "--replace over a private key",
+        "text": "error: ~/.config/mash/acme.demo.bob.creds already exists",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "The file at the creds path holds an nkey seed or a PEM private key and is no creds or join file. Nothing is changed."
+       },
+       {
+        "case": "Creds that cannot be read",
+        "text": "error: cannot read ~/.config/mash/acme.demo.bob.creds: permission denied;\n       nothing was changed\nhint: mv -n /home/ada/.config/mash/acme.demo.bob.creds /home/ada/.config/mash/acme.demo.bob.creds.old && mash join acme.demo.bob.join --replace",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "With --replace. The reason is the one the system gives: a link that leads nowhere says 'no such file or directory'."
+       },
+       {
+        "case": "Another writer holds the creds lock",
+        "text": "error: ~/.config/mash/acme.demo.bob.creds is locked by another writer;\n       nothing was changed\nhint: mash join acme.demo.bob.join --replace",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "With --replace, after waiting 10 seconds. A renewal of the endpoint takes the same lock."
+       },
+       {
+        "case": "A file of the folder is a link that leads nowhere",
+        "text": "error: cannot read ~/.config/mash/config.json: a link to a missing file;\n       nothing was changed\nhint: mash doctor",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "config.json and ca.pem, with or without --replace."
+       },
+       {
         "case": "Could not finish and could not undo",
         "text": "error: could not finish and could not undo: ~/.config/mash/acme.demo.bob.creds left; old creds kept at ~/.config/mash/acme.demo.bob.creds.old\nhint: mash doctor",
         "stream": "stderr",
@@ -1910,7 +1952,7 @@
      },
      {
       "name": "x-notes",
-      "value": "It asks nothing: the file came from whoever runs your mesh. How it works. Whoever runs the mesh runs 'mashctl endpoint create acme.demo.bob --out acme.demo.bob.join' and gets one text file. They get that file to the other machine by any route they trust. There, 'mash join acme.demo.bob.join' copies its three parts into the configuration folder: the server address or addresses, the certificate authority's certificate if the server uses its own, and a NATS creds file (a user JWT and its seed). After that, mash status works. When the endpoint made its own key, the join file holds no seed and --key supplies it. Planned: a way for mash join to ask to join and wait for approval. THE JOIN FILE is JSON, written with mode 600, with these fields: \"mash_join\": 1 (the format's version); \"address\"; \"servers\": a list of addresses; \"ca\": the certificate authority's certificate as PEM text, or null; and either \"creds\": the whole text of a NATS creds file, or, when the endpoint made its own key, \"user_jwt\": the user JWT alone. One configuration folder serves one mesh; a join file for another mesh needs another folder. The certificate authority's certificate is kept in the folder as ca.pem, and every endpoint in the folder trusts it; a join file that brings a different one, or none where the folder has one, or one where the folder has none and already holds an endpoint or names servers in config.json, is refused, with or without --replace. The first join into an empty folder sets it; a folder that already holds an endpoint and has no ca.pem refuses a join file that brings one, with the same 'different ca' line, and a folder whose config.json already names servers but holds no endpoint refuses it with 'this folder has a server but no endpoint'. A JOIN FILE THAT HOLDS A SEED IS A SECRET FILE, and so is the file --key names: the file --key names is checked before it is read, and a join file is opened to see whether it holds a seed and then checked before anything is installed: it must be a plain file, owned by you, readable by you alone, or join refuses with the two cases above. A join file that holds only a user JWT is not checked for owner or mode, but any join file that is not a plain file (a directory, a FIFO, a device) gets the 'not a plain file of your own' line."
+      "value": "It asks nothing: the file came from whoever runs your mesh. How it works. Whoever runs the mesh runs 'mashctl endpoint create acme.demo.bob --out acme.demo.bob.join' and gets one text file. They get that file to the other machine by any route they trust. There, 'mash join acme.demo.bob.join' copies its three parts into the configuration folder: the server address or addresses, the certificate authority's certificate if the server uses its own, and a NATS creds file (a user JWT and its seed). After that, mash status works. A config.json that join rewrites, and creds that --replace replaces, are first saved beside the file as <name>.bak.<time> (mode 0600), and standard error says 'backed up PATH to PATH.bak.TIME'. --replace with the creds already installed writes and saves nothing, and a join that fails leaves the files as they were and no backup. --replace holds the creds lock that a renewal takes, and changes nothing when another writer holds it. Creds that cannot be read are refused and nothing is changed; the hint moves the file aside and runs the join again. A config.json or ca.pem that is a link to a missing file stops the join too. --replace never replaces a private key that is not in a creds or join file: where the creds file holds one, join says PATH already exists and changes nothing. A file with a creds file's user JWT block counts as a creds file, also when the JWT no longer decodes: it is backed up, then replaced. When the endpoint made its own key, the join file holds no seed and --key supplies it. Planned: a way for mash join to ask to join and wait for approval. THE JOIN FILE is JSON, written with mode 600, with these fields: \"mash_join\": 1 (the format's version); \"address\"; \"servers\": a list of addresses; \"ca\": the certificate authority's certificate as PEM text, or null; and either \"creds\": the whole text of a NATS creds file, or, when the endpoint made its own key, \"user_jwt\": the user JWT alone. One configuration folder serves one mesh; a join file for another mesh needs another folder. The certificate authority's certificate is kept in the folder as ca.pem, and every endpoint in the folder trusts it; a join file that brings a different one, or none where the folder has one, or one where the folder has none and already holds an endpoint or names servers in config.json, is refused, with or without --replace. The first join into an empty folder sets it; a folder that already holds an endpoint and has no ca.pem refuses a join file that brings one, with the same 'different ca' line, and a folder whose config.json already names servers but holds no endpoint refuses it with 'this folder has a server but no endpoint'. A JOIN FILE THAT HOLDS A SEED IS A SECRET FILE, and so is the file --key names: the file --key names is checked before it is read, and a join file is opened to see whether it holds a seed and then checked before anything is installed: it must be a plain file, owned by you, readable by you alone, or join refuses with the two cases above. A join file that holds only a user JWT is not checked for owner or mode, but any join file that is not a plain file (a directory, a FIFO, a device) gets the 'not a plain file of your own' line."
      }
     ]
    },
