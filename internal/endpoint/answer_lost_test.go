@@ -225,7 +225,8 @@ func (q *asked) wantUnconfirmed(t *testing.T, text string) {
 	err := <-q.err
 	var refused *PromptRefusedError
 	if !errors.As(err, &refused) || refused.Code != "503" ||
-		refused.Desc != "the answer could not be confirmed as sent; it may be missing" {
+		refused.Desc != "the answer could not be confirmed as sent; it may be missing. "+
+			"The other side has the prompt and may have acted on it" {
 		t.Errorf("asker got %q, error %v; want the 503 end", q.out.String(), err)
 	}
 	if q.out.String() != text {

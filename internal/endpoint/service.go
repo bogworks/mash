@@ -101,6 +101,9 @@ var answerFlushLimit = 5 * time.Second
 // answerUnconfirmed ends a prompt whose answer may have lost a part with a broken connection.
 const answerUnconfirmed = "the answer could not be confirmed as sent; it may be missing"
 
+// answerUnconfirmedAsker is what the asker is told: a second prompt could have the work done twice.
+const answerUnconfirmedAsker = answerUnconfirmed + ". The other side has the prompt and may have acted on it"
+
 // openPrompt is one live prompt. mu serialises everything published on its
 // reply subject, so nothing can follow the terminator (SAP §6.5).
 type openPrompt struct {
@@ -205,7 +208,7 @@ func (e *Endpoint) endAnswer(ctx context.Context, p *openPrompt) error {
 	}
 	was := e.nc.Stats().Reconnects
 	connected := e.nc.Status() == nats.CONNECTED
-	sent := e.publishError(p.reply, "503", answerUnconfirmed) == nil
+	sent := e.publishError(p.reply, "503", answerUnconfirmedAsker) == nil
 	switch {
 	case !sent:
 	case connected:
@@ -628,7 +631,8 @@ func (s *service) forget(id string) {
 
 // Reply answers a live prompt with a response chunk; done ends the stream.
 // Nothing is sent once the prompt has ended (answered or timed out). An error says that the chunk was not sent, or
-// may not have arrived; with done, the asker is then told so instead of being given a whole answer.
+// may not have arrived; with done, the asker is then
+// told so, or its own time limit ends the prompt with an error; it is not given a whole answer.
 func (e *Endpoint) Reply(requestID, text string, done bool) error {
 	svc := e.svc()
 	if svc == nil {

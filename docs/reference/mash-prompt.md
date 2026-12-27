@@ -77,7 +77,7 @@ error: the connection was lost while the answer came in; part of it may be missi
 Stream: stderr. Exit code: 1.
 
 ```text
-error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing
+error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it
 ```
 
 ### mash prompt --help

@@ -2335,7 +2335,7 @@
        },
        {
         "case": "The answering side could not confirm its answer",
-        "text": "error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing",
+        "text": "error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it",
         "stream": "stderr",
         "exit": 1,
         "issue": "#3212",

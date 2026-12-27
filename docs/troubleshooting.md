@@ -167,7 +167,7 @@ On the machine that runs `mashctl`, `mashctl doctor` checks the server, mash's s
 
 ## `mash prompt` says that part of the answer may be missing
 
-`error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it`, or `error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing`: a connection broke on your side or on the answering side, and the answer that was printed may have a gap. The other side has the prompt and may have acted on it, so look at what it did before asking again: a second prompt is a new one, and the work may be done twice. An agent whose `reply` tool says that the answer, or a part of it, could not be confirmed, or that the end of the answer was not sent, sends the whole answer as mail: the asker's prompt ends with an error, whatever follows.
+`error: the connection was lost while the answer came in; part of it may be missing. The other side has the prompt and may have acted on it`, or `error: prompt refused: 503 the answer could not be confirmed as sent; it may be missing. The other side has the prompt and may have acted on it`: a connection broke on your side or on the answering side, and the answer that was printed may have a gap. The other side has the prompt and may have acted on it, so look at what it did before asking again: a second prompt is a new one, and the work may be done twice. An agent whose `reply` tool says that the answer, or a part of it, could not be confirmed, or that the end of the answer was not sent, sends the whole answer as mail: the asker's prompt ends with an error, whatever follows.
 
 ## A peer shows `offline` in `who`
 
