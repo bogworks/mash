@@ -2,7 +2,10 @@ package endpoint
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +71,184 @@ func TestReceiveCredentialBehindUnreadMail(t *testing.T) {
 	g.wantUnconfirmed(pullMessages)
 	if s := p.log.String(); !strings.Contains(s, "found this credential already") {
 		t.Fatalf("the delivery:\n%s", s)
+	}
+}
+
+// limit sets how many mails the server leaves unconfirmed at most.
+func (g *rig) limit(n int) {
+	g.t.Helper()
+	cfg := g.info().Config
+	cfg.MaxAckPending = n
+	if _, err := g.js.UpdateConsumer(context.Background(), taddr("a").InboxStream(), cfg); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// A renewal that the server does not send, as many mails being unconfirmed as it allows, is installed all the same.
+func TestReceiveCredentialBehindTheLimit(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	g.limit(3)
+	for range 3 {
+		g.send("mail")
+	}
+	p := g.hold()
+	g.waiting(p, 3)
+	tok := g.f.e.Reissue(t, g.f.creds["a"], tdot("a"), credIat(t, g.f.creds["a"])+5)
+	g.f.mailCredential(t, "a", tok)
+	untilWithin(t, 10*time.Second, "the renewal installed",
+		func() bool { return holdsCredential(g.f.creds["a"], tok) }, p.log.String)
+	g.wantUnconfirmed(4)
+}
+
+// gets has f told of each sequence that a direct read of the mailbox asks for.
+func (g *rig) gets(f func(seq uint64)) {
+	g.t.Helper()
+	tap := g.f.e.Conn(g.t, g.f.e.AdminCreds)
+	if _, err := tap.Subscribe("$JS.API.DIRECT.GET."+taddr("a").InboxStream(), func(m *nats.Msg) {
+		var ask struct {
+			Seq uint64 `json:"seq"`
+		}
+		if json.Unmarshal(m.Data, &ask) == nil {
+			f(ask.Seq)
+		}
+	}); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := tap.Flush(); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// holdNoCreds is hold with a credentials file that is not there, so that a delivery cannot be swapped in. appear puts
+// the file there.
+func (g *rig) holdNoCreds() (p program, creds string, appear func()) {
+	g.t.Helper()
+	creds = filepath.Join(g.t.TempDir(), "a.creds")
+	p = g.open(g.line.url())
+	p.ep.cfg.Creds = creds
+	return g.take(p), creds, func() {
+		old, err := os.ReadFile(g.f.creds["a"])
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		if err := os.WriteFile(creds+".new", old, 0o600); err != nil {
+			g.t.Fatal(err)
+		}
+		if err := os.Rename(creds+".new", creds); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+}
+
+// A renewal that could not be installed when it came, and that more mail has followed than the pull loop holds, is
+// read again by itself and installed. The mail between is not read again.
+func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	setVar(t, &credentialRetryDelay, time.Minute) // the server does not send it again in this test
+	g := newRig(t, 0)
+	var first, between atomic.Int32 // reads of the delivery, and of the mail between it and what arrived last
+	g.gets(func(seq uint64) {
+		switch {
+		case seq == 1:
+			first.Add(1)
+		case seq <= pullMessages:
+			between.Add(1)
+		}
+	})
+	tok := g.f.e.Reissue(t, g.f.creds["a"], tdot("a"), credIat(t, g.f.creds["a"])+5)
+	p, creds, appear := g.holdNoCreds()
+	g.f.mailCredential(t, "a", tok)
+	untilWithin(t, 10*time.Second, "the delivery handed back",
+		func() bool { return strings.Contains(p.log.String(), "will be retried") }, p.log.String)
+	for range pullMessages {
+		g.send("mail")
+	}
+	g.waiting(p, pullMessages-1) // nothing more is asked for
+	between.Store(0)             // each was read once, to be judged
+	untilWithin(t, 10*time.Second, "read again at several ticks",
+		func() bool { return first.Load() >= 3 }, p.log.String)
+	appear()
+	untilWithin(t, 10*time.Second, "the renewal installed",
+		func() bool { return holdsCredential(creds, tok) }, p.log.String)
+	untilWithin(t, 10*time.Second, "forgotten", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.renewals) == 0 && p.r.looked == pullMessages+1 && !p.r.looking
+	}, p.log.String)
+	if n := between.Load(); n != 0 {
+		t.Fatalf("%d reads of the mail between", n)
+	}
+	g.wantUnconfirmed(pullMessages + 1)
+}
+
+// A renewal that only the look finds, and that it cannot install yet, is read again by itself: the mail stored after
+// it is not read again.
+func TestReceiveCredentialFoundByTheLookRetried(t *testing.T) {
+	setVar(t, &receiveTidy, 200*time.Millisecond)
+	g := newRig(t, 0)
+	const renewal, more = pullMessages + 1, 5
+	var reads, after atomic.Int32 // of the delivery, and of the mail after it
+	g.gets(func(seq uint64) {
+		switch {
+		case seq == renewal:
+			reads.Add(1)
+		case seq > renewal && seq <= renewal+more:
+			after.Add(1)
+		}
+	})
+	for range pullMessages {
+		g.send("mail")
+	}
+	tok := g.f.e.Reissue(t, g.f.creds["a"], tdot("a"), credIat(t, g.f.creds["a"])+5)
+	p, creds, appear := g.holdNoCreds()
+	g.waiting(p, pullMessages) // nothing more is asked for
+	g.f.mailCredential(t, "a", tok)
+	for range more {
+		g.send("after")
+	}
+	readAgain := func(n int32) {
+		t.Helper()
+		want := reads.Load() + n
+		untilWithin(t, 10*time.Second, "the renewal read again",
+			func() bool { return reads.Load() >= want }, p.log.String)
+	}
+	readAgain(2) // a look that saw all the mail has ended
+	after.Store(0)
+	readAgain(3)
+	if n := after.Load(); n != 0 {
+		t.Fatalf("%d reads of the mail after the renewal", n)
+	}
+	appear()
+	untilWithin(t, 10*time.Second, "the renewal installed",
+		func() bool { return holdsCredential(creds, tok) }, p.log.String)
+	untilWithin(t, 10*time.Second, "forgotten", func() bool {
+		p.r.mu.Lock()
+		defer p.r.mu.Unlock()
+		return len(p.r.renewals) == 0 && p.r.looked == renewal+more && !p.r.looking
+	}, p.log.String)
+	g.wantUnconfirmed(renewal + more)
+}
+
+// Handed-back mail that the mailbox dropped does not fill the consumer for Fetch.
+func TestReceiveFetchDroppedHandedBack(t *testing.T) {
+	setVar(t, &leaseConfirmFor, time.Hour) // a forced verdict holds as long as the test needs it
+	g := newRig(t, 0)
+	m := g.refusedAndLate()
+	g.limit(1)
+	p := g.hold()
+	confirmed := func(v leaseVerdict) {
+		p.ep.live.mu.Lock()
+		defer p.ep.live.mu.Unlock()
+		p.ep.live.res, p.ep.live.at = v, time.Now()
+	}
+	confirmed(verdictUnknown) // the name cannot be confirmed: the refusal hands the mail back
+	p.r.arrive(stayNak{m})
+	confirmed(0)
+	g.keepNewest(1)
+	got, err := p.r.Fetch(ctxFor(t, 15*time.Second), 10)
+	if err != nil || len(got) != 1 || string(got[0].Mail.Body) != "late" {
+		t.Fatalf("Fetch: %d mails, %v; want the one on its way\nlog:\n%s", len(got), err, p.log)
 	}
 }
 

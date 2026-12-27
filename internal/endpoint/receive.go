@@ -104,10 +104,13 @@ type Receiver struct {
 	aside map[uint64]bool
 	// unchecked is the stream sequences that one try here could not check. After a second such try they are aside.
 	unchecked map[uint64]bool
-	seen      *seenSet
-	changed   chan struct{} // closed and made anew at each change that a waiting call looks for
-	pull      *inboxPull    // written by run, and by Stop once run has returned
-	ending    bool          // pull was told to end
+	// renewals is the stream sequences of credential deliveries that arrived and were not acknowledged, or that a look
+	// could not install yet, and that no look has settled: the cursor passes them, so each is read by itself.
+	renewals map[uint64]bool
+	seen     *seenSet
+	changed  chan struct{} // closed and made anew at each change that a waiting call looks for
+	pull     *inboxPull    // written by run, and by Stop once run has returned
+	ending   bool          // pull was told to end
 	// judged rises when a mail that judge looked at comes to be open or aside from being neither.
 	judged int
 	// settled rises when a mail has left the server's count of unconfirmed mail, or may have. settling is the number of
@@ -119,6 +122,7 @@ type Receiver struct {
 	floor   uint64 // that consumer's ack floor (stream sequence) when last asked; 0: not known
 	gap     uint64 // consumer sequence of the newest delivery that skipped one, not yet known to be ours; 0: none
 	limit   int    // the consumer's MaxAckPending, as last read; 0 or less: none
+	first   uint64 // the mailbox's oldest sequence, as last read; 0: not read
 	// high is the highest stream sequence delivered here, looked how far lookForCredential has read, looking that one
 	// is under way.
 	high, looked uint64
@@ -156,9 +160,10 @@ func (e *Endpoint) StartReceiving(ctx context.Context) (*Receiver, error) {
 		quit: make(chan struct{}), exited: make(chan struct{}),
 		working: receiveWorking, try: receiveTry, retry: receiveRetry, tidy: receiveTidy,
 		list: map[uint64]*receiveEntry{}, aside: map[uint64]bool{}, unchecked: map[uint64]bool{},
-		changed: make(chan struct{}),
-		seen:    newSeenSet(e.dupWindow()),
-		top:     ci.Delivered.Consumer, created: ci.Created, limit: ci.Config.MaxAckPending}
+		renewals: map[uint64]bool{},
+		changed:  make(chan struct{}),
+		seen:     newSeenSet(e.dupWindow()),
+		top:      ci.Delivered.Consumer, created: ci.Created, limit: ci.Config.MaxAckPending}
 	r.seen.ackFloors = map[string]func() (uint64, bool){"": r.ackFloor}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if beforeRegister != nil {
@@ -402,12 +407,12 @@ func (r *Receiver) giveUp() {
 	e := r.e
 	// First, so that no Confirm goes out while or after the mail is handed back: its number may be another mail's.
 	r.finish(&LeaseLostError{Key: e.key})
+	r.awaitSettling() // a try under way may still acknowledge
 	r.giveBack()
 	cancel, done, lose, ok := r.startedFor()
 	if !ok {
 		return
 	}
-	r.awaitSettling() // a try under way may still acknowledge
 	cancel() // no refresh may take the name again
 	select {
 	case <-done:
@@ -424,11 +429,6 @@ func (r *Receiver) giveUp() {
 	lose(&LeaseLostError{Key: e.key}) // counts for nothing if that lease was given up meanwhile
 }
 
-// startedFor is what ends the lease r was started for. ok is false once that lease is being given up (stopLease).
-func (r *Receiver) startedFor() (cancel context.CancelFunc, done chan struct{}, lose func(error), ok bool) {
-	e := r.e
-	e.receiveMu.Lock()
-	defer e.receiveMu.Unlock()
 // awaitSettling waits until no confirmTry is under way, and ackTimeout in all at most. Tries run by themselves, never
 // on a goroutine that gives up.
 func (r *Receiver) awaitSettling() {
@@ -448,6 +448,11 @@ func (r *Receiver) awaitSettling() {
 	}
 }
 
+// startedFor is what ends the lease r was started for. ok is false once that lease is being given up (stopLease).
+func (r *Receiver) startedFor() (cancel context.CancelFunc, done chan struct{}, lose func(error), ok bool) {
+	e := r.e
+	e.receiveMu.Lock()
+	defer e.receiveMu.Unlock()
 	if e.receivable != r.loss {
 		return nil, nil, nil, false
 	}
@@ -659,9 +664,13 @@ func (r *Receiver) arrive(m jetstream.Msg) bool {
 		r.settled++ // judge may have acknowledged it
 		// Not acknowledged, the server still has it. One that could not be checked is waited for once: after the second
 		// such try it is aside, so that Fetch is not held up, and the server goes on sending it.
+		if !jm.acked && len(m.Headers().Values(CredentialHeader)) > 0 {
+			r.renewals[jm.seq] = true
+		}
 		switch {
 		case jm.acked:
 			delete(r.unchecked, jm.seq)
+			delete(r.renewals, jm.seq)
 		case checked || jm.aside || r.aside[jm.seq] || r.unchecked[jm.seq]:
 			if !jm.aside && !r.aside[jm.seq] {
 				r.judged++
@@ -918,6 +927,9 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 				return err
 			}
 			first := st.CachedInfo().State.FirstSeq
+			r.mu.Lock()
+			r.first = first
+			r.mu.Unlock()
 			for _, seq := range here {
 				if seq < first {
 					o--
@@ -972,7 +984,7 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 		changed, err := r.changed, r.failedLocked()
 		// All is here: as many as the server had unacknowledged or pending. Full: the server sends no more.
 		all := counted && open+r.judged-judged >= unconfirmed
-		full := r.limit > 0 && r.open+len(r.aside) >= r.limit
+		full := r.fullLocked()
 		// Or enough for max, or so much that the pull loop, which counts it, would soon ask for no more.
 		enough := len(r.waiting) >= min(max-len(got), pullMessages/2)
 		r.mu.Unlock()
@@ -1079,6 +1091,7 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 		en.done, en.msg, en.p = true, nil, pending{}
 		r.open = max(r.open-1, 0)
 	}
+	r.wakeLocked()
 	r.mu.Unlock()
 	answer <- err
 }
@@ -1091,7 +1104,6 @@ func (r *Receiver) confirmTry(en *receiveEntry, msg jetstream.Msg, answer chan<-
 func (r *Receiver) dropDone() {
 	if !r.e.nc.IsConnected() {
 		return
-	r.wakeLocked()
 	}
 	r.mu.Lock()
 	done := map[uint64]*receiveEntry{} // done, and after not known yet
@@ -1139,6 +1151,7 @@ func (r *Receiver) dropDone() {
 		}
 	}
 	maps.DeleteFunc(r.unchecked, func(seq uint64, _ bool) bool { return seq <= r.floor })
+	maps.DeleteFunc(r.renewals, func(seq uint64, _ bool) bool { return seq <= r.floor })
 	for seq, en := range done {
 		if r.list[seq] != en || !en.done {
 			continue
@@ -1150,10 +1163,41 @@ func (r *Receiver) dropDone() {
 	}
 }
 
-// lookForCredential looks for a credential delivery when the pull loop asks for nothing: behind mail that the program
+// sendsNoMore is whether the server sends no mail now: the pull loop asks for nothing, or as much mail is unconfirmed
+// as the consumer allows. Only for run, whose pull is.
+func (r *Receiver) sendsNoMore() bool {
+	if r.pull.full() {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fullLocked()
+}
+
+// fullLocked is whether as much mail is unconfirmed as the consumer allows. What is below first, the mailbox has
+// dropped, and the server does not count it.
+func (r *Receiver) fullLocked() bool {
+	if r.limit <= 0 {
+		return false
+	}
+	n := r.open + len(r.aside)
+	for seq := range r.aside {
+		if seq < r.first {
+			n--
+		}
+	}
+	for seq, en := range r.list {
+		if !en.done && seq < r.first {
+			n--
+		}
+	}
+	return n >= r.limit
+}
+
+// lookForCredential looks for a credential delivery when the server sends no more: behind mail that the program
 // does not take, a renewal would wait until the old credential has run out. One look at a time, beside run.
 func (r *Receiver) lookForCredential() {
-	if r.pull == nil || !r.pull.full() || !r.e.nc.IsConnected() {
+	if r.pull == nil || !r.e.nc.IsConnected() || !r.sendsNoMore() {
 		return
 	}
 	r.mu.Lock()
@@ -1164,12 +1208,12 @@ func (r *Receiver) lookForCredential() {
 	r.looking = true
 	r.wg.Add(1)
 	// What was delivered has been handled, and what was read here need not be read again.
-	go r.look(max(r.high, r.looked))
+	go r.look(slices.Sorted(maps.Keys(r.renewals)), max(r.high, r.looked))
 }
 
-// look reads the mail stored after the sequence after for a credential delivery, and installs it. It acknowledges
-// nothing: the delivery that comes later finds the credential already held.
-func (r *Receiver) look(after uint64) {
+// look reads the deliveries at again, then the mail stored after the sequence after, for a credential delivery, and
+// installs it. It acknowledges nothing: the delivery that comes later finds the credential already held.
+func (r *Receiver) look(again []uint64, after uint64) {
 	defer r.wg.Done()
 	looked := after
 	defer func() {
@@ -1185,37 +1229,61 @@ func (r *Receiver) look(after uint64) {
 		return
 	}
 	state := s.CachedInfo().State
-	start := max(state.FirstSeq, after+1)
-	if start > state.LastSeq {
-		return
-	}
+	r.mu.Lock()
+	r.first = state.FirstSeq
+	r.mu.Unlock()
 	incomplete := func() error {
 		if ctx.Err() != nil && r.ctx.Err() == nil {
 			return ErrCredentialScanIncomplete
 		}
 		return nil
 	}
-	scanned, err := e.scanCredentials(ctx, s, start, state.LastSeq, incomplete,
-		func(raw *jetstream.RawStreamMsg) (bool, error) {
-			if !e.mayAck(pending{}) {
-				return true, errNameNotHeld
-			}
-			taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
-			if errors.Is(terr, credswap.ErrNotNewer) {
-				return false, nil // a later one was installed meanwhile
-			}
-			switch e.settleCredential(taken, report, terr, r.tidy, func() {}) {
-			case credentialLost:
-				return true, errNameNotHeld
-			case credentialRetry:
-				return true, nil
-			}
-			return false, nil
-		})
-	looked = max(after, scanned)
+	var putBack uint64 // the newest delivery that is to be tried again
+	// scan reads from start to last; on is false when nothing more is to be read now.
+	scan := func(start, last uint64) (scanned uint64, on bool) {
+		scanned, err := e.scanCredentials(ctx, s, start, last, incomplete,
+			func(raw *jetstream.RawStreamMsg) (bool, error) {
+				if !e.mayAck(pending{}) {
+					return true, errNameNotHeld
+				}
+				taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
+				if errors.Is(terr, credswap.ErrNotNewer) {
+					return false, nil // a later one was installed meanwhile
+				}
+				switch e.settleCredential(taken, report, terr, r.tidy, func() {}) {
+				case credentialLost:
+					return true, errNameNotHeld
+				case credentialRetry: // the next tick reads it by itself, and the cursor goes on
+					putBack = raw.Sequence
+					r.mu.Lock()
+					r.renewals[raw.Sequence] = true
+					r.mu.Unlock()
+				}
+				return false, nil
+			})
+		if r.ctx.Err() != nil || errors.Is(err, errNameNotHeld) || errors.Is(err, ErrCredentialScanIncomplete) {
+			return scanned, false
+		}
+		if err != nil {
+			e.log.Printf("looking for a credential delivery: %v", err)
+		}
+		return scanned, true
+	}
+	for _, seq := range again {
+		scanned, on := scan(seq, seq)
+		if scanned >= seq && putBack != seq { // settled
+			r.mu.Lock()
+			delete(r.renewals, seq)
+			r.mu.Unlock()
+		}
+		if !on {
+			return
+		}
+	}
 	// The next tick goes on where this one stopped.
-	if err != nil && r.ctx.Err() == nil && !errors.Is(err, errNameNotHeld) && !errors.Is(err, ErrCredentialScanIncomplete) {
-		e.log.Printf("looking for a credential delivery: %v", err)
+	if start := max(state.FirstSeq, after+1); start <= state.LastSeq {
+		scanned, _ := scan(start, state.LastSeq)
+		looked = max(after, scanned)
 	}
 }
 
