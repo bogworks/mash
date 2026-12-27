@@ -29,11 +29,13 @@ func realWindows(t *testing.T) (restore func()) {
 	return restore
 }
 
-// TestMain sets the umask the folder check needs, and the short read wait.
+// TestMain sets the umask the folder check needs, and the short read wait, and removes what mashBin built.
 func TestMain(m *testing.M) {
 	readWait = testReadWait
 	syscall.Umask(0o022) // the folder check refuses a group-writable folder; a 002 umask would make every test folder one
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = os.RemoveAll(mashBinDir) // here, not deferred: os.Exit runs no deferred call
+	os.Exit(code)
 }
 
 // atTerminal makes the tool print --json as it does at a terminal (indented) for the rest of the test. The tests capture

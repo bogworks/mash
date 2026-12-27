@@ -33,12 +33,16 @@ func hintLine(t *testing.T, se string) string {
 // pkgDir is the folder of this package, taken before a test changes the working folder.
 var pkgDir, _ = os.Getwd()
 
+// mashBinDir is the folder mashBin built into, "" when it never ran; TestMain removes it.
+var mashBinDir string
+
 // mashBin is the mash command, built once: a hint that names it is run through its own dispatcher.
 var mashBin = sync.OnceValues(func() (string, error) {
 	dir, err := os.MkdirTemp("", "mashbin")
 	if err != nil {
 		return "", err
 	}
+	mashBinDir = dir
 	bin := filepath.Join(dir, "mash")
 	cmd := exec.Command("go", "build", "-o", bin, "../mash")
 	cmd.Dir = pkgDir
