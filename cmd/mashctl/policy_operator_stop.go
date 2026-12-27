@@ -182,6 +182,9 @@ func reportIssuerStop(err error, in *epInput, g cliframe.Global, cfg config.Conf
 	if !errors.As(err, &stop) || !errors.As(headlined(stop.err, paths...), &ce) {
 		return 0, false
 	}
+	if paths[0] != "" { // the output path: a .pending file beside it is named here as in any other refusal
+		errors.As(epNoteKept(ce, paths[0]+".pending"), &ce)
+	}
 	words := []string{"mashctl endpoint create", in.addr.String()}
 	for _, f := range []string{"--out", "--public-key"} {
 		if v := in.values[f]; v != "" {
