@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -293,7 +295,11 @@ func TestSeenRedeliveryAfterALaterCopyWasDropped(t *testing.T) {
 func TestSeenRedeliveryOfAnUnackedRepeat(t *testing.T) {
 	e, run := keyRig(t)
 	dir := e.cfg.StateDir
-	e.cfg.StateDir = "/dev/null/x" // the drop of b cannot be recorded
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.StateDir = filepath.Join(file, "x") // the drop of b cannot be recorded
 	a, b := keyMail(1, "a", 0), keyMail(2, "b", time.Minute)
 	run(true, a, b)
 	e.cfg.StateDir = dir
