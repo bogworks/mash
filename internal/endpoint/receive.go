@@ -1046,7 +1046,8 @@ func (r *Receiver) Fetch(ctx context.Context, max int) ([]*Received, error) {
 				return answer(err)
 			}
 			r.mu.Lock()
-			held = r.holdsLimitLocked() // the drain may have taken the last one it may
+			// Both anew: the drain may have taken the last one it may, or dropped copies, which makes room.
+			full, held = r.fullLocked(), r.holdsLimitLocked()
 			r.mu.Unlock()
 			if len(got) >= max || (all || full || held) && !blocked {
 				return answer(nil)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,10 @@ type cutter struct {
 	// stalled, and held: what the client sent since.
 	stalled bool
 	held    bytes.Buffer
+	// paused: nothing the client sends reaches the server until it is closed.
+	paused chan struct{}
+	// lose: the next HPUB holding it is dropped, and the connection breaks at the PING after it.
+	lose string
 }
 
 // gate is the way back to the client, shut while the proxy is stalled.
@@ -99,11 +104,26 @@ func (p *cutter) upstream(c, s net.Conn) {
 		if hit {
 			p.trap = ""
 		}
-		stalled := p.stalled
+		stalled, paused := p.stalled, p.paused
 		if stalled {
 			p.held.Write(line)
 		}
+		lost := 0
+		if p.lose != "" && bytes.HasPrefix(line, []byte("HPUB ")) && bytes.Contains(line, []byte(p.lose)) {
+			f := bytes.Fields(line)
+			lost, _ = strconv.Atoi(string(f[len(f)-1]))
+			p.lose, p.trap = "", "PING"
+		}
 		p.mu.Unlock()
+		if lost > 0 {
+			if _, err := io.CopyN(io.Discard, r, int64(lost)+2); err != nil {
+				return
+			}
+			continue
+		}
+		if paused != nil {
+			<-paused
+		}
 		if hit {
 			_, _ = c.Close(), s.Close()
 			close(p.cut)
@@ -116,6 +136,20 @@ func (p *cutter) upstream(c, s net.Conn) {
 			return
 		}
 	}
+}
+
+// pause holds what the client sends until the returned function is called.
+func (p *cutter) pause() (resume func()) {
+	c := make(chan struct{})
+	p.mu.Lock()
+	p.paused = c
+	p.mu.Unlock()
+	return sync.OnceFunc(func() {
+		p.mu.Lock()
+		p.paused = nil
+		p.mu.Unlock()
+		close(c)
+	})
 }
 
 func (p *cutter) swallow(at string) { p.mu.Lock(); p.trap = at; p.mu.Unlock() }
@@ -542,4 +576,75 @@ func TestAnswerTimeoutDuringTheFlush(t *testing.T) {
 		t.Error(err)
 	}
 	q.wantWhole(t, "in time")
+}
+
+// prompted is AnswerPrompt of q's prompt with a ctx that lasts d.
+func (q *asked) prompted(t *testing.T, d time.Duration, text string) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return q.a.AnswerPrompt(ctx, q.id, text)
+}
+
+// The answer goes with the connection, and the 503 is lost before the next one breaks: the asker gets no plain end.
+func TestAnswerPromptErrorEndLostSendsNoEmptyEnd(t *testing.T) {
+	q := ask(t)
+	was := q.a.nc.Stats().Reconnects
+	cut := q.proxy.cut
+	var once sync.Once
+	hook := func() {
+		once.Do(func() {
+			<-cut
+			anew(t, q.a.nc, was)
+			q.proxy.mu.Lock()
+			q.proxy.cut, q.proxy.lose = make(chan struct{}), q.wire.Subject
+			q.proxy.mu.Unlock()
+		})
+	}
+	answerSentHook.Store(&hook)
+	t.Cleanup(func() { answerSentHook.Store(nil) })
+	q.proxy.swallow("LOSTPART")
+	if err := q.prompted(t, 20*time.Second, "LOSTPART"); err == nil {
+		t.Error("AnswerPrompt said nothing")
+	}
+	if m, err := q.wire.NextMsg(3 * time.Second); err == nil {
+		t.Errorf("on the reply subject: header %v, data %q; want nothing", m.Header, m.Data)
+	}
+	select {
+	case err := <-q.err:
+		t.Errorf("the asker's prompt ended: %q, %v", q.out.String(), err)
+	default:
+		q.stop()
+		<-q.err
+	}
+}
+
+// ctx ends while the server is silent: AnswerPrompt returns with it, and the asker gets the 503 and then the end once
+// the server answers again.
+func TestAnswerPromptSilentServerThenEnd(t *testing.T) {
+	setVar(t, &answerFlushLimit, 20*time.Second)
+	q := ask(t)
+	resume := q.proxy.pause()
+	t.Cleanup(resume)
+	start := time.Now()
+	err := q.prompted(t, 500*time.Millisecond, "all of it")
+	if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d > 2*time.Second {
+		t.Errorf("AnswerPrompt: %v after %v", err, d)
+	}
+	resume()
+	q.wantUnconfirmed(t, "all of it")
+}
+
+// Close right after does not wait for the server's silence to end.
+func TestAnswerPromptThenCloseWithASilentServer(t *testing.T) {
+	setVar(t, &answerFlushLimit, time.Minute)
+	q := ask(t)
+	resume := q.proxy.pause()
+	t.Cleanup(resume)
+	if err := q.prompted(t, 500*time.Millisecond, "all of it"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("AnswerPrompt: %v", err)
+	}
+	within(t, 20*time.Second, "Close", q.a.Close)
+	q.stop()
+	<-q.err
 }

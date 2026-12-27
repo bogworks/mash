@@ -66,6 +66,8 @@ type ClientOptions struct {
 	// PlainLog is for the reports that the commands print without the endpoint's name: what the NATS client reports by
 	// itself, and the warning about a shared launch token. nil: Log.
 	PlainLog *log.Logger
+	// RoutineLog is for the reports about something that worked. nil: Log.
+	RoutineLog *log.Logger
 	// VerifyDiscovery turns on the S5 checks of discovery for this endpoint (REQ-016, TO-12): presence and the
 	// recipient discovery of prompt accept an answer only when it accepts it, and count the ones that fail. nil: off.
 	VerifyDiscovery VerifyFunc

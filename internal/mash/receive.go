@@ -39,7 +39,7 @@ func (e *Endpoint) receive(ctx context.Context) (*Mail, error) {
 	if got.m != nil {
 		return mailOf(got.m), nil
 	}
-	return nil, e.receiveError(c.ctx, got.err, "Receive waited for mail")
+	return nil, e.receiveError(c.caller, c.ctx, got.err, "Receive waited for mail")
 }
 
 func (e *Endpoint) fetch(ctx context.Context, max int) ([]*Mail, error) {
@@ -65,7 +65,7 @@ func (e *Endpoint) fetch(ctx context.Context, max int) ([]*Mail, error) {
 		}
 	})
 	if !got.returned || got.err != nil {
-		return nil, e.receiveError(c.ctx, got.err, "Fetch asked for mail")
+		return nil, e.receiveError(c.caller, c.ctx, got.err, "Fetch asked for mail")
 	}
 	var out []*Mail
 	for _, m := range got.m {
@@ -92,15 +92,15 @@ func (e *Endpoint) confirm(ctx context.Context, m *Mail) error {
 	if ok && err == nil {
 		return nil
 	}
-	return e.receiveError(c.ctx, err, fmt.Sprintf("Confirm waited for the server to note mail #%d", m.Number))
+	return e.receiveError(c.caller, c.ctx, err, fmt.Sprintf("Confirm waited for the server to note mail #%d", m.Number))
 }
 
-// receivingCall is what Receive, Fetch and Confirm work with: the receiver of the held name; ctx, with the call's time
-// limit; act, which Close ends too. The caller calls done.
+// receivingCall is what Receive, Fetch and Confirm work with: the receiver of the held name; caller, the context as it
+// was given; ctx, with the call's time limit; act, which Close ends too. The caller calls done.
 type receivingCall struct {
-	r        *endpoint.Receiver
-	ctx, act context.Context
-	done     func()
+	r                *endpoint.Receiver
+	caller, ctx, act context.Context
+	done             func()
 }
 
 // receiving starts such a call. ctx gets limit when it has no deadline (0: none). check looks at the arguments.
@@ -120,6 +120,7 @@ func (e *Endpoint) receiving(ctx context.Context, call string, limit time.Durati
 	if err := ctx.Err(); err != nil {
 		return c, fmt.Errorf("mash: the context had ended before %s started: %w", call, err)
 	}
+	c.caller = ctx
 	cancelLimit := context.CancelFunc(func() {})
 	if _, ok := ctx.Deadline(); !ok && limit > 0 {
 		ctx, cancelLimit = context.WithTimeout(ctx, limit)
@@ -152,8 +153,9 @@ func handOver[T any](ctx context.Context, take func() T, back func(T)) (got T) {
 	return got
 }
 
-// receiveError words why Receive, Fetch or Confirm failed; err is nil when the wait was given up. waited says what for.
-func (e *Endpoint) receiveError(ctx context.Context, err error, waited string) error {
+// receiveError words why Receive, Fetch, Confirm or NextPrompt failed; err is nil when the wait was given up. waited
+// says what for. caller is the context as it was given, ctx the one with the call's time limit.
+func (e *Endpoint) receiveError(caller, ctx context.Context, err error, waited string) error {
 	var lost *endpoint.LeaseLostError
 	switch {
 	case e.closed.Load():
@@ -162,12 +164,12 @@ func (e *Endpoint) receiveError(ctx context.Context, err error, waited string) e
 		return e.lossError(err)
 	}
 	if end := ctx.Err(); end != nil {
-		out := fmt.Errorf("mash: the context ended while %s: %w", waited, end)
-		if !e.ep.Down() {
-			return out
+		out := &apiError{text: fmt.Sprintf("mash: the context ended while %s: %s", waited, end), cause: end}
+		if e.ep.Down() {
+			down := downError(e.ep.Disconnected())
+			out.text, out.kind = out.text+"; the connection is down: "+said(down), downKind(caller, down)
 		}
-		down := downError(e.ep.Disconnected())
-		return &apiError{text: out.Error() + "; the connection is down: " + said(down), kind: down, cause: end}
+		return ownLimit(caller, ctx, out)
 	}
 	if e.ep.Down() {
 		return downError(e.ep.Disconnected())
@@ -178,10 +180,11 @@ func (e *Endpoint) receiveError(ctx context.Context, err error, waited string) e
 	var answered *jetstream.APIError
 	if errors.As(err, &answered) {
 		return &apiError{text: "mash: the server answered with an error while " + waited + ": " + answered.Description +
-			"; try again", cause: err}
+			"; try again", kind: ErrUnreachable, cause: err}
 	}
 	// The core names what it reads from; a caller of this package knows nothing of it.
-	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", cause: err}
+	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", kind: ErrUnreachable,
+		cause: err}
 }
 
 // receivingError is why Hold could not start to receive, without the core's names for what it reads from.
@@ -209,7 +212,7 @@ func mailOf(r *endpoint.Received) *Mail {
 	return &Mail{Number: m.Seq, Key: r.Nonce, From: sap.Display(m.From), Trust: Trust(m.Trust), Time: m.At,
 		Kind: cmp.Or(Kind(m.Kind), Task), Urgent: m.Urgent, Text: string(m.Body),
 		InReplyTo: m.ReplyTo, Forwarded: originOf(m.Via),
-		Signed: Signed{Subject: r.Subject, Header: r.Sender, Body: m.Body, Key: r.PublicKey}, got: r}
+		Signed: Signed{Subject: r.Subject, Header: r.Sender, Body: m.Body, PublicKey: r.PublicKey}, got: r}
 }
 
 // originOf reads the core's "<origin> #<seq>"; nil when it is empty or not one.

@@ -29,6 +29,9 @@ import (
 // maxCredentialBody bounds what is read as a credential: a user JWT is a few hundred bytes.
 const maxCredentialBody = 16 << 10
 
+// tookLine begins the report of a delivery that passed the checks and replaced the creds file.
+const tookLine = "mash took a new credential for this endpoint"
+
 // TakeCredential takes a credential delivery for the endpoint addr whose creds file is credsPath. hdr and body are the
 // message's. A message without CredentialHeader is not a delivery: it returns report "" and does nothing. Otherwise
 // report is one plain line for the person or agent, and the JWT is never in it.
@@ -74,7 +77,7 @@ func TakeCredentialContext(ctx context.Context, credsPath string, addr sap.Addre
 	if uc, derr := jwt.DecodeUserClaims(strings.TrimSpace(delivered)); derr == nil {
 		issued = " (issued " + time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339) + ")"
 	}
-	return true, "mash took a new credential for this endpoint" + issued, nil
+	return true, tookLine + issued, nil
 }
 
 // unreadVersionError is the refusal of a delivery whose version this mash does not read. It is a fault of the delivery,
@@ -218,7 +221,12 @@ func (e *Endpoint) settleCredential(taken bool, report string, terr error, retry
 		e.log.Printf("a credential delivery could not be handled and will be retried in %s: %v", retryIn, terr)
 		return credentialRetry
 	}
-	e.log.Printf("%s", report)
+	// A credential "already in the creds file" may have expired since, so only a newly taken one is routine.
+	out := e.log
+	if strings.HasPrefix(report, tookLine) {
+		out = e.routine()
+	}
+	out.Printf("%s", report)
 	e.credMu.Lock()
 	e.credLast = report
 	notify := e.credReport

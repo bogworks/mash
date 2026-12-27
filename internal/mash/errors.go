@@ -32,6 +32,25 @@ func (e *apiError) Unwrap() []error {
 	return []error{e.kind, e.cause}
 }
 
+// ownLimit is out, from a call that may have been ended by mash's own time limit: limited is caller with that limit.
+// When it was, out matches ErrUnreachable too, unless it names a remedy of its own.
+func ownLimit(caller, limited context.Context, out error) error {
+	if caller.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) ||
+		!errors.Is(out, context.DeadlineExceeded) || errors.Is(out, ErrUnreachable) || saysWhatToDo(out) {
+		return out
+	}
+	return &apiError{text: out.Error(), kind: ErrUnreachable, cause: out}
+}
+
+// downKind is down, the error of a lost connection, as the kind of a call's error. It is nil when the caller's own
+// context has ended and down is ErrUnreachable: such a call's error does not match that.
+func downKind(caller context.Context, down error) error {
+	if caller.Err() != nil && errors.Is(down, ErrUnreachable) {
+		return nil
+	}
+	return down
+}
+
 // credsFileError is a credentials file that cannot be used.
 type credsFileError struct{ err error }
 
@@ -115,6 +134,11 @@ func apiErr(err error) error {
 		}
 		return &apiError{text: "mash: the endpoint's directory record could not be read; try again: " + why,
 			kind: ErrUnreachable, cause: err}
+	// The core's reads of the directory that lost a race have no error value of their own.
+	case strings.Contains(err.Error(), "while it was read; try again"):
+		return as(ErrUnreachable, "")
+	case passing(err):
+		return as(ErrUnreachable, "the server is temporarily unavailable; try again")
 	case unreachable(err):
 		return as(ErrUnreachable, cannotReach)
 	}
@@ -174,6 +198,13 @@ func tlsError(kind, err error) error {
 	return &apiError{text: "mash: " + what + ": " + detail, cause: err}
 }
 
+// passing reports whether the server answered "JetStream system temporarily unavailable" (10008). Other answers with the
+// code 503 do not pass by themselves, for example a full mailbox or JetStream that is not enabled.
+func passing(err error) bool {
+	var answered *jetstream.APIError
+	return errors.As(err, &answered) && answered.ErrorCode == 10008
+}
+
 // unreachable reports whether err is a server that did not answer.
 func unreachable(err error) bool {
 	// Not errors.As with a net.Error: the errno of a local file that cannot be read passes for one.
@@ -187,12 +218,15 @@ func unreachable(err error) bool {
 func uncertainText(e *UncertainError) string {
 	text := "mash: the server did not answer, so the mail may or may not be stored: " +
 		"send it again within 2 minutes with the Key of this error, and it is stored once"
-	if e.Err != nil {
+	if e.Err != nil && e.gone == "" {
 		text += " (" + said(e.Err) + ")"
 	}
 	if e.ambiguous {
 		text += "; a refusal by the server was seen while several sends to this address were on their way, " +
 			"so it cannot be told which one it was for"
+	}
+	if e.gone != "" {
+		text += "; " + e.gone
 	}
 	return text
 }

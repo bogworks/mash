@@ -16,8 +16,11 @@ var errThroughDoor = errors.New("mash: this Endpoint was opened by a mash comman
 
 func init() {
 	mashdoor.Open = openDoor
-	mashdoor.Of = func(h mashdoor.Endpoint) mashdoor.Core { return h.(*Endpoint).ep }
+	mashdoor.Of = func(h mashdoor.Endpoint) mashdoor.Core { return core{h.(*Endpoint).ep} }
 }
+
+// core is what Of hands out: the methods of mashdoor.Core, and no way by type assertion to the others of the core's type.
+type core struct{ mashdoor.Core }
 
 // openDoor opens for a command: the configuration and the options go to the core as they are (ADR 0308).
 func openDoor(ctx context.Context, s mashdoor.Spec) (mashdoor.Endpoint, error) {

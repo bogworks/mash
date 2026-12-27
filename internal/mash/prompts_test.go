@@ -3,9 +3,11 @@ package mash
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,14 +152,14 @@ func TestPromptRefusedBeforeTheFirstNextPrompt(t *testing.T) {
 	_, a, _, other := holdPair(t)
 	e := openOK(t, a)
 	holdOK(t, e)
-	refused(t, askLater(t, other, "early"), "takes no prompts")
+	refused(t, askLater(t, other, "early"), "this program takes no prompts")
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := e.NextPrompt(ended)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "had ended before") {
 		t.Errorf("an ended context: %v", err)
 	}
-	refused(t, askLater(t, other, "still early"), "takes no prompts")
+	refused(t, askLater(t, other, "still early"), "this program takes no prompts")
 	switchOn(t, e)
 	res := askLater(t, other, "now")
 	answerOK(t, nextOK(t, e), "yes")
@@ -254,25 +256,28 @@ func TestPromptOneWakeForTwo(t *testing.T) {
 	}
 }
 
-// The context of the call that gets the wake ends before it can look: the other call gets the prompt. Which call gets
-// the wake is the runtime's choice, so each of the two is the one that ends once.
+// The context of the call that gets the wake ends before it can take: the other call gets the prompt. It ends at once, or
+// after a pause in which the woken call has looked at the context and waits for the lock. Which call gets the wake is the
+// runtime's choice, so each of the two is the one that ends once.
 func TestPromptArrivesAsAContextEnds(t *testing.T) {
-	for i, name := range []string{"the first ends", "the second ends"} {
-		t.Run(name, func(t *testing.T) {
-			_, e, _ := takes(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			ctxs := []context.Context{within(t, 10*time.Second), within(t, 10*time.Second)}
-			ctxs[i] = ctx
-			out := []<-chan next{nextLater(e, ctxs[0]), nextLater(e, ctxs[1])}
-			arrive(e, cancel, "one")
-			if r := end(t, out[i]); !errors.Is(r.err, context.Canceled) {
-				t.Errorf("the one that ends: %+v %v", r.p, r.err)
-			}
-			if r := end(t, out[1-i]); r.err != nil || r.p.Text != "one" {
-				t.Errorf("the other: %+v %v", r.p, r.err)
-			}
-		})
+	for _, pause := range []time.Duration{0, 100 * time.Millisecond} {
+		for i, name := range []string{"the first ends", "the second ends"} {
+			t.Run(fmt.Sprintf("%s after %v", name, pause), func(t *testing.T) {
+				_, e, _ := takes(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctxs := []context.Context{within(t, 10*time.Second), within(t, 10*time.Second)}
+				ctxs[i] = ctx
+				out := []<-chan next{nextLater(e, ctxs[0]), nextLater(e, ctxs[1])}
+				arrive(e, func() { time.Sleep(pause); cancel() }, "one")
+				if r := end(t, out[i]); !errors.Is(r.err, context.Canceled) {
+					t.Errorf("the one that ends: %+v %v", r.p, r.err)
+				}
+				if r := end(t, out[1-i]); r.err != nil || r.p.Text != "one" {
+					t.Errorf("the other: %+v %v", r.p, r.err)
+				}
+			})
+		}
 	}
 }
 
@@ -476,16 +481,134 @@ func TestPromptCloseRefusesWhatWasTaken(t *testing.T) {
 	answerFails(t, p, context.Background(), "late", errClosed)
 }
 
+// heldDeadline is a context that runs hold the first time its deadline is asked for, which Answer does before it
+// publishes anything.
+type heldDeadline struct {
+	context.Context
+	once *sync.Once
+	hold func()
+}
+
+func (c heldDeadline) Deadline() (time.Time, bool) {
+	c.once.Do(c.hold)
+	return c.Context.Deadline()
+}
+
 // Close comes while Answer is under way and has not sent: the asker is refused and Answer says closed.
 func TestPromptCloseWhileAnswerIsUnderWay(t *testing.T) {
 	_, e, other := takes(t)
 	res := askLater(t, other, "ping")
 	p := nextOK(t, e)
-	e.closed.Store(true)
-	e.ep.RefusePrompt(p.id, unanswered)
-	if err := e.answerError(context.Background(), &endpoint.NoOpenPromptError{}); !errors.Is(err, errClosed) ||
-		strings.Contains(err.Error(), mayHave) {
-		t.Errorf("got %v", err)
+	held, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	ctx := heldDeadline{within(t, 20*time.Second), new(sync.Once), func() { close(held); <-goOn }}
+	out := make(chan error, 1)
+	go func() { out <- p.Answer(ctx, "late") }()
+	end(t, held)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, res, "ended before it answered the prompt")
+	release()
+	if err := end(t, out); !errors.Is(err, errClosed) || strings.Contains(err.Error(), mayHave) {
+		t.Errorf("Answer: %v", err)
+	}
+}
+
+// The connection is down and the client holds its lock: Answer says at once that nothing was sent.
+func TestPromptAnswerWhileTheClientConnects(t *testing.T) {
+	d, a, _, other := holdPair(t)
+	g := newCutter(t, d.env.URL)
+	a.Servers = g.urls
+	a.openTimeout = 5 * time.Second // the client's connect timeout
+	e := openOK(t, a)
+	holdOK(t, e)
+	switchOn(t, e)
+	askLater(t, other, "ping")
+	p := nextOK(t, e)
+	t.Cleanup(func() { g.set(gateRefuses) }) // before Close, which waits for that lock
+	mark := "HPUB"
+	g.mark.Store(&mark)
+	_, _ = e.Send(within(t, 200*time.Millisecond), peer, "cut here", SendOptions{})
+	eventually(t, "down", e.ep.Down)
+	began := time.Now()
+	answerFails(t, p, context.Background(), "pong", ErrUnreachable, "nothing was sent and Answer can be called again",
+		"the connection is down: ")
+	quickly(t, began)
+	g.set(gateRefuses)
+	noneAbandoned(t)
+}
+
+// The context ends before anything is published: while the call has not begun, and while Answer waits beside it. A
+// second Answer then succeeds, and the asker gets that one.
+func TestPromptAnswerWhoseContextEndsBeforeThePublish(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held %v", held), func(t *testing.T) {
+			_, e, other := takes(t)
+			res := askLater(t, other, "ping")
+			p := nextOK(t, e)
+			ctx, cancel := context.WithCancel(context.Background())
+			goOn, through := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(goOn) })
+			defer release()
+			e.beforeAnswer = func() {
+				cancel()
+				if held {
+					<-goOn
+				}
+			}
+			e.afterAnswer = func() { close(through) }
+			err := p.Answer(ctx, "first")
+			if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), mayHave) ||
+				!strings.Contains(err.Error(), "nothing was sent and Answer can be called again") {
+				t.Errorf("Answer: %v", err)
+			}
+			release()
+			end(t, through)
+			e.beforeAnswer, e.afterAnswer = nil, nil
+			answerOK(t, p, "second")
+			answered(t, res, "second")
+		})
+	}
+}
+
+// The answer was published before Answer gave up: it does not say that nothing was sent.
+func TestPromptAnswerGivenUpAfterThePublish(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	ctx, cancel := context.WithCancel(context.Background())
+	goOn := make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	e.afterAnswer = func() { cancel(); <-goOn }
+	err := p.Answer(ctx, "pong")
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), mayHave) ||
+		strings.Contains(err.Error(), "nothing was sent") {
+		t.Errorf("Answer: %v", err)
+	}
+	answered(t, res, "pong")
+}
+
+// Close comes during an Answer that has published nothing: closed, and nothing about what the asker may have.
+func TestPromptCloseDuringAnUnsentAnswer(t *testing.T) {
+	_, e, other := takes(t)
+	res := askLater(t, other, "ping")
+	p := nextOK(t, e)
+	held, goOn := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	e.beforeAnswer = func() { close(held); <-goOn }
+	out := make(chan error, 1)
+	ctx := within(t, 20*time.Second)
+	go func() { out <- p.Answer(ctx, "late") }()
+	end(t, held)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := end(t, out); !errors.Is(err, errClosed) || strings.Contains(err.Error(), mayHave) {
+		t.Errorf("Answer: %v", err)
 	}
 	refused(t, res, "ended before it answered the prompt")
 }

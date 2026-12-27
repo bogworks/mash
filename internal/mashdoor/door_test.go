@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -53,7 +54,11 @@ func TestWhoImportsTheDoor(t *testing.T) {
 			return err
 		}
 		for _, im := range file.Imports {
-			if im.Path.Value == `"github.com/bogworks/mash/internal/mashdoor"` {
+			p, err := strconv.Unquote(im.Path.Value)
+			if err != nil {
+				return err
+			}
+			if p == "github.com/bogworks/mash/internal/mashdoor" {
 				got = append(got, strings.TrimPrefix(filepath.ToSlash(filepath.Dir(path)), "../../"))
 			}
 		}

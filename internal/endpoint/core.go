@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"fmt"
+	"log"
 	"maps"
 	"time"
 
@@ -31,6 +32,14 @@ func (e *Endpoint) Drop(seq uint64, sender, reason string) error {
 	}
 	e.logUnshown("dropped", "drop", seq, sender, reason, err)
 	return err
+}
+
+// routine is where a report about something that worked goes: routineLog, or log without one.
+func (e *Endpoint) routine() *log.Logger {
+	if e.routineLog != nil {
+		return e.routineLog
+	}
+	return e.log
 }
 
 // logUnshown writes the one log line of a message that is not shown. sender is what the message claims.
