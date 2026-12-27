@@ -135,10 +135,9 @@ func TestPromptPublishesNothingWhenTheContextEndedBeforeThePublish(t *testing.T)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ep.refusals.markDirty(subj) // begin runs its barrier first, and the context ends during it
-		flush := ep.refusals.flush
 		ep.refusals.flush = func(c context.Context) error {
 			cancel()
-			return flush(c)
+			return c.Err() // no flush: the server's reply could win over the ended context
 		}
 		var out bytes.Buffer
 		err = ep.Prompt(ctx, subj, "x", &out)
