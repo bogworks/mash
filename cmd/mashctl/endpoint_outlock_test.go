@@ -612,11 +612,9 @@ func TestEndpointReissueOutputLockSpans(t *testing.T) {
 				between = append(between, when)
 				secondCreate(t, h, out, when)
 			}
-			want := 3
 			if c == "finished" {
 				args, out = stoppedRun(t, h, "reissue", a, true)
 				epBeforeKeepCheck = func() { at("before the output is kept") }
-				want = 2
 			} else {
 				h.seed(a)
 				args, out = []string{"endpoint", "reissue", a.String()}, h.creds(a)
@@ -635,7 +633,7 @@ func TestEndpointReissueOutputLockSpans(t *testing.T) {
 				}
 			}
 			t.Cleanup(func() { epAtRemove, epBeforeKeepCheck, epAfterStage, epAfterEnroll = nil, nil, nil, nil })
-			if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || len(between) < want {
+			if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || len(between) < 3 {
 				t.Fatalf("%d %q, seams %v", code, se, between)
 			}
 		})

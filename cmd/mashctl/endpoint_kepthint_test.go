@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -27,10 +30,50 @@ func hintLine(t *testing.T, se string) string {
 	return strings.TrimSuffix(hint, "\n")
 }
 
-// followHint does what a hint says, step by step: move a file aside, never over another one, and run mashctl.
+// pkgDir is the folder of this package, taken before a test changes the working folder.
+var pkgDir, _ = os.Getwd()
+
+// mashBin is the mash command, built once: a hint that names it is run through its own dispatcher.
+var mashBin = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "mashbin")
+	if err != nil {
+		return "", err
+	}
+	bin := filepath.Join(dir, "mash")
+	cmd := exec.Command("go", "build", "-o", bin, "../mash")
+	cmd.Dir = pkgDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	return bin, nil
+})
+
+// runMash runs mash in the current folder with nothing configured.
+func runMash(t *testing.T, args ...string) (so, se string, code int) {
+	t.Helper()
+	bin, err := mashBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	cmd := exec.Command(bin, args...)
+	cmd.Env = []string{"HOME=" + t.TempDir()}
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return out.String(), errb.String(), cmd.ProcessState.ExitCode()
+}
+
+// followHint does what a hint says, step by step: move a file aside, never over another one, and run mashctl or mash
+// (in the current folder, so a test that follows a hint to mash changes to a temporary one first). A step that fails
+// ends it.
 func followHint(t *testing.T, h *fleetEnv, hint string) (so, se string, code int) {
 	t.Helper()
 	for _, step := range strings.Split(hint, " && ") {
+		if code != 0 {
+			break
+		}
 		w := strings.Fields(step)
 		for i := range w {
 			w[i] = strings.Trim(w[i], "'")
@@ -43,6 +86,8 @@ func followHint(t *testing.T, h *fleetEnv, hint string) (so, se string, code int
 			mustMove(t, w[2], w[3])
 		case len(w) > 1 && w[0] == "mashctl":
 			so, se, code = h.run(w[1:]...)
+		case len(w) > 1 && w[0] == "mash":
+			so, se, code = runMash(t, w[1:]...)
 		default:
 			t.Fatalf("not a step a person can run: %q", step)
 		}

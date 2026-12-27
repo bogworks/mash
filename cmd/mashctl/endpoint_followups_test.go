@@ -68,7 +68,7 @@ func TestEndpointReissueLeavesALiveMarkerToItsReissue(t *testing.T) {
 // A create or reissue whose output, read back, does not hold the run's key is no success: it keeps <out>.pending and
 // names the output, and the same command leads to an end.
 func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
-	for _, c := range []string{"create", "create-rerun", "reissue"} {
+	for _, c := range []string{"create", "create-rerun", "create-public-key", "reissue"} {
 		t.Run(c, func(t *testing.T) {
 			h, _, _ := keptEnv(t)
 			a := ad("unverified")
@@ -78,6 +78,11 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 			switch c {
 			case "create":
 				epSyncDir = func(string) error { spoil(); return nil }
+			case "create-public-key": // no .pending file: the output is read back all the same
+				out = filepath.Join(t.TempDir(), "p.join")
+				_, file, _ := epKey(t, t.TempDir(), "p")
+				args = append(args, "--out", out, "--public-key", file)
+				epAfterWrite = spoil
 			case "create-rerun":
 				args, out = stoppedRun(t, h, "create", a, false)
 				epBeforeKeepCheck = spoil
@@ -86,20 +91,28 @@ func TestEndpointUnverifiedOutputIsNotASuccess(t *testing.T) {
 				h.seed(a)
 				epBeforeVerify = spoil
 			}
-			t.Cleanup(func() { epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil })
+			t.Cleanup(func() { epSyncDir, epBeforeKeepCheck, epBeforeVerify, epAfterWrite = syncDir, nil, nil, nil })
 			so, se, code := h.run(args...)
 			want := "endpoint " + a.String() + " was " + done + ", but " + out + ", read back, does not hold its key, so " +
 				out + ".pending was kept"
+			wantHint := "mashctl endpoint " + verb + " " + a.String()
+			if c == "create-public-key" {
+				want, _, _ = strings.Cut(want, ", so ")
+				wantHint = "mashctl " + strings.Join(args, " ")
+				if strings.Contains(se, ".pending") {
+					t.Fatalf("a file that is not there is named: %q", se)
+				}
+			}
 			if code != 1 || so != "" || !strings.Contains(squeezed(se), squeezed(want)) {
 				t.Fatalf("%d %q %q", code, so, se)
 			}
-			if hint := hintLine(t, se); hint != "mashctl endpoint "+verb+" "+a.String() {
+			if hint := hintLine(t, se); hint != wantHint {
 				t.Fatalf("hint %q", hint)
 			}
-			if _, err := os.Lstat(out + ".pending"); err != nil {
+			if _, err := os.Lstat(out + ".pending"); err != nil && c != "create-public-key" {
 				t.Fatal("the pending file is gone")
 			}
-			epSyncDir, epBeforeKeepCheck, epBeforeVerify = syncDir, nil, nil
+			epSyncDir, epBeforeKeepCheck, epBeforeVerify, epAfterWrite = syncDir, nil, nil, nil
 			// The junk at the output path is in the way: each hint is followed until a run succeeds.
 			for range 3 {
 				_, se, code = followHint(t, h, hintLine(t, se))
@@ -321,12 +334,16 @@ func TestEndpointRefusedMarkedKeyHintMovesTheMarker(t *testing.T) {
 	mustMove(t, out, filepath.Join(t.TempDir(), "gone.join"))
 	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
 	_, se, code := h.run(args...)
-	hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl key create --out NAME.seed"
+	hint := "mv -n " + out + ".pending " + out + ".pending.old && mash key create --out NAME.seed"
 	if code != 1 || hintLine(t, se) != hint {
 		t.Fatalf("%d %q, want hint %q", code, se, hint)
 	}
-	mustMove(t, out+".pending", out+".pending.old")
-	_, args[len(args)-1], _ = epKey(t, t.TempDir(), "new")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if _, se, code := followHint(t, h, hintLine(t, se)); code != 0 {
+		t.Fatalf("the hint: %d %q", code, se)
+	}
+	args[len(args)-1] = filepath.Join(dir, "NAME.seed.pub")
 	if _, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") || gone(t, out) {
 		t.Fatalf("after the hint: %d %q", code, se)
 	}
