@@ -140,7 +140,7 @@ func (e *Endpoint) nextPrompt(ctx context.Context) (*Prompt, error) {
 		}
 		if ctx.Err() != nil {
 			q.passOn()
-			return nil, e.receiveError(ctx, nil, "NextPrompt waited for a prompt")
+			return nil, e.receiveError(ctx, ctx, nil, "NextPrompt waited for a prompt")
 		}
 		if p, ok := q.take(); ok {
 			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID}, nil
@@ -171,8 +171,9 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	}
 	// While the connection is down nothing can be sent. The core is not asked: it could wait for the NATS client.
 	if e.ep.Down() {
-		return e.answerError(ctx, endpoint.ErrAnswerNotSent)
+		return e.answerError(ctx, ctx, endpoint.ErrAnswerNotSent)
 	}
+	caller := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -200,11 +201,13 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	case !ok && taken.CompareAndSwap(false, true): // it can no longer publish
 		err = fmt.Errorf("%w: %w", endpoint.ErrAnswerNotSent, act.Err())
 	}
-	return e.answerError(ctx, err)
+	return e.answerError(caller, ctx, err)
 }
 
-// answerError words why Answer failed; err is nil when the wait was given up.
-func (e *Endpoint) answerError(ctx context.Context, err error) error {
+// answerError words why Answer failed; err is nil when the wait was given up. caller is the context as it was given,
+// ctx the one with the call's time limit. From that limit only an error that says that nothing was sent gets
+// ErrUnreachable.
+func (e *Endpoint) answerError(caller, ctx context.Context, err error) error {
 	var large *endpoint.AnswerTooLargeError
 	var gone *endpoint.NoOpenPromptError
 	var refused *namerule.Refusal
@@ -232,13 +235,17 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 				"can be called again: " + end.Error(), cause: err}
 			if e.ep.Down() {
 				down := downError(e.ep.Disconnected())
-				out.text, out.kind = out.text+"; the connection is down: "+said(down), down
+				out.text, out.kind = out.text+"; the connection is down: "+said(down), downKind(caller, down)
 			}
-			return out
+			return ownLimit(caller, ctx, out)
 		}
 		down := downError(e.ep.Disconnected())
-		return &apiError{text: "mash: nothing was sent and Answer can be called again; the connection is down: " +
-			said(down), kind: down, cause: err}
+		cause := err
+		if end := ctx.Err(); end != nil {
+			cause = errors.Join(err, end)
+		}
+		return ownLimit(caller, ctx, &apiError{text: "mash: nothing was sent and Answer can be called again; " +
+			"the connection is down: " + said(down), kind: downKind(caller, down), cause: cause})
 	case errors.Is(err, endpoint.ErrAnswerUnknown):
 		return &apiError{text: "mash: the answer was sent, but it is not known whether the server let it through; " +
 			mayHave, cause: err}
@@ -251,7 +258,10 @@ func (e *Endpoint) answerError(ctx context.Context, err error) error {
 		out := &apiError{text: "mash: the context ended while Answer sent the answer; " + mayHave + ": " + end.Error(),
 			cause: end}
 		if down != nil {
-			out.text, out.kind = out.text+"; the connection is down: "+said(down), down
+			out.text += "; the connection is down: " + said(down)
+			if !errors.Is(down, ErrUnreachable) { // the answer may have arrived: only a remedy is kept
+				out.kind = down
+			}
 		}
 		return out
 	}

@@ -463,7 +463,11 @@ func TestHoldContextEndsOnAHealthyServer(t *testing.T) {
 						cancel()
 					}()
 				}
-				err := holdFails(t, e, ctx, nil)
+				var kind error
+				if how == "call_timeout" { // mash's own limit: Hold may be called again
+					kind = ErrUnreachable
+				}
+				err := holdFails(t, e, ctx, kind)
 				select {
 				case <-stalled:
 				default:

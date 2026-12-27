@@ -316,6 +316,10 @@ var (
 	ErrNotAllowed = errors.New("the server does not allow this")
 	// The server did not answer or could not serve the call just now, or the connection was lost. The same call can be
 	// made again. After Ask and Answer the text says when the other side may already have the prompt or the answer.
+	//
+	// When mash's own time limit ends a call (call_timeout, for a context without a deadline), its error matches this and
+	// context.DeadlineExceeded, unless it is an *UncertainError or Answer may have sent the answer. When the context that
+	// the program gave has ended, the error of Receive, Fetch, Confirm, NextPrompt or Answer does not match this.
 	ErrUnreachable = errors.New("the server cannot be reached")
 	ErrNotOnline   = errors.New("the endpoint is not online") // Ask
 	ErrTooLarge    = errors.New("the text is too long")       // Send, Ask, Answer

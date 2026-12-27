@@ -25,6 +25,7 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("mash: the context had ended before Hold started: %w", err)
 	}
+	caller := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, e.callTimeout)
@@ -35,7 +36,8 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	case <-e.life.Done():
 		return errClosed
 	case <-ctx.Done():
-		return fmt.Errorf("mash: the context ended while Hold waited for another Hold: %w", ctx.Err())
+		return ownLimit(caller, ctx, fmt.Errorf("mash: the context ended while Hold waited for another Hold: %w",
+			ctx.Err()))
 	}
 	// The value, not errors.Is: a lost name can answer ErrNotHeld too, and is not taken again.
 	if err := e.holding(); err != errNotHeld {
@@ -53,11 +55,12 @@ func (e *Endpoint) hold(ctx context.Context) error {
 	})
 	switch {
 	case ok:
-		return err
+		return ownLimit(caller, ctx, err)
 	case e.holding() == nil:
 		return nil // it took the name before ctx ended
 	}
-	return e.holdError(ctx, fmt.Errorf("the context ended while Hold took the name: %w", ctx.Err()))
+	err = e.holdError(ctx, fmt.Errorf("the context ended while Hold took the name: %w", ctx.Err()))
+	return ownLimit(caller, ctx, err)
 }
 
 // take takes the name, shows the program online and starts to keep the name. After an error nothing is held. The caller

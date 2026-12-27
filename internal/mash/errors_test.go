@@ -176,23 +176,23 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 		"hold, down":       down.holdError(bg, other),
 		"send":             up.sendError(nats.ErrReconnectBufExceeded),
 		"send, down":       downError(nil),
-		"receive, answer":  up.receiveError(bg, answered(500, 1), "x"),
-		"receive, silence": up.receiveError(bg, other, "x"),
-		"receive, down":    down.receiveError(bg, other, "x"),
-		"receive, ended":   down.receiveError(ended, nil, "x"),
+		"receive, answer":  up.receiveError(bg, bg, answered(500, 1), "x"),
+		"receive, silence": up.receiveError(bg, bg, other, "x"),
+		"receive, down":    down.receiveError(bg, bg, other, "x"),
+		"receive, ended":   down.receiveError(bg, ended, nil, "x"),
 		"ask, cut":         up.askError(bg, peer, &cutError{}),
 		"ask, maybe cut":   up.askError(bg, peer, &cutError{unsure: true}),
 		"ask, lost":        up.askError(bg, peer, &lostError{noTime, other}),
 		"ask, down":        down.askError(bg, peer, other),
 		"who, lost":        whoLost,
-		"answer, lost":     up.answerError(bg, other),
-		"answer, not sent": down.answerError(bg, endpoint.ErrAnswerNotSent),
-		"answer, ended":    down.answerError(ended, other),
-		"answer, down":     down.answerError(bg, other),
+		"answer, lost":     up.answerError(bg, bg, other),
+		"answer, not sent": down.answerError(bg, bg, endpoint.ErrAnswerNotSent),
+		"answer, ended":    down.answerError(bg, ended, fmt.Errorf("%w: %w", endpoint.ErrAnswerNotSent, ended.Err())),
+		"answer, down":     down.answerError(bg, bg, other),
 	} {
 		t.Run(name, func(t *testing.T) { wantKind(t, err, ErrUnreachable) })
 	}
-	unknown := up.answerError(bg, endpoint.ErrAnswerUnknown)
+	unknown := up.answerError(bg, bg, endpoint.ErrAnswerUnknown)
 	wantKind(t, unknown, nil)
 	const notKnown = "mash: the answer was sent, but it is not known whether the server let it through; " + mayHave
 	if unknown.Error() != notKnown || errors.Is(unknown, ErrNotAllowed) {

@@ -32,6 +32,25 @@ func (e *apiError) Unwrap() []error {
 	return []error{e.kind, e.cause}
 }
 
+// ownLimit is out, from a call that may have been ended by mash's own time limit: limited is caller with that limit.
+// When it was, out matches ErrUnreachable too, unless it names a remedy of its own.
+func ownLimit(caller, limited context.Context, out error) error {
+	if caller.Err() != nil || !errors.Is(limited.Err(), context.DeadlineExceeded) ||
+		!errors.Is(out, context.DeadlineExceeded) || errors.Is(out, ErrUnreachable) || saysWhatToDo(out) {
+		return out
+	}
+	return &apiError{text: out.Error(), kind: ErrUnreachable, cause: out}
+}
+
+// downKind is down, the error of a lost connection, as the kind of a call's error. It is nil when the caller's own
+// context has ended and down is ErrUnreachable: such a call's error does not match that.
+func downKind(caller context.Context, down error) error {
+	if caller.Err() != nil && errors.Is(down, ErrUnreachable) {
+		return nil
+	}
+	return down
+}
+
 // credsFileError is a credentials file that cannot be used.
 type credsFileError struct{ err error }
 

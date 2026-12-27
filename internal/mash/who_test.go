@@ -381,7 +381,7 @@ func TestWhoCallTimeoutWhileItAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := e.Who(context.Background())
-	if p != nil || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) ||
+	if p != nil || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrUnreachable) ||
 		!strings.Contains(err.Error(), "waited for the answers") {
 		t.Errorf("got %+v, %v", p, err)
 	}

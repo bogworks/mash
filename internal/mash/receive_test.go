@@ -180,13 +180,13 @@ func TestReceiveErrorSaysWhatTheServerSaid(t *testing.T) {
 		{"no answer", fmt.Errorf("mash: inbox: %w", context.DeadlineExceeded),
 			"mash: the server did not answer while Fetch asked for mail; try again"},
 	} {
-		got := e.receiveError(context.Background(), c.err, "Fetch asked for mail")
+		got := e.receiveError(context.Background(), context.Background(), c.err, "Fetch asked for mail")
 		if got.Error() != c.want || !errors.Is(got, c.err) {
 			t.Errorf("%s: %v, want %q", c.name, got, c.want)
 		}
 	}
 	var api *jetstream.APIError
-	if got := e.receiveError(context.Background(), said, "Fetch asked for mail"); !errors.As(got, &api) || api != said {
+	if got := e.receiveError(context.Background(), context.Background(), said, "Fetch asked for mail"); !errors.As(got, &api) || api != said {
 		t.Errorf("errors.As finds %v", api)
 	}
 }
@@ -408,7 +408,7 @@ func TestConfirm(t *testing.T) {
 	eventually(t, "down", e.ep.Down)
 	began := time.Now()
 	err := e.Confirm(within(t, time.Second), three)
-	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrUnreachable) ||
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) ||
 		!strings.Contains(err.Error(), "the connection is down") {
 		t.Errorf("Confirm while down: %v", err)
 	}
