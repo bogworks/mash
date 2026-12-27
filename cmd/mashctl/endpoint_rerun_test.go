@@ -121,14 +121,11 @@ func TestEndpointUnrevokedKeyWithNoRoomInItsRecord(t *testing.T) {
 				rev := h.issueRevision(pub)
 				before := epSnapshot(t, h, h.dir, dir)
 				runs := [][]string{args, append(slices.Clone(args), "--dry-run")}
-				for i, args := range runs {
+				for _, args := range runs {
 					so, se, code := h.run(args...)
 					squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-					wanted := want
-					if i == 1 && c.staged && c.named && c.verb == "create" && !old { // the hint of a dry run keeps --dry-run
-						wanted = strings.ReplaceAll(want, reissue, reissue+" --dry-run")
-					}
-					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(wanted) {
+					// a dry run names the same reissue: one with --dry-run makes no new key
+					if code != 1 || so != "" || squeeze(unkept(se)) != squeeze(want) {
 						t.Fatalf("%v: %d %q %q", args, code, so, se)
 					}
 				}

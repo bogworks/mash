@@ -145,6 +145,7 @@ type epTarget struct {
 	reissue string // the reissue command a refusal of a key names
 	// reissueOut is the reissue command that finishes with <outPath>.pending: it keeps --out and --dry-run.
 	reissueOut string
+	reissueNew string // reissueOut without --dry-run, for a message that says how to get a new key
 	pubFile    string // the --public-key value
 	// keyOf is the directory's user key of an address, "" for one with no endpoint.
 	keyOf   func(sap.Address) (string, error)
@@ -257,6 +258,7 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	if t.join {
 		finish = append(finish, flagWord("--out", out, "PATH"))
 	}
+	t.reissueNew = in.cmd(finish...)
 	if in.flags["--dry-run"] {
 		finish = append(finish, "--dry-run")
 	}
@@ -690,7 +692,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			clear(seed)
 			if kerr != nil {
 				e := epErrOf(addr, "write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
-				return t, epResult{}, e.WithHint(epAsideHint(pending, t.again))
+				next := t.again
+				if key, err := t.keyOf(addr); err == nil && key != "" {
+					next = t.reissueOut // a create of an endpoint that is there could only fail
+				}
+				return t, epResult{}, e.WithHint(epAsideHint(pending, next))
 			}
 			pendingKey = k
 		}
@@ -801,6 +807,14 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		cutoff = after
 	}
+	// newKey is the command that makes a new key once the staged one is moved aside: a create of an endpoint that is
+	// there could only fail, so it is a reissue, and with no endpoint the same command.
+	newKey := func() string {
+		if key, err := epEndpointKey(ctx, adm, addr); err == nil && key == "" {
+			return t.again
+		}
+		return t.reissueOut
+	}
 	// stagedCutoff judges what was read of the staged key's revocations: the cutoff for its credentials, or the refusal.
 	stagedCutoff := func(ctx context.Context, rev apply.KeyRevocationTimes, rerr error) (time.Time, error) {
 		revoked, after, unsure, rerr := epRevokedBy(ctx, adm, addr, pendingKey, rev, rerr)
@@ -808,11 +822,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return time.Time{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
-			next := t.reissueOut
-			if key, err := epEndpointKey(ctx, adm, addr); err == nil && key == "" {
-				next = t.again // there is no endpoint to reissue: the same command makes a new key
-			}
-			detail, hint := epStagedUnsure(pending, unsure, next)
+			detail, hint := epStagedUnsure(pending, unsure, newKey())
 			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 			if unsure.noRoom() {
 				e = e.WithWrap()
@@ -820,7 +830,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return time.Time{}, e
 		}
 		if revoked {
-			return time.Time{}, epStagedRevoked(pending, t.again)
+			return time.Time{}, epStagedRevoked(pending, newKey())
 		}
 		return after, nil
 	}
@@ -896,7 +906,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if uerr == nil && user == pub {
 			reissue = t.reissue
 			if t.makeKey {
-				reissue = t.reissueOut
+				reissue = t.reissueNew
 			}
 		}
 		f := epNoRoomFail(err, pub, pending, t.makeKey, reissue)

@@ -253,3 +253,30 @@ func TestEndpointMakeKeyBesideAMarkerOrAnUnusableFileHasAHint(t *testing.T) {
 		}
 	}
 }
+
+// No hint after a staged key names a create of an endpoint that exists: that create could only fail.
+func TestEndpointHintOfAStagedKeyNamesNoCreateOfAnEndpointThatExists(t *testing.T) {
+	for _, what := range []string{"revoked", "unusable"} {
+		t.Run(what, func(t *testing.T) {
+			h, staged, seed := keptEnv(t)
+			a := ad("exists-" + what)
+			h.seed(a)
+			out := filepath.Join(t.TempDir(), "e.join")
+			content := []byte("not a seed")
+			if what == "revoked" {
+				content = seed
+				fakeKeyRevoked(t, func(pub string) (bool, error) { return pub == staged, nil })
+			}
+			mustWrite(t, out+".pending", content)
+			_, se, code := h.run("endpoint", "create", a.String(), "--out", out)
+			hint := "mv -n " + out + ".pending " + out + ".pending.old && mashctl endpoint reissue " + a.String() + " --out " + out
+			if code != 1 || hintLine(t, se) != hint {
+				t.Fatalf("%d %q, want hint %q", code, se, hint)
+			}
+			_, se, code = followHint(t, h, hint)
+			if code != 0 || !gone(t, out+".pending") || userOf(t, h, a) == staged {
+				t.Fatalf("after the hint: %d %q", code, se)
+			}
+		})
+	}
+}
