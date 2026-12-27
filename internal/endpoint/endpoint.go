@@ -899,7 +899,8 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			// The endpoint's own lease, left by a failed earlier call, is taken back with no grace and no log line. So is one
 			// left by a write of this call whose reply was lost, unless the session is known: the reason is then "same",
 			// and it is treated as a takeover from the same session, with the grace and the log line.
-			if e.leaseMayBeStored && lv.Instance == e.instance && (earlier || reason == "") {
+			mine := e.leaseMayBeStored && lv.Instance == e.instance
+			if mine && (earlier || reason == "") {
 				reason = "own"
 			}
 			if reason == "" {
@@ -919,7 +920,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 				e.keepLease()
 				return nil
 			}
-			if reason == "own" {
+			if mine { // whatever the reason: the holder read is this process, not another
 				ownErr = uerr
 			}
 			if ctx.Err() != nil {
