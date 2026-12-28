@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/render"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // Endpoint is a handle that Open returned: a *mash.Endpoint.
@@ -46,6 +48,28 @@ type Core interface {
 	RefusedCounts(ctx context.Context) (endpoint.RefusedCounts, error)
 	StatusNotes(ctx context.Context, now time.Time) endpoint.Notes
 	Display() string
+
+	// What mash serve adds: it holds the endpoint for a session.
+	Address() sap.Address
+	Delivery() delivery.Holding
+	RecordHookState()
+	SetMCPSeen(t time.Time)
+	ReportCredentials(report func(msg string))
+	KeyReplaced() bool
+	Closed() bool
+	StartServiceAs(ctx context.Context, agent endpoint.Agent, onPrompt func(endpoint.PromptEvent)) error
+	StopService()
+	Reply(requestID, text string, done bool) error
+	TakeoverPending() bool
+	AwaitTakeover(ctx context.Context) error
+	LeaseRollupWarning(ctx context.Context) bool
+	WhoFresh(ctx context.Context) ([]endpoint.Presence, error)
+	Traffic() (delivery.Traffic, bool)
+	StoredScanRunning() bool
+	StoredScanSkipped() string
+	InboxStreamName() string
+	InboxBounds(ctx context.Context) (created int64, first, last uint64, err error)
+	InboxAfterBounded(ctx context.Context, after uint64, limit int) ([]render.Mail, uint64, error)
 }
 
 var (

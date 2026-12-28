@@ -64,6 +64,13 @@ func startErrProxy(t *testing.T, server string) *errProxy {
 	return p
 }
 
+// dials is how many connections the relay has taken.
+func (p *errProxy) dials() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns)
+}
+
 func (p *errProxy) inject(line string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

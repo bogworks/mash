@@ -132,7 +132,7 @@ func TestSessionStatusCouldNotTake(t *testing.T) {
 	setTiming(t, 20*time.Millisecond, 20*time.Second)
 	transientMax = 50 * time.Millisecond
 	w := tlsWorld(t, "a")
-	openEndpoint = func(_ context.Context, _ config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(_ context.Context, _ config.Config) (*openedEndpoint, error) {
 		return nil, fmt.Errorf("mash: connect nats://x: %w", nats.ErrNoServers)
 	}
 	s := startServe(t, w.env["a"])

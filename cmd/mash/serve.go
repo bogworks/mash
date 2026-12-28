@@ -26,6 +26,8 @@ import (
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
+	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
+	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/mcp"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -47,10 +49,14 @@ var (
 
 	// sessionIdent is this process's session, read once: a later Open must not see a changed parent. Tests replace it.
 	sessionIdent = sync.OnceValue(func() endpoint.SessionIdent { return endpoint.ParentSession(delivery.ClaudeSessionID(os.Getenv)) })
-	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) { // replaceable in tests
+	openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) { // replaceable in tests
 		opts := commandOptions(cfg, endpoint.ClientOptions{KeepTrying: true,
 			BeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT"))})
-		return endpoint.OpenSessionWith(ctx, cfg, sessionIdent(), opts)
+		handle, err := mashdoor.Open(ctx, mashdoor.Spec{Config: cfg, Options: opts, TakeName: true, Session: sessionIdent()})
+		if err != nil {
+			return nil, err
+		}
+		return &openedEndpoint{Core: mashdoor.Of(handle), handle: handle}, nil
 	}
 	// serve pings its MCP client every mcpPingEvery, waiting up to mcpPingWait for the answer; an answered ping is
 	// recorded in the lease (mcp_seen): the client is alive and reading serve's output, read with no Claude turn. It
@@ -97,10 +103,20 @@ func openBound(cfg config.Config) time.Duration {
 	return cfg.OpenTimeout
 }
 
+// openedEndpoint is the endpoint this serve opened: the core behind the handle, and the handle, which alone closes it.
+// It is passed as a pointer: nil is no endpoint, and two of them are equal only when they are one open (mailEvents).
+type openedEndpoint struct {
+	mashdoor.Core
+	handle mashdoor.Endpoint
+}
+
+// Close gives the name back and closes the connection.
+func (o *openedEndpoint) Close() { _ = o.handle.Close() }
+
 // sessionState is what the tools see: the live endpoint, the holder being waited out, the transient error being
 // retried, or the error that ended the wait. It is replaced whole, never mutated.
 type sessionState struct {
-	ep       *endpoint.Endpoint
+	ep       *openedEndpoint
 	waiting  *endpoint.LeaseHeldError
 	retrying error
 	failed   error
@@ -129,7 +145,7 @@ func supersededText(name string, l *endpoint.LeaseLostError) string {
 }
 
 // usable is the endpoint a tool call may use, or the reason it cannot.
-func (s *sessionState) usable(name string) (*endpoint.Endpoint, error) {
+func (s *sessionState) usable(name string) (*openedEndpoint, error) {
 	switch {
 	case s.ep != nil:
 		return s.ep, nil
@@ -580,9 +596,9 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 // failure. It returns the endpoint it now owns; on false the caller has nothing to close.
 func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *atomic.Pointer[sessionState],
 	held *endpoint.LeaseHeldError, startErr error, stderr io.Writer, notify func(string), noteHeld func(*endpoint.LeaseHeldError),
-	noteFailed func(error)) (*endpoint.Endpoint, bool) {
+	noteFailed func(error)) (*openedEndpoint, bool) {
 	type result struct {
-		ep  *endpoint.Endpoint
+		ep  *openedEndpoint
 		err error
 	}
 	results := make(chan result, 1)
@@ -623,7 +639,7 @@ func acquire(ctx context.Context, cfg config.Config, srv *mcp.Server, state *ato
 		}
 	}
 	// process handles a finished attempt. stop is true when the loop must return (ep non-nil on success).
-	process := func(r result) (ep *endpoint.Endpoint, stop bool) {
+	process := func(r result) (ep *openedEndpoint, stop bool) {
 		inflight = false
 		var h *endpoint.LeaseHeldError
 		switch {
@@ -740,7 +756,7 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 	callTimeout := src.cfg.CallTimeout
 	// Each handler loads the state once and uses the endpoint it finds, so the tools are registered once and
 	// work on whichever endpoint the session ends up with.
-	call := func(f func(context.Context, *endpoint.Endpoint, json.RawMessage) (string, error)) func(context.Context, json.RawMessage) (string, error) {
+	call := func(f func(context.Context, *openedEndpoint, json.RawMessage) (string, error)) func(context.Context, json.RawMessage) (string, error) {
 		return func(ctx context.Context, args json.RawMessage) (string, error) {
 			ep, err := state.Load().usable(name)
 			if err != nil {
@@ -771,7 +787,7 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 		{Name: "reply", Description: "Answer a live prompt.",
 			Schema: schema(map[string]any{"request_id": str("From the prompt event."), "text": str("Your answer."),
 				"done": flag("End the answer. Default true; false sends a partial answer.")}, "request_id", "text"),
-			Call: call(func(_ context.Context, ep *endpoint.Endpoint, raw json.RawMessage) (string, error) {
+			Call: call(func(_ context.Context, ep *openedEndpoint, raw json.RawMessage) (string, error) {
 				var a struct {
 					RequestID string `json:"request_id"`
 					Done      *bool  `json:"done"`
@@ -845,7 +861,7 @@ func transient(err error) bool {
 
 // pingClient pings the MCP client at once and then every interval until ctx ends, waiting up to wait for each answer and
 // recording each answered ping on ep. An unanswered or still-pending ping records nothing, so mcp_seen ages.
-func pingClient(ctx context.Context, srv *mcp.Server, ep *endpoint.Endpoint, every, wait time.Duration) {
+func pingClient(ctx context.Context, srv *mcp.Server, ep mashdoor.Core, every, wait time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -969,7 +985,7 @@ var leaseRollupWarned sync.Once
 
 // warnLeaseRollup prints one stderr line when the lease bucket still allows rollup writes. It runs beside the start,
 // never delays it, and says nothing when the check cannot be made.
-func warnLeaseRollup(ctx context.Context, ep *endpoint.Endpoint, stderr io.Writer) {
+func warnLeaseRollup(ctx context.Context, ep mashdoor.Core, stderr io.Writer) {
 	if ep.LeaseRollupWarning(ctx) {
 		leaseRollupWarned.Do(func() { fmt.Fprintln(stderr, endpoint.LeaseRollupStartWarning) })
 	}
@@ -980,7 +996,7 @@ const spoolRetryEvery = 5 * time.Second
 
 // retrySpool binds the spool in the background once it works, until ctx ends. The held mail was never acked, so the
 // inbox redelivers it and it is spooled from the first message.
-func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spool, error), owner string) {
+func retrySpool(ctx context.Context, ep mashdoor.Core, mk func() (spool.Spool, error), owner string) {
 	t := time.NewTicker(spoolRetryEvery)
 	defer t.Stop()
 	for {
@@ -1005,7 +1021,7 @@ func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spo
 
 // mailEvents is the MCP Events source (the `events` feature): the endpoint's inbox, read without acking.
 type mailEvents struct {
-	ep   *endpoint.Endpoint
+	ep   *openedEndpoint
 	gone func() bool // the session no longer holds ep (superseded, lost, closed): an open stream must end
 }
 

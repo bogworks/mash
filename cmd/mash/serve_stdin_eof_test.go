@@ -91,7 +91,7 @@ func TestServeStdinEOFDuringFirstOpen(t *testing.T) {
 		setTiming(t, time.Hour, bound)
 		w := newWorld(t, "a")
 		inOpen := make(chan struct{})
-		openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+		openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 			close(inOpen)
 			<-ctx.Done() // an open that never completes: only its bound ends it
 			return nil, ctx.Err()
@@ -113,10 +113,10 @@ func TestServeStdinEOFDuringFirstOpen(t *testing.T) {
 		endpoint.LeaseRefresh = 50 * time.Millisecond
 		w := newWorld(t, "a")
 		inOpen, release := make(chan struct{}), make(chan struct{})
-		openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+		openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 			close(inOpen)
 			<-release
-			return endpoint.Open(ctx, cfg)
+			return openPlain(ctx, cfg)
 		}
 		s := startServe(t, w.env["a"])
 		<-inOpen

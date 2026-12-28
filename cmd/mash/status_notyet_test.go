@@ -11,7 +11,6 @@ import (
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
-	"github.com/bogworks/mash/internal/endpoint"
 )
 
 // Inside a session that has not connected yet, status says server_unreachable as the reason_code (#1438): when the
@@ -47,7 +46,7 @@ func TestStatusToolBeforeFirstConnectionIsServerUnreachable(t *testing.T) {
 		setTiming(t, 20*time.Millisecond, 20*time.Second)
 		transientMax = 50 * time.Millisecond
 		w := newWorld(t, "a")
-		openEndpoint = func(context.Context, config.Config) (*endpoint.Endpoint, error) {
+		openEndpoint = func(context.Context, config.Config) (*openedEndpoint, error) {
 			return nil, fmt.Errorf("mash: connect nats://x: %w", nats.ErrNoServers)
 		}
 		s := startServe(t, w.env["a"])

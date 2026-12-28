@@ -500,10 +500,10 @@ func TestServeHeldThenNonHeldErrorIsTerminal(t *testing.T) {
 	// No Open may run during the deprovision: one that read the directory record before the purge and created the
 	// lease after it would come online (the flake this gate removes).
 	var gate sync.RWMutex
-	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 		gate.RLock()
 		defer gate.RUnlock()
-		return endpoint.Open(ctx, cfg)
+		return openPlain(ctx, cfg)
 	}
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
@@ -587,15 +587,34 @@ func TestServeFirstOpenUnresponsiveThenEOF(t *testing.T) {
 	}
 }
 
+// asOpened is ep as serve holds what it opened.
+func asOpened(ep *endpoint.Endpoint) *openedEndpoint {
+	return &openedEndpoint{Core: ep, handle: coreHandle{ep}}
+}
+
+// coreHandle is a handle whose Close is the core's.
+type coreHandle struct{ ep *endpoint.Endpoint }
+
+func (h coreHandle) Close() error { h.ep.Close(); return nil }
+
+// openPlain opens as endpoint.Open does, with none of serve's options.
+func openPlain(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
+	ep, err := endpoint.Open(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return asOpened(ep), nil
+}
+
 // failingOpen makes the Opens numbered in fail (1-based, counting every Open serve makes) return err, and lets
-// the rest through to endpoint.Open.
-func failingOpen(fail func(n int64) bool, err error) func(context.Context, config.Config) (*endpoint.Endpoint, error) {
+// the rest through to openPlain.
+func failingOpen(fail func(n int64) bool, err error) func(context.Context, config.Config) (*openedEndpoint, error) {
 	var n atomic.Int64
-	return func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+	return func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 		if fail(n.Add(1)) {
 			return nil, err
 		}
-		return endpoint.Open(ctx, cfg)
+		return openPlain(ctx, cfg)
 	}
 }
 
@@ -684,10 +703,10 @@ func TestServeFirstOpenTransientIsRetried(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	gate := make(chan struct{})
 	var opens atomic.Int64
-	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 		select {
 		case <-gate:
-			return endpoint.Open(ctx, cfg)
+			return openPlain(ctx, cfg)
 		default:
 			opens.Add(1)
 			return nil, fmt.Errorf("mash: connect nats://x: %w", nats.ErrNoServers)
@@ -721,7 +740,7 @@ func TestServeFirstOpenPermanentIsNotRetried(t *testing.T) {
 	setTiming(t, 20*time.Millisecond, 20*time.Second)
 	w := newWorld(t, "a")
 	var opens atomic.Int64
-	openEndpoint = func(ctx context.Context, cfg config.Config) (*endpoint.Endpoint, error) {
+	openEndpoint = func(ctx context.Context, cfg config.Config) (*openedEndpoint, error) {
 		opens.Add(1)
 		return nil, fmt.Errorf("mash: connect nats://x: %w", nats.ErrAuthorization)
 	}

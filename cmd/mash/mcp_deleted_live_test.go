@@ -25,7 +25,7 @@ func frameSvc(t *testing.T, creds string) (*mcpSvc, *endpoint.Endpoint) {
 	w := newWorld(t, "a")
 	ep := w.openEP(t, "a")
 	var st atomic.Pointer[sessionState]
-	st.Store(&sessionState{ep: ep})
+	st.Store(&sessionState{ep: asOpened(ep)})
 	cfg := config.Config{Creds: creds, Name: "a"}
 	return &mcpSvc{state: &st, name: cfg.DisplayName(), callTimeout: time.Second, cfg: cfg}, ep
 }
