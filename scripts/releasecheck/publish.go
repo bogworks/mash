@@ -405,7 +405,7 @@ func (r realWorld) MacOSGate(tag, commit string, notRunOK bool) (string, error) 
 	}
 	refusal := macosJobRefusal(url, jobs) // the latest attempt
 	var oe opError
-	if refusal == nil || !notRunOK || errors.As(refusal, &oe) {
+	if refusal == nil || !notRunOK || errors.As(refusal, &oe) || !macosJobMayNotHaveStarted(jobs) {
 		return "", refusal
 	}
 	// --macos-not-run: gh run view has no runner fields and shows one attempt, so read every record of the run.
@@ -421,6 +421,27 @@ func (r realWorld) MacOSGate(tag, commit string, notRunOK bool) (string, error) 
 		return "", refusal
 	}
 	return url, nil
+}
+
+// macosJobMayNotHaveStarted reads `gh run view --json jobs`: whether the latest attempt has a `test (macos)` job that is
+// queued, or completed as cancelled. Only then may --macos-not-run overturn the refusal; a missing job holds (ADR 0323).
+func macosJobMayNotHaveStarted(jobsJSON []byte) bool {
+	var v struct {
+		Jobs []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(jobsJSON, &v); err != nil {
+		return false
+	}
+	for _, j := range v.Jobs {
+		if j.Name == macosJob {
+			return j.Status == "queued" || j.Status == "completed" && j.Conclusion == "cancelled"
+		}
+	}
+	return false
 }
 
 // macosNeverStarted reads `gh api --paginate .../actions/runs/<id>/jobs?filter=all` (one object per page, every attempt):

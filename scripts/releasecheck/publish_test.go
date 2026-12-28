@@ -1030,10 +1030,12 @@ func TestParseArgs_macOSNotRun(t *testing.T) {
 		{"publish", "--macos-not-run=true", "0.6.7", "abc"},
 		{"--macos-not-run", "abc", "0.6.7"},
 		{"--assets", "0.6.7", "--macos-not-run"},
+		{"--consumer", "dir", "abc", "0.6.7", "--macos-not-run"},
+		{"--compat", "0.6.6", "0.6.7", "--macos-not-run"},
+		{"--policy-tests", "--macos-not-run"},
 	} {
-		o, _, err := parseArgs(args)
-		if err == nil && o.MacOSNotRun {
-			t.Errorf("%v accepted", args)
+		if o, _, err := parseArgs(args); err == nil {
+			t.Errorf("%v accepted (flag %v)", args, o.MacOSNotRun)
 		}
 	}
 }
@@ -1126,6 +1128,7 @@ func TestMacOSGate_notRun(t *testing.T) {
 		{"skipped, flag", latest("completed", "skipped"), apiPage(macosAPIJob(1, "completed", `"skipped"`, noRunnerZero)), true, "", `ended "skipped"`},
 		{"missing", `{"jobs":[]}`, `{"jobs":[]}`, false, "", "no test (macos) job"},
 		{"missing, flag", `{"jobs":[]}`, `{"jobs":[]}`, true, "", "no test (macos) job"},
+		{"missing in the latest attempt, earlier one never started, flag", `{"jobs":[]}`, cancelledAll, true, "", "no test (macos) job"},
 		{"earlier attempt failed, rerun queued", queuedLatest, failedThenQueued, false, "", "still running"},
 		{"earlier attempt failed, rerun queued, flag", queuedLatest, failedThenQueued, true, "", "still running"},
 		{"success", latest("completed", "success"), "not read", false, "", ""},

@@ -159,6 +159,11 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 		}
 		return withArgs(o, pos[1], pos[0]), false, nil
 	}
+	for _, a := range args {
+		if a == "--macos-not-run" {
+			return o, false, errors.New("--macos-not-run is only for release-check publish")
+		}
+	}
 	if len(args) > 0 && args[0] == "--assets" {
 		for _, a := range args[1:] {
 			if a == "--receipts" || strings.HasPrefix(a, "--receipts=") {
