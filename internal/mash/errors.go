@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -198,11 +199,12 @@ func tlsError(kind, err error) error {
 	return &apiError{text: "mash: " + what + ": " + detail, cause: err}
 }
 
-// passing reports whether the server answered "JetStream system temporarily unavailable" (10008). Other answers with the
-// code 503 do not pass by themselves, for example a full mailbox or JetStream that is not enabled.
+// passing reports whether the server answered "JetStream system temporarily unavailable" (10008), or that the stream
+// (10118) or the consumer (10119) is offline: the server that holds it is down or not yet recovered. Others do not pass
+// by themselves, for example a full mailbox or JetStream that is not enabled.
 func passing(err error) bool {
 	var answered *jetstream.APIError
-	return errors.As(err, &answered) && answered.ErrorCode == 10008
+	return errors.As(err, &answered) && slices.Contains([]jetstream.ErrorCode{10008, 10118, 10119}, answered.ErrorCode)
 }
 
 // unreachable reports whether err is a server that did not answer.

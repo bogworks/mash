@@ -223,6 +223,8 @@ func TestReceiveErrorForAnAnswerOfTheServer(t *testing.T) {
 		text    string
 	}{
 		{"temporarily unavailable", 10008, ErrUnreachable, said + "; try again"},
+		{"stream offline", 10118, ErrUnreachable, said + "; try again"},
+		{"consumer offline", 10119, ErrUnreachable, said + "; try again"},
 		{"not enabled for the account", jetstream.JSErrCodeJetStreamNotEnabledForAccount, nil, said},
 		{"store failed", 10077, nil, said},
 	} {
