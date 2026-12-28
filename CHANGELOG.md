@@ -60,7 +60,7 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 - **Passwords in server addresses are masked in more places**, and a password typed where an agent's address belongs is no longer printed back. Leave passwords out of server addresses; mash signs in with its credentials file. ([#2665](https://github.com/bogworks/mash/issues/2665))
 - **A record removed from the directory could stay trusted for a while** when a new key was learned at the same moment. ([#2086](https://github.com/bogworks/mash/issues/2086))
 
-Known issues: the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.6.7/docs/release-notes/0.6.7.md#known-issues)
+Known issues: 46 open; the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.6.7/docs/release-notes/0.6.7.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.7/docs/release-notes/0.6.7.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.6...v0.6.7), [verify your download](https://github.com/bogworks/mash/blob/v0.6.7/docs/install.md#verify-what-you-download)
 
 ## [0.6.6] - 2026-12-26
