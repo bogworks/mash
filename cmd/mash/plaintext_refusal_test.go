@@ -175,12 +175,12 @@ func TestCLIWithTheOverrideConnectsAndWarnsOnStderrOnce(t *testing.T) {
 	c := newConnectCounter(t)
 	env := withRealCreds(t, plainEnv(t, "nats://"+c.addr))
 	env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
-	env["MASH_OPEN_TIMEOUT"] = "300ms"
+	// The command waits this long before it gives up. 300 ms could be spent before the dial on a slow host, and the
+	// listener counts in its own goroutine, so the command could return before the count (#3334).
+	env["MASH_OPEN_TIMEOUT"] = "5s"
 	var out, errb bytes.Buffer
 	run([]string{"inbox"}, envStrict(env), strings.NewReader(""), &out, &errb) // the listener is not a server: it fails
-	if c.n.Load() == 0 {
-		t.Fatal("no connection was made with the override set")
-	}
+	eventually(t, testWait, "a connection is made with the override set", func() bool { return c.n.Load() > 0 })
 	if n := strings.Count(errb.String(), "warning: no encryption to the server (MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION)"); n != 1 {
 		t.Errorf("%d warnings on stderr, want 1: %q", n, errb.String())
 	}
