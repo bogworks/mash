@@ -90,3 +90,38 @@ func TestRun(t *testing.T) {
 		t.Fatalf("unknown argument rc=%d", rc)
 	}
 }
+
+// An entry of movedLinks does nothing until the file has moved; then it lets one broken link through, and is reported
+// once it is not needed.
+func TestMovedLinks(t *testing.T) {
+	for record, e := range movedLinks {
+		link := "see [x](" + e.link + ")\n"
+		old := filepath.Join(filepath.Dir(record), e.link)
+		for _, c := range []struct {
+			name  string
+			files map[string]string
+			want  string // "" means nothing is reported
+		}{
+			{"not moved, the link resolves", map[string]string{record: link, old: "x\n"}, ""},
+			{"not moved, the link is broken", map[string]string{record: link}, "no such file"},
+			{"not moved, no link", map[string]string{record: "no link\n"}, ""},
+			{"moved", map[string]string{record: link, e.to: "x\n"}, ""},
+			{"moved, the old file is back", map[string]string{record: link, e.to: "x\n", old: "x\n"}, "resolves again"},
+			{"moved, the link is gone", map[string]string{record: "no link\n", e.to: "x\n"}, "any more"},
+		} {
+			got := strings.Join(lint(t, c.files, record), "\n")
+			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+				t.Errorf("%s: %s: got %q, want %q", record, c.name, got, c.want)
+			}
+		}
+		// And the record of this repository passes, before the move and after it.
+		root := filepath.Join("..", "..")
+		data, err := os.ReadFile(filepath.Join(root, record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range Lint(root, record, data) {
+			t.Error(p)
+		}
+	}
+}

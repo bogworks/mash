@@ -850,3 +850,46 @@ func TestDocs_nextRetiredWithoutBase(t *testing.T) {
 		t.Fatalf("got %d %q", code, out)
 	}
 }
+
+// An entry of movedLinks does nothing until the file has moved; then it lets one broken link through, and is reported
+// once it is not needed. TestRepositoryADRsPass reads this repository's record.
+func TestMovedLinks(t *testing.T) {
+	for name, e := range movedLinks {
+		link := "see [x](" + e.link + ")\n"
+		record := "docs/decisions/" + name
+		old := filepath.Join("docs/decisions", e.link)
+		for _, c := range []struct {
+			name  string
+			files map[string]string
+			want  string // "" means nothing is reported
+		}{
+			{"not moved, the link resolves", map[string]string{record: link, old: "x\n"}, ""},
+			{"not moved, the link is broken", map[string]string{record: link}, "does not resolve"},
+			{"not moved, no link", map[string]string{record: "no link\n"}, ""},
+			{"moved", map[string]string{record: link, e.to: "x\n"}, ""},
+			{"moved, the old file is back", map[string]string{record: link, e.to: "x\n", old: "x\n"}, "resolves again"},
+			{"moved, the link is gone", map[string]string{record: "no link\n", e.to: "x\n"}, "any more"},
+		} {
+			root := t.TempDir()
+			for f, body := range c.files {
+				p := filepath.Join(root, f)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(root, "docs", "decisions")
+			var got []string
+			for _, v := range lintADR(filepath.Join(dir, name), dir, splitLines([]byte(c.files[record])), nil, func(string) string { return "" }) {
+				if strings.Contains(v, "link ") { // the rest is about the record's form, which these are not
+					got = append(got, v)
+				}
+			}
+			if s := strings.Join(got, "\n"); c.want == "" && s != "" || !strings.Contains(s, c.want) {
+				t.Errorf("%s: %s: got %q, want %q", name, c.name, s, c.want)
+			}
+		}
+	}
+}
