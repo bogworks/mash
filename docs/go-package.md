@@ -17,19 +17,22 @@ from 0.7.0 to 0.7.1.
 
 ## Before you start
 
-You need the `mash` command on your machine ([install](install.md)). The person
-who runs the server has `mashctl`, the administrator's command. They make the
-endpoint and send you its join file, which is as secret as a password:
+You need Go 1.27.5 or later, and the `mash` command on your machine
+([install](install.md)). The person who runs the server has `mashctl`, the
+administrator's command. They make the endpoints for Alice and Bob and send you
+their join files, which are as secret as passwords:
 
 ```sh
 mashctl endpoint create team.dev.alice --out team.dev.alice.join
+mashctl endpoint create team.dev.bob --out team.dev.bob.join
 ```
 
-You install it once on the machine where the program runs, and add the package
+You install each once on the machine where the program runs, and add the package
 to your module:
 
 ```sh
 mash join team.dev.alice.join
+mash join team.dev.bob.join
 go get github.com/bogworks/mash
 ```
 
@@ -81,7 +84,9 @@ installed, and the `MASH_*` variables. You can also fill in `mash.Options`
 yourself; `Address`, `Servers` and `Credentials` are required.
 
 A longer program, which saves its mail and answers prompts, is
-[the example](../example/main.go).
+[the example](../example/main.go). In a checkout of mash,
+`go run ./example FOLDER` runs it. From your own module, which has added mash,
+use `go run github.com/bogworks/mash/example FOLDER`. The folder must exist.
 
 The pieces below belong in a function that returns an error. `ctx` ends when
 the program is to stop, and `me` is the open endpoint. Most errors are final.
@@ -300,8 +305,7 @@ when the endpoint answered; false does not prove that it is down.
 
 ## Try it
 
-Make a second endpoint, `team.dev.bob`, and join it on the same machine. While
-your program runs as Alice, write to it as Bob:
+While your program runs as Alice, write to it as Bob:
 
 ```sh
 MASH_ENDPOINT=team.dev.bob mash send team.dev.alice "hello"

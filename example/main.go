@@ -1,9 +1,13 @@
 // Command example is a small program with a mash mailbox. It saves each mail as a file in a folder, and answers a live
-// prompt with how many it has saved. It runs until it is interrupted:
+// prompt with how many it has saved. It runs until it is interrupted. The folder must exist. In a checkout of mash:
 //
-//	MASH_ENDPOINT=alice.home.archive go run ./example ~/mail
+//	MASH_ENDPOINT=team.dev.alice go run ./example ~/mail
 //
-// The endpoint is made first, with mashctl endpoint create.
+// From your own module, which has added mash:
+//
+//	MASH_ENDPOINT=team.dev.alice go run github.com/bogworks/mash/example ~/mail
+//
+// The endpoint is made first, with mashctl endpoint create, and installed with mash join.
 package main
 
 import (
