@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bogworks/mash/internal/store"
 )
 
 // Issue 3089: serve reads the stored copies of the messages it was delivered together, and still judges, shows and
@@ -18,6 +20,7 @@ type heldReads struct {
 	mu                    sync.Mutex
 	gates                 map[uint64]chan struct{}
 	started, running, max int
+	deaf                  uint64 // a read that does not end with serve's context, only with its release
 }
 
 func (h *heldReads) gate(seq uint64) chan struct{} {
@@ -38,10 +41,14 @@ func (h *heldReads) hook(ctx context.Context, seq uint64) error {
 	h.max = max(h.max, h.running)
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); h.running--; h.mu.Unlock() }()
+	stopped := ctx.Done()
+	if seq == h.deaf {
+		stopped = nil
+	}
 	select {
 	case <-gate:
-		return nil
-	case <-ctx.Done():
+		return ctx.Err()
+	case <-stopped:
 		return ctx.Err()
 	}
 }
@@ -165,54 +172,114 @@ func TestCheckReadThatFailsNeitherDeliversNorRefuses(t *testing.T) {
 	}
 }
 
-func TestCheckReadsInFlightAtStop(t *testing.T) {
-	f := newFixture(t, "a", "snd")
-	const n = checksAtOnce + 4
-	h := &heldReads{}
-	_, ev, stop := serveChecking(t, f, n, h.hook)
-	untilHeld(t, h)
-	start := time.Now()
-	ep2 := f.client(t, "a") // reads the consumer after ep has closed
+// wantNextShows serves "a" again and waits until nothing is unread: m-from to m-n of the n messages sent are each shown
+// exactly once, and those before m-from are not shown again.
+func wantNextShows(t *testing.T, f *fixture, from, n int) {
+	t.Helper()
+	next, ev, stop := serveChecking(t, f, 0, nil)
+	until(t, "the next holder has it all", func() bool { return unread(t, next) == 0 })
 	stop()
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("stop took %s", took)
-	}
-	until(t, "the reads have ended", func() bool { _, running, _ := h.counts(); return running == 0 })
-	wantUntouched(t, ep2, ev, n)
+	wantShownOnce(t, ev, from, n, n)
 }
 
-func TestCheckReadsInFlightAtLeaseLoss(t *testing.T) {
-	f := newFixture(t, "a", "snd")
-	const n = checksAtOnce + 4
-	h := &heldReads{}
-	ep, ev, stop := serveChecking(t, f, n, h.hook)
-	untilHeld(t, h)
-	ep.confirmMu.Lock()
-	lose := ep.loseOwn
-	ep.confirmMu.Unlock()
-	lose(&LeaseLostError{Key: ep.key})
-	start := time.Now()
-	h.release(1, 1) // only the message being judged needs its read; the others are nak'd without theirs
-	select {
-	case <-ev.ran:
-	case <-time.After(waitBound):
-		t.Fatal("serve did not end")
-	}
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("serve took %s to end", took)
-	}
-	until(t, "the reads have ended", func() bool { _, running, _ := h.counts(); return running == 0 })
-	stop()
-	if got := ev.all(); len(got) != 0 {
-		t.Fatalf("shown without the lease: %q", got)
-	}
-	// Nak'd, so the next holder gets all of it well before the consumer's AckWait of 30 s (waitBound is below it).
-	next, ev2, _ := serveChecking(t, f, 0, nil)
-	until(t, "the next holder has it all", func() bool { return unread(t, next) == 0 })
-	all := strings.Join(ev2.all(), "\n")
+// wantShownOnce fails unless, of the n messages sent, ev shows m-from to m-to exactly once each and no other.
+func wantShownOnce(t *testing.T, ev *events, from, to, n int) {
+	t.Helper()
+	all := strings.Join(ev.all(), "\n")
 	for i := 1; i <= n; i++ {
-		if !strings.Contains(all, fmt.Sprintf("m-%02d", i)) {
-			t.Fatalf("m-%02d not shown by the next holder: %q", i, all)
+		want := 0
+		if i >= from && i <= to {
+			want = 1
 		}
+		if got := strings.Count(all, fmt.Sprintf("m-%02d", i)); got != want {
+			t.Fatalf("m-%02d shown %d times, want %d: %q", i, got, want, all)
+		}
+	}
+}
+
+// A serve that stops has shown and acknowledged nothing it had not judged, whether the reads of those messages were
+// still running or had returned, and the next one shows each of them once.
+func TestCheckReadsInFlightAtStop(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("returned=%v", returned), func(t *testing.T) {
+			f := newFixture(t, "a", "snd")
+			const n = checksAtOnce + 4
+			h := &heldReads{}
+			if returned {
+				h.deaf = 1 // the first message stays unjudged until serve has stopped, so the later ones do too
+			}
+			_, ev, stop := serveChecking(t, f, n, h.hook)
+			untilHeld(t, h)
+			if returned {
+				h.release(2, checksAtOnce)
+				until(t, "the later reads have returned", func() bool { _, running, _ := h.counts(); return running == 1 })
+				time.Sleep(300 * time.Millisecond) // for the reads of the stored copies behind the hook: no event to wait for
+			}
+			start := time.Now()
+			ep2 := f.client(t, "a") // reads the consumer after ep has closed
+			stop()                  // with a deaf read, returns when its own wait for the judge runs out
+			if took := time.Since(start); !returned && took > 4*time.Second {
+				t.Fatalf("stop took %s", took)
+			}
+			if returned {
+				h.release(1, 1)
+			}
+			until(t, "the reads have ended", func() bool { _, running, _ := h.counts(); return running == 0 })
+			wantUntouched(t, ep2, ev, n)
+
+			// The stopped serve left the messages unacknowledged: they come again after the consumer's AckWait, here 1 s.
+			cc := store.ConsumerConfig()
+			cc.AckWait = time.Second
+			if _, err := adminJS(t, f).UpdateConsumer(context.Background(), taddr("a").InboxStream(), cc); err != nil {
+				t.Fatal(err)
+			}
+			wantNextShows(t, f, 1, n)
+		})
+	}
+}
+
+// A serve that loses its lease shows and acknowledges nothing more, also when it has shown part of what it was
+// delivered and the reads of the rest have returned; the next holder shows each of the rest once.
+func TestCheckReadsInFlightAtLeaseLoss(t *testing.T) {
+	for _, judged := range []int{0, 5} {
+		t.Run(fmt.Sprintf("judged=%d", judged), func(t *testing.T) {
+			f := newFixture(t, "a", "snd")
+			const n = checksAtOnce + 4
+			h := &heldReads{}
+			ep, ev, stop := serveChecking(t, f, n, h.hook)
+			untilHeld(t, h)
+			held := uint64(judged + 1) // the message being judged when the lease is lost
+			if judged > 0 {
+				h.release(1, held-1)
+				until(t, "the first are acknowledged", func() bool { return unread(t, ep) == uint64(n-judged) })
+				h.release(held+1, n)
+				until(t, "the other reads have returned", func() bool {
+					started, running, _ := h.counts()
+					return started == n && running == 1
+				})
+			}
+			ep.confirmMu.Lock()
+			lose := ep.loseOwn
+			ep.confirmMu.Unlock()
+			lose(&LeaseLostError{Key: ep.key})
+			start := time.Now()
+			h.release(held, held) // only the message being judged needs its read; the others are nak'd without theirs
+			select {
+			case <-ev.ran:
+			case <-time.After(waitBound):
+				t.Fatal("serve did not end")
+			}
+			if took := time.Since(start); took > 4*time.Second {
+				t.Fatalf("serve took %s to end", took)
+			}
+			until(t, "the reads have ended", func() bool { _, running, _ := h.counts(); return running == 0 })
+			wantShownOnce(t, ev, 1, judged, n)
+			if floor, pending, ackPending := consumerState(t, ep, "a"); floor != uint64(judged) || pending+ackPending != n-judged {
+				t.Fatalf("ack floor %d, pending %d, ack pending %d: mail was acknowledged without the lease", floor, pending, ackPending)
+			}
+			stop()
+			// Nak'd, so the next holder gets the rest well before the consumer's AckWait of 30 s (waitBound is below it).
+			wantNextShows(t, f, judged+1, n)
+		})
 	}
 }
