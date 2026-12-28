@@ -550,9 +550,15 @@ func TestMailGoesOnAfterAMessageThatLooksLikeTheServers(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// A thousand refused messages are taken one by one: under the race detector on a loaded CI host that has taken
+			// more than 60 s, although mail arrived and the acknowledged position kept moving (issue #3317).
+			limit := 60 * time.Second // as soon
+			if c.n == 1000 {
+				limit = 3 * time.Minute
+			}
 			arrives := func(ev *events, s string) {
 				t.Helper()
-				soon(t, s, func() bool { return strings.Contains(strings.Join(ev.all(), "\n"), s) })
+				untilWithin(t, limit, s, func() bool { return strings.Contains(strings.Join(ev.all(), "\n"), s) }, nil)
 			}
 			plant := func() {
 				t.Helper()
@@ -572,13 +578,13 @@ func TestMailGoesOnAfterAMessageThatLooksLikeTheServers(t *testing.T) {
 				mail(s)
 				arrives(ev, s)
 			}
-			soon(t, "all acknowledged", none)
+			untilWithin(t, limit, "all acknowledged", none, nil)
 			stop()
 			plant() // while nobody serves
 			mail("mail-four")
 			_, ev, _, _, _ = serveLogged(t, cfg, nil)
 			arrives(ev, "mail-four")
-			soon(t, "all acknowledged", none)
+			untilWithin(t, limit, "all acknowledged", none, nil)
 		})
 	}
 }

@@ -2,7 +2,7 @@
 
 One table, pinned by `internal/release/ci_table_test.go`: the test reads `.github/workflows/ci.yml`, `release.yml` and `nightly.yml`, works out the events each job runs on from the workflow's triggers and the job's `if`, and fails when the result differs from this table (ADR 0160). To change what runs when, change the workflow and this table in the same pull request.
 
-Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main. A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `test (changed)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
+Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main, or a workflow_dispatch of `nightly.yml` on main or a `release/*` branch ([ADR 0325](decisions/0325-the-nightly-job-may-be-dispatched-on-a-release-branch.md)). A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `test (changed)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
 
 | File | Job (check name) | Events | Gates | Notes |
 |---|---|---|---|---|
@@ -17,7 +17,7 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | ci.yml | full-tier | draft | yes (a merge condition of the default queue, and of `release-lines` except on `release/0.6`) | passes when the two test jobs and `reproducible` succeeded on the draft, or the change is docs-only |
 | ci.yml | pr-check | pr, draft, main | yes | the one verdict the queue and the review read |
 | release.yml | test (macos) | tag | holds the publish (ADR 0245) | macOS runs on tagged releases only, on Apple silicon, and darwin/amd64 is not built (ADR 0256) (a tag push, not the workflow_dispatch dry run); `release-check publish` refuses unless it succeeded on the tag's run, so a macOS runner outage holds the publish but not the tag or the draft |
-| nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main; in no required check and no Mergify condition |
+| nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main, and by dispatch on a `release/*` branch before its tag; in no required check and no Mergify condition |
 
 Beside the jobs of `ci.yml`, a draft runs `lint` and `changelog-notes` (`lint.yml`), `govulncheck` and `codeql` (`security.yml`) and `policy-tests` (`policy-tests.yml`), on the queue's own runners. When Mergify closes the draft, merged or not, `queue-draft-runs.yml` cancels those of its runs that have not ended ([ADR 0277](decisions/0277-a-closed-queue-drafts-runs-are-cancelled-and-its-advisory-jobs-use-the-queues-runners.md)).
 
