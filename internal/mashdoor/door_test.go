@@ -19,7 +19,10 @@ func TestWhatTheDoorOffers(t *testing.T) {
 	for i := range core.NumMethod() {
 		methods = append(methods, core.Method(i).Name)
 	}
-	if want := []string{"OwnLease", "ReadInbox", "ReadRef", "Run", "SendDetailed"}; !slices.Equal(methods, want) {
+	want := []string{"AdoptLaunchInstance", "AnswersNotVerified", "ClientState", "DiscoverRecipient", "Display", "OwnLease", "Prompt",
+		"ReadInbox", "ReadRef", "Refresh", "RefusedCounts", "Run", "SelfRegistered", "SendDetailed", "StatusNotes",
+		"TakeCredentials", "Who"}
+	if !slices.Equal(methods, want) {
 		t.Errorf("methods of Core: %q, want %q", methods, want)
 	}
 	handle := reflect.TypeOf((*Endpoint)(nil)).Elem()
@@ -68,7 +71,7 @@ func TestWhoImportsTheDoor(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(got)
-	if got = slices.Compact(got); !slices.Equal(got, []string{"cmd/mash-mail"}) {
-		t.Errorf("the packages under cmd/ that import the door: %q, want cmd/mash-mail", got)
+	if got = slices.Compact(got); !slices.Equal(got, []string{"cmd/mash", "cmd/mash-mail"}) {
+		t.Errorf("the packages under cmd/ that import the door: %q, want cmd/mash and cmd/mash-mail", got)
 	}
 }

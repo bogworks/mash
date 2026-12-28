@@ -11,14 +11,15 @@ import (
 
 // An endpoint opened without commandOptions would not verify discovery, and would report nothing. Every use of an
 // Open* of the endpoint package, under whatever name it is imported, must be a call whose last argument is a
-// commandOptions call, or a local variable that the same function assigns only from one.
+// commandOptions call, or a local variable that the same function assigns only from one. So must the Options of every
+// open through the door (mashdoor.Open, ADR 0308), whose Spec is written at the call.
 func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	opens := 0
+	opens, doorOpens := 0, 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -27,8 +28,19 @@ func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		names := map[string]bool{}
+		names, doorNames := map[string]bool{}, map[string]bool{}
 		for _, imp := range file.Imports {
+			if imp.Path.Value == `"github.com/bogworks/mash/internal/mashdoor"` {
+				name := "mashdoor"
+				if imp.Name != nil {
+					name = imp.Name.Name
+				}
+				if name == "." {
+					t.Errorf("%s dot-imports the door, which hides its opens from this test", f)
+				}
+				doorNames[name] = true
+				continue
+			}
 			if imp.Path.Value != `"github.com/bogworks/mash/internal/endpoint"` {
 				continue
 			}
@@ -52,6 +64,14 @@ func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 			switch n := n.(type) {
 			case *ast.CallExpr:
 				fun := ast.Unparen(n.Fun)
+				if isDoorOpen(fun, doorNames) {
+					doorOpens++
+					called[fun] = true
+					if len(n.Args) == 0 || !specHasCommandOptions(n.Args[len(n.Args)-1], enclosingBody(stack)) {
+						t.Errorf("%s opens through the door without commandOptions", fset.Position(n.Pos()))
+					}
+					break
+				}
 				if !isOpen(fun, names) {
 					break
 				}
@@ -62,7 +82,7 @@ func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 				}
 			case *ast.SelectorExpr:
 				// A call of it was visited first.
-				if isOpen(n, names) && !called[n] {
+				if (isOpen(n, names) || isDoorOpen(n, doorNames)) && !called[n] {
 					t.Errorf("%s uses an open of an endpoint other than by calling it", fset.Position(n.Pos()))
 				}
 			}
@@ -70,7 +90,10 @@ func TestEveryOpenHasTheCommandsOptions(t *testing.T) {
 		})
 	}
 	if opens == 0 {
-		t.Fatal("found no open of an endpoint: this test no longer looks at anything")
+		t.Error("found no open of an endpoint: this test no longer looks at anything")
+	}
+	if doorOpens == 0 {
+		t.Error("found no open through the door: this test no longer looks at those")
 	}
 }
 
@@ -82,6 +105,34 @@ func isOpen(e ast.Expr, names map[string]bool) bool {
 	}
 	pkg, ok := sel.X.(*ast.Ident)
 	return ok && pkg.Obj == nil && names[pkg.Name] // a local of the same name has an Obj
+}
+
+// isDoorOpen reports whether e names Open of the door, imported as one of names.
+func isDoorOpen(e ast.Expr, names map[string]bool) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Open" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Obj == nil && names[pkg.Name]
+}
+
+// specHasCommandOptions reports whether e is a Spec literal whose Options come from commandOptions.
+func specHasCommandOptions(e ast.Expr, body *ast.BlockStmt) bool {
+	lit, ok := ast.Unparen(e).(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	for _, el := range lit.Elts {
+		kv, ok := el.(*ast.KeyValueExpr)
+		if !ok {
+			return false
+		}
+		if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Options" {
+			return fromCommandOptions(kv.Value, body)
+		}
+	}
+	return false
 }
 
 // enclosingBody is the body of the innermost function on stack, nil outside every function.

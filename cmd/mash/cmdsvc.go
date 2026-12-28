@@ -21,6 +21,8 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/kind"
+	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
+	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -99,7 +101,7 @@ func (b buildVersion) Version() (version, commit, plugin string) {
 
 // sendOn sends as ep: the checks the send tool and the command line share (the numbers name messages of ep's own
 // inbox, a short reply to a question is tagged fyi, the id is checked), then the send itself.
-func sendOn(ctx context.Context, ep *endpoint.Endpoint, to, text string, o cmds.SendOptions) (cmds.SendReceipt, error) {
+func sendOn(ctx context.Context, ep mashdoor.Core, to, text string, o cmds.SendOptions) (cmds.SendReceipt, error) {
 	if err := checkSend(o); err != nil {
 		return cmds.SendReceipt{}, err
 	}
@@ -270,12 +272,13 @@ func (s *cliSvc) Send(ctx context.Context, to, text string, o cmds.SendOptions) 
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
 	// The first wave of reads also fetches the recipient's record: over a slow link every dependent request is a round trip.
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{Lease: cfg.LaunchToken != "", Records: []string{sap.KeyOf(to)}}))
+	handle, err := mashdoor.Open(openCtx, mashdoor.Spec{Config: cfg, Options: commandOptions(cfg, endpoint.ClientOptions{Lease: cfg.LaunchToken != "", Records: []string{sap.KeyOf(to)}})})
 	openCancel()
 	if err != nil {
 		return cmds.SendReceipt{}, openFailure(cfg, err)
 	}
-	defer ep.Close()
+	defer func() { _ = handle.Close() }()
+	ep := mashdoor.Of(handle)
 	// A send from a launched session's shell names the session's instance; adopted after the body is read, so
 	// a slow stdin can't leave it signing for a serve that has since gone.
 	// A session's shell outlives its serve's lease in two windows: right after a (re)start, before the new serve
@@ -319,12 +322,13 @@ func (s *cliSvc) Who(ctx context.Context) ([]cmds.WhoEntry, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, cliDeadline(cfg))
 	defer cancel()
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{FullDirectory: true, Presence: true}))
+	handle, err := mashdoor.Open(openCtx, mashdoor.Spec{Config: cfg, Options: commandOptions(cfg, endpoint.ClientOptions{FullDirectory: true, Presence: true})})
 	openCancel()
 	if err != nil {
 		return nil, 0, openFailure(cfg, err)
 	}
-	defer ep.Close()
+	defer func() { _ = handle.Close() }()
+	ep := mashdoor.Of(handle)
 	c, cc := context.WithTimeout(ctx, cfg.CallTimeout)
 	defer cc()
 	if err := ep.Refresh(c); err != nil {
@@ -399,7 +403,7 @@ func mailItem(m render.Mail, floor uint64, waiting bool) cmds.MailItem {
 // inboxOn is the inbox command's read of ep. The counts come from the server's consumer (what has not reached the
 // session), not from the messages listed: a listing is only a window. A message is new when it is above the consumer's
 // acknowledged floor. How many waiting messages are urgent is counted over all of them, in the same pass as the totals.
-func inboxOn(ctx context.Context, ep *endpoint.Endpoint, q cmds.InboxQuery, w wakeSettings, noServe bool) (cmds.InboxView, error) {
+func inboxOn(ctx context.Context, ep mashdoor.Core, q cmds.InboxQuery, w wakeSettings, noServe bool) (cmds.InboxView, error) {
 	r, err := ep.ReadInbox(ctx, endpoint.InboxQuery{OnlyNew: q.OnlyNew, After: uint64(q.After), FromStart: q.FromStart, Limit: q.Limit})
 	if err != nil {
 		return cmds.InboxView{}, plainFail(err)
@@ -431,7 +435,7 @@ func cappedWhy(r endpoint.InboxRead) string {
 }
 
 // messageOn is the read command's read of ep: the message, or none when the inbox has no such one.
-func messageOn(ctx context.Context, ep *endpoint.Endpoint, number int) (cmds.ReadView, error) {
+func messageOn(ctx context.Context, ep mashdoor.Core, number int) (cmds.ReadView, error) {
 	m, err := ep.ReadRef(ctx, endpoint.MsgRef{Seq: uint64(number)})
 	var nm *endpoint.NoMessageError
 	if errors.As(err, &nm) {
@@ -450,14 +454,14 @@ func messageOn(ctx context.Context, ep *endpoint.Endpoint, number int) (cmds.Rea
 
 // openMailbox opens the endpoint for a command that reads its inbox, within the command's deadline, and words a refusal
 // the way the rules do. The caller closes the endpoint and cancels the returned context.
-func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, *endpoint.Endpoint, func(), error) {
+func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, mashdoor.Core, func(), error) {
 	cfg := s.cfg
 	if cfg.Inert() {
 		return nil, nil, nil, cmdcore.NoEndpoint(cmdcore.NoneInstalled, "inbox", nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, cliDeadline(cfg))
 	openCtx, openCancel := context.WithTimeout(ctx, cfg.OpenTimeout)
-	ep, err := endpoint.OpenClientWith(openCtx, cfg, commandOptions(cfg, endpoint.ClientOptions{Inbox: true, Lease: lease}))
+	handle, err := mashdoor.Open(openCtx, mashdoor.Spec{Config: cfg, Options: commandOptions(cfg, endpoint.ClientOptions{Inbox: true, Lease: lease})})
 	openCancel()
 	if err != nil {
 		cancel()
@@ -468,7 +472,7 @@ func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, 
 			return nil, nil, nil, f
 		}
 	}
-	return ctx, ep, func() { ep.Close(); cancel() }, nil
+	return ctx, mashdoor.Of(handle), func() { _ = handle.Close(); cancel() }, nil
 }
 
 // takeCredentials is how an endpoint that never runs mash serve takes a credential delivery (ADR 0218): the commands that
@@ -480,7 +484,7 @@ func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, 
 // follows the reports, and the command lists or reads as usual. This command's
 // connection is not reconnected after a take: it ends, and the next command signs in with the new creds file. A running
 // serve of the endpoint is not told; it reconnects when it handles a delivery itself.
-func (s *cliSvc) takeCredentials(ctx context.Context, ep *endpoint.Endpoint) error {
+func (s *cliSvc) takeCredentials(ctx context.Context, ep mashdoor.Core) error {
 	reports, err := ep.TakeCredentials(ctx)
 	if s.stderr != nil {
 		for _, r := range reports {
