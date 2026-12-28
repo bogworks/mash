@@ -458,10 +458,24 @@ func sectionName(text string) string {
 	return ""
 }
 
+// movedLinks are links to a file that moves, in records that are not edited: record -> where the link points and where the
+// file goes. The move comes in a following pull request, and ADR 0324 will say where the file went. An entry does nothing
+// while the new file does not exist; once it does, the broken link is let through, and the entry is reported if the old
+// target exists again or the record no longer has the link, so that it is removed.
+var movedLinks = map[string]struct{ link, to string }{
+	"0300-mash-has-a-small-public-go-package-and-its-names-come-first.md": {"../../internal/mash/mash.go", "mash.go"},
+}
+
 // lintADR applies rules a, b, d and the link half of c to one ADR. target reports a problem with the ADR number a
 // "superseded by" status names ("" when it exists).
 func lintADR(path, dir string, lines []string, extra *regexp.Regexp, target func(num string) string) []string {
 	var vs []string
+	moved := movedLinks[filepath.Base(path)]
+	// The new place is relative to the repository's root, two folders above the records.
+	if _, err := os.Stat(filepath.Join(dir, "..", "..", moved.to)); moved.to == "" || err != nil {
+		moved.link = "" // not moved: the link is checked like any other
+	}
+	seenMoved := false
 
 	// a: front matter.
 	fm := parseFrontMatter(lines)
@@ -565,7 +579,15 @@ func lintADR(path, dir string, lines []string, extra *regexp.Regexp, target func
 				if t == "" {
 					continue
 				}
-				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(t))); err != nil {
+				_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(t)))
+				if moved.link != "" && t == moved.link {
+					seenMoved = true
+					if err == nil {
+						vs = append(vs, viol(path, i+1, "link %q resolves again: remove its entry from movedLinks", m[1]))
+					}
+					continue
+				}
+				if err != nil {
 					vs = append(vs, viol(path, i+1, "link %q does not resolve", m[1]))
 				}
 			}
@@ -579,6 +601,9 @@ func lintADR(path, dir string, lines []string, extra *regexp.Regexp, target func
 				vs = append(vs, viol(path, i+1, "forbidden vocabulary %q (add %s on the line if it is deliberate)", m, allowVocab))
 			}
 		}
+	}
+	if moved.link != "" && !seenMoved {
+		vs = append(vs, viol(path, 1, "no link %q any more: remove its entry from movedLinks", moved.link))
 	}
 	return vs
 }

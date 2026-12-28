@@ -13,6 +13,8 @@
 //	       span are not links
 //	nul    no NUL byte outside a code fence
 //
+// One link may be let through: movedLinks, a link in an accepted record, which is not edited, to a file that has moved.
+//
 // Files under testdata/, vendor/ and docs/evidence/ are not read: fixtures and captured records hold what
 // they hold on purpose (their links point into other checkouts). It takes seconds and needs no network.
 package main
@@ -134,6 +136,14 @@ var (
 	inlineRE = regexp.MustCompile("`+[^`\n]*`+")
 )
 
+// movedLinks are links to a file that moves, in records that are not edited: file -> where the link points and where the
+// file goes. The move comes in a following pull request, and ADR 0324 will say where the file went. An entry does nothing
+// while the new file does not exist; once it does, the broken link is let through, and the entry is reported if the old
+// target exists again or the file no longer has the link, so that it is removed.
+var movedLinks = map[string]struct{ link, to string }{
+	"docs/decisions/0300-mash-has-a-small-public-go-package-and-its-names-come-first.md": {"../../internal/mash/mash.go", "mash.go"},
+}
+
 // Lint returns the violations of one file as "path:line: message". root is the tree relative links resolve in.
 func Lint(root, path string, data []byte) []string {
 	var problems []string
@@ -144,6 +154,11 @@ func Lint(root, path string, data []byte) []string {
 	var open string // the opening fence run, "" outside a fence
 	openLine := 0
 	n := 0
+	moved := movedLinks[filepath.ToSlash(path)]
+	if _, err := os.Stat(filepath.Join(root, moved.to)); moved.to == "" || err != nil {
+		moved.link = "" // not moved: the link is checked like any other
+	}
+	seenMoved := false
 	for sc.Scan() {
 		n++
 		line := strings.TrimSuffix(sc.Text(), "\r")
@@ -169,13 +184,24 @@ func Lint(root, path string, data []byte) []string {
 		}
 		stripped := inlineRE.ReplaceAllString(line, "")
 		for _, m := range linkRE.FindAllStringSubmatch(stripped, -1) {
-			if msg := checkLink(dir, root, m[1]); msg != "" {
+			msg := checkLink(dir, root, m[1])
+			if moved.link != "" && m[1] == moved.link {
+				seenMoved = true
+				if msg == "" {
+					add(n, fmt.Sprintf("link %q resolves again: remove its entry from movedLinks in scripts/doclint", m[1]))
+				}
+				continue
+			}
+			if msg != "" {
 				add(n, msg)
 			}
 		}
 	}
 	if open != "" {
 		add(openLine, fmt.Sprintf("code fence %q is never closed", open))
+	}
+	if moved.link != "" && !seenMoved {
+		add(1, fmt.Sprintf("no link %q any more: remove its entry from movedLinks in scripts/doclint", moved.link))
 	}
 	return problems
 }
