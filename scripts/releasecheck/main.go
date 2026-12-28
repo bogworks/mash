@@ -6,7 +6,7 @@
 //	release-check [--receipts <dir>] <X> <version>   as the first form; --receipts holds the upgrade-proof receipts to the candidate (REQ-019), required from 0.6.0
 //	release-check --compat <older> <newer> the published binary of each version reads the mail the other writes (REQ-014)
 //	release-check --policy-tests           run the policy tests of REQ-020 alone (scripts/releasecheck/policytests.txt)
-//	release-check publish [--wait <d>] [--not-latest] [--receipts <dir>] <version> <X>     the whole path, resumable: gate, signed tag, draft, --assets gate, publish, verify
+//	release-check publish [--wait <d>] [--not-latest] [--macos-not-run] [--receipts <dir>] <version> <X>     the whole path, resumable: gate, signed tag, draft, --assets gate, publish, verify
 //
 // It verifies the candidate is on main of the release repository; CI's check runs on X succeeded; X builds, from
 // fresh clones in different directories, to identical bytes whose `version` line is exactly "mash v<version> (<first 7 characters of X>)".
@@ -77,6 +77,9 @@ type Options struct {
 	Wait    time.Duration
 	// NotLatest (publish --not-latest): the published release is not marked latest, and publish verifies it is not.
 	NotLatest bool
+	// MacOSNotRun (publish --macos-not-run): a patch release may be published when test (macos) never started on a
+	// runner (ADR 0323).
+	MacOSNotRun bool
 
 	prevFetched *string // the tag already fetched into prevTagRef, so the plugin and render-contract steps fetch it once; nil: always fetch
 
@@ -140,6 +143,8 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 				o.Wait = d
 			case a == "--not-latest":
 				o.NotLatest = true
+			case a == "--macos-not-run":
+				o.MacOSNotRun = true
 			case strings.HasPrefix(a, "-"):
 				return o, false, fmt.Errorf("unknown flag %s", a)
 			default:
@@ -147,9 +152,17 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 			}
 		}
 		if len(pos) != 2 {
-			return o, false, errors.New("usage: release-check publish [--wait <duration>] [--not-latest] [--receipts <dir>] <version> <X>")
+			return o, false, errors.New("usage: release-check publish [--wait <duration>] [--not-latest] [--macos-not-run] [--receipts <dir>] <version> <X>")
+		}
+		if o.MacOSNotRun && !patchRelease(pos[0]) {
+			return o, false, fmt.Errorf("--macos-not-run is only for a patch release (X.Y.Z with Z above 0), not %q: a minor or major release needs test (macos) to succeed", pos[0])
 		}
 		return withArgs(o, pos[1], pos[0]), false, nil
+	}
+	for _, a := range args {
+		if a == "--macos-not-run" {
+			return o, false, errors.New("--macos-not-run is only for release-check publish")
+		}
 	}
 	if len(args) > 0 && args[0] == "--assets" {
 		for _, a := range args[1:] {
@@ -203,6 +216,12 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 		return o, false, errors.New("usage: release-check [--receipts <dir>] <X> <version>")
 	}
 	return withArgs(o, args[0], args[1]), false, nil
+}
+
+// patchRelease reports whether version is X.Y.Z with Z above 0.
+func patchRelease(version string) bool {
+	m := versionRE.FindStringSubmatch(version)
+	return m != nil && m[3] != "0"
 }
 
 func withArgs(o Options, x, version string) Options {

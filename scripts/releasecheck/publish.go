@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,10 @@ type world interface {
 	WorkflowFailed(tag string) (bool, error)
 	// MacOSGate refuses unless `test (macos)` has succeeded on the tag's latest tag-push run of release.yml and that run
 	// is on the candidate commit (ADR 0245); a run from another commit the tag once pointed to does not count. A refusal
-	// is exit 3; not being able to read the run is a failure (exit 4).
-	MacOSGate(tag, commit string) error
+	// is exit 3; not being able to read the run is a failure (exit 4). With notRunOK (--macos-not-run) it also passes when
+	// the job never started on a runner in any attempt of the run, and returns that run's address (ADR 0323); the address
+	// is empty when the job succeeded.
+	MacOSGate(tag, commit string, notRunOK bool) (string, error)
 	// PreTag runs the pre-tag gate (check).
 	PreTag() error
 	// CreateTag makes the signed tag at x and pushes it; it verifies the remote tag leads to x.
@@ -51,8 +54,9 @@ type world interface {
 	// Keyless is the cutover version recorded at x and whether tag is at or above it: such a tag is pushed by the
 	// minting service, never made here.
 	Keyless(tag, x string) (cutover string, keyless bool, err error)
-	// Publish turns the draft into a published release.
-	Publish(tag string) error
+	// Publish turns the draft into a published release. It reads test (macos) once more, last, and returns what that
+	// reading says, as MacOSGate does, also when a check after the release edit fails.
+	Publish(tag string) (string, error)
 	// VerifyNotLatest reads the release list back: the published tag must be listed and not marked latest.
 	VerifyNotLatest(tag string) error
 	// VerifyLatest reads the release list back: the published tag must be the one marked latest.
@@ -189,7 +193,7 @@ func runPublish(o Options, w world, x string) error {
 			}
 		}
 		say("checking test (macos) on the tag's run")
-		if err := w.MacOSGate(tag, x); err != nil {
+		if _, err := w.MacOSGate(tag, x, o.MacOSNotRun); err != nil {
 			return stepErr(err)
 		}
 		say("running the --assets gate")
@@ -212,7 +216,11 @@ func runPublish(o Options, w world, x string) error {
 				return stepErr(err)
 			}
 			say("publishing %s", tag)
-			if err := w.Publish(tag); err != nil {
+			notRun, err := w.Publish(tag)
+			if notRun != "" {
+				say("the macOS tests did not run on %s: %s", tag, notRun)
+			}
+			if err != nil {
 				return stepErr(err) // no verifying SHA256SUMS.sig is a refusal (3); gh failing is not
 			}
 			publishedNow = true
@@ -382,20 +390,96 @@ func runFailed(b []byte) (bool, error) {
 // macosJob is the job of release.yml that runs the tests on macOS (ADR 0079, ADR 0245).
 const macosJob = "test (macos)"
 
-func (r realWorld) MacOSGate(tag, commit string) error {
+func (r realWorld) MacOSGate(tag, commit string, notRunOK bool) (string, error) {
 	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--event", "push", "--json", "databaseId,url,headSha")
 	if err != nil {
-		return op(err)
+		return "", op(err)
 	}
 	id, url, err := macosRunFor(tag, commit, b)
 	if err != nil {
-		return err
+		return "", err
 	}
 	jobs, err := gh(r.o, "run", "view", fmt.Sprint(id), "--repo", r.o.GHRepo, "--json", "jobs")
 	if err != nil {
-		return op(err)
+		return "", op(err)
 	}
-	return macosJobRefusal(url, jobs)
+	refusal := macosJobRefusal(url, jobs) // the latest attempt
+	var oe opError
+	if refusal == nil || !notRunOK || errors.As(refusal, &oe) || !macosJobMayNotHaveStarted(jobs) {
+		return "", refusal
+	}
+	// --macos-not-run: gh run view has no runner fields and shows one attempt, so read every record of the run.
+	all, err := gh(r.o, "api", "--paginate", fmt.Sprintf("repos/%s/actions/runs/%d/jobs?filter=all&per_page=100", r.o.GHRepo, id))
+	if err != nil {
+		return "", op(err)
+	}
+	notRun, err := macosNeverStarted(all)
+	if err != nil {
+		return "", err
+	}
+	if !notRun {
+		return "", refusal
+	}
+	return url, nil
+}
+
+// macosJobMayNotHaveStarted reads `gh run view --json jobs`: whether the latest attempt has a `test (macos)` job that is
+// queued, or completed as cancelled. Only then may --macos-not-run overturn the refusal; a missing job holds (ADR 0323).
+func macosJobMayNotHaveStarted(jobsJSON []byte) bool {
+	var v struct {
+		Jobs []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(jobsJSON, &v); err != nil {
+		return false
+	}
+	for _, j := range v.Jobs {
+		if j.Name == macosJob {
+			return j.Status == "queued" || j.Status == "completed" && j.Conclusion == "cancelled"
+		}
+	}
+	return false
+}
+
+// macosNeverStarted reads `gh api --paginate .../actions/runs/<id>/jobs?filter=all` (one object per page, every attempt):
+// whether there is a `test (macos)` record and none of them ever started on a runner. Such a record is queued, or
+// completed as cancelled, with no runner id, no runner name and no steps. Unreadable JSON is a failure (op).
+func macosNeverStarted(pagesJSON []byte) (bool, error) {
+	found, started, pages := false, false, 0
+	dec := json.NewDecoder(bytes.NewReader(pagesJSON))
+	for {
+		var page struct {
+			Jobs []struct {
+				Name       string            `json:"name"`
+				Status     string            `json:"status"`
+				Conclusion string            `json:"conclusion"`
+				RunnerID   int64             `json:"runner_id"`
+				RunnerName string            `json:"runner_name"`
+				Steps      []json.RawMessage `json:"steps"`
+			} `json:"jobs"`
+		}
+		err := dec.Decode(&page)
+		if err == io.EOF && pages > 0 {
+			return found && !started, nil
+		}
+		if err != nil {
+			return false, op(fmt.Errorf("reading the jobs of the run: %w", err))
+		}
+		pages++
+		for _, j := range page.Jobs {
+			if j.Name != macosJob {
+				continue
+			}
+			found = true
+			unfinished := j.Status == "queued" || j.Status == "completed" && j.Conclusion == "cancelled"
+			if !unfinished || j.RunnerID != 0 || j.RunnerName != "" || len(j.Steps) > 0 {
+				started = true
+			}
+		}
+	}
 }
 
 // macosRunFor picks the tag's latest tag-push run of release.yml from `gh run list --event push --json
@@ -420,7 +504,7 @@ func macosRunFor(tag, commit string, runListJSON []byte) (id int64, url string, 
 }
 
 // macosJobRefusal reads `gh run view --json jobs` for the tag's latest release.yml run (url names it) and refuses unless its
-// `test (macos)` job succeeded. A job that is not finished is refused too, with the words "still running"; a missing job is refused.
+// `test (macos)` job succeeded (MacOSGate may still pass it with --macos-not-run). A job that is not finished is refused too, with the words "still running"; a missing job is refused.
 func macosJobRefusal(url string, jobsJSON []byte) error {
 	var v struct {
 		Jobs []struct {
@@ -504,12 +588,12 @@ func (r realWorld) Order(x string) error {
 	return err
 }
 
-func (r realWorld) Publish(tag string) error {
+func (r realWorld) Publish(tag string) (string, error) {
 	// The one irreversible step needs a release that carries a SHA256SUMS.sig verifying against the signers file at X,
 	// read back from the draft now, whatever the Assets gate before it concluded.
 	x, err := git(r.o.Repo, "rev-parse", "--verify", r.o.X+"^{commit}")
 	if err != nil {
-		return err
+		return "", err
 	}
 	// It also holds every attached asset to the signed sums by the digest GitHub reports now, so a binary changed
 	// after the --assets gate is refused; the signature alone would still verify over the old checksums.
@@ -520,24 +604,25 @@ func (r realWorld) Publish(tag string) error {
 	if !rec.ok() {
 		rec = &gateRecord{}
 		if err := checkAssetsRecord(r.ctx, r.o, rec); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := verifyPublishable(r.o, tag, x, rec); err != nil {
-		return fmt.Errorf("refused: not publishing %s: %w", tag, err)
+		return "", fmt.Errorf("refused: not publishing %s: %w", tag, err)
 	}
 	// Provenance is checked again right before the irreversible step, as the gate may have run earlier in this process.
 	if err := verifyAttestations(r.o, tag, x); err != nil {
-		return fmt.Errorf("refused: not publishing %s: %w", tag, err)
+		return "", fmt.Errorf("refused: not publishing %s: %w", tag, err)
 	}
 	if err := verifySupplyChain(r.o, tag, x); err != nil {
-		return fmt.Errorf("refused: not publishing %s: %w", tag, err)
+		return "", fmt.Errorf("refused: not publishing %s: %w", tag, err)
 	}
 	// test (macos) may have turned red while the checks above ran (a rerun of the job): read it again, last (ADR 0245).
-	if err := r.MacOSGate(tag, x); err != nil {
-		return err
+	notRun, err := r.MacOSGate(tag, x, r.o.MacOSNotRun)
+	if err != nil {
+		return "", err
 	}
-	return publishRelease(r.o, tag, r.Sleep)
+	return notRun, publishRelease(r.o, tag, r.Sleep)
 }
 
 // publishRelease is the irreversible edit: the draft becomes the published release. With o.NotLatest the edit passes

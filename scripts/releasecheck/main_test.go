@@ -113,7 +113,8 @@ func newFixture(t *testing.T) *fixture {
 	ghScript := `#!/bin/sh
 echo "$*" >> "ROOT/gh.log"
 case "$1" in
-  api) sha=$(printf '%s' "$2" | sed -n 's#.*/commits/\([0-9a-f]*\)/check-runs.*#\1#p')
+  api) case "$*" in *actions/runs/*/jobs*) cat "ROOT/apijobs.json"; exit ;; esac
+    sha=$(printf '%s' "$2" | sed -n 's#.*/commits/\([0-9a-f]*\)/check-runs.*#\1#p')
     if [ -n "$sha" ] && [ -f "ROOT/ci-$sha.json" ]; then cat "ROOT/ci-$sha.json"
     else case "$2" in *page=2*) cat "ROOT/ci-2.json" ;; *) cat "ROOT/ci-1.json" ;; esac; fi ;;
   release) case "$2" in list) cat "ROOT/releases.json" ;;
