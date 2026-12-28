@@ -295,3 +295,4 @@
 | [0320](0320-three-statements-of-adr-0313-are-corrected.md) | Three statements of ADR 0313 about judged mail are corrected | accepted | 2026-12-27 |
 | [0321](0321-a-running-serve-keeps-trying-and-says-when-only-a-restart-helps.md) | A running serve keeps trying, and says when only a restart helps | accepted | 2026-12-27 |
 | [0322](0322-an-operation-ends-at-once-when-its-name-lock-is-lost.md) | An operation ends at once when its name lock is lost | accepted | 2026-12-27 |
+| [0325](0325-the-nightly-job-may-be-dispatched-on-a-release-branch.md) | The nightly job may be dispatched on a release branch | accepted | 2026-12-28 |
