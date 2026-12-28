@@ -230,7 +230,7 @@ from `docs/release-notes/<version>.md`, not from the change log. 0.5.6 and earli
   or issue link, then a one-line known-issues count with a link, and a line of links to the release notes, the compare
   view and the verify instructions. It holds no quick start, tutorial, install steps, full known-issues list or roadmap.
 - **The release notes** are the reading document: Summary and Upgrading (the same sentences as the entry), why this
-  release, upgrading in detail, how to verify the download, `### Known issues` (the full list), what is not in it and what
+  release, upgrading in detail, how to verify the download, `### Known issues` (the ones a reader is most likely to meet, with a link to the full list), what is not in it and what
   comes next, the quick start, and links.
 
 The change-log entry is judged by a 13-question rubric that must all be yes: (1) 60 lines or fewer; (2) a Summary of at

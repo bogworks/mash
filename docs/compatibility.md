@@ -39,7 +39,7 @@ Notes:
 
 No command or option is removed. These behave differently:
 
-- An existing credentials or join file is replaced, not refused. `mashctl endpoint create` and `reissue` first rename the old file to `<name>.bak.<time>` and say so. A script that relied on the refusal must check for the file itself. A file holding only a private key is still never replaced ([ADR 0213](decisions/0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md)).
+- An existing credentials or join file is replaced, not refused. `mashctl endpoint create` and `reissue` first rename the old file to `<name>.bak.<time>` and say so. A script that relied on the refusal must check for the file itself. A file holding only a private key is still never replaced ([ADR 0213](decisions/0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md)). An existing file is also still refused if a `.pending` file is beside it, and `reissue` without `--out` still refuses another endpoint's credentials.
 - A `result` can now wake an idle agent, when it answers what that agent asked.
 - Some text output is worded differently. `mash inbox` writes `(counts may be off)` where it wrote `About` before each number, and a wrong `mash` command line now ends with a `hint:` line. Scripts should use `--json`.
 
