@@ -927,9 +927,9 @@ func TestLiveStrangerL3MinimalEnvironment(t *testing.T) {
 	base := sc.env("/usr/bin:/bin", true, nil) // exactly: env -i HOME=<tmp> PATH=/usr/bin:/bin (plus DISABLE_AUTOUPDATER)
 	sc.installPlugin(base)
 
-	// Part 1: no mash anywhere on PATH, and the plugin cannot download its pinned release (nothing listens on the
-	// discard port), so this person has no mash. That must be visible, and nothing may hang.
-	noMash := sc.env("/usr/bin:/bin", true, map[string]string{"MASH_RELEASE_BASE": "http://127.0.0.1:9"})
+	// Part 1: no mash anywhere on PATH, and the plugin cannot download its pinned release (the release
+	// folder does not exist), so this person has no mash. That must be visible, and nothing may hang.
+	noMash := sc.env("/usr/bin:/bin", true, map[string]string{"MASH_RELEASE_BASE": "file://" + filepath.Join(sc.root, "no-release")})
 	prompt1 := "Run the shell command `sleep 1`, then reply with the single word done."
 	st := sc.run(noMash, nil, prompt1, nil)
 	ls.check(t, id, "no mash on PATH: nothing hangs (finished inside the cap, a result produced)", !st.timedOut && st.runErr == nil && st.results == 1, "elapsed %s err %v results %d", st.elapsed.Round(time.Second), st.runErr, st.results)
@@ -939,9 +939,7 @@ func TestLiveStrangerL3MinimalEnvironment(t *testing.T) {
 	ls.check(t, id, "no mash on PATH: hook.log says so", strings.Contains(hl, "is not installed") || strings.Contains(hl, "not found"), "hook.log (%d bytes): %s", len(logb), firstLines(hl, 3))
 
 	ls.info(t, id, "a failed plugin MCP server is cached per config dir", "%s", "a failed plugin MCP server is cached per config dir for ~15 min")
-	if sc.inPlace {
-		clearMashMCPFailureCache(t, sc.cfg)
-	}
+	clearMashMCPFailureCache(t, sc.cfg) // part 2 uses the same config dir
 
 	// Part 2: mash reachable, MASH_HOOK_TRACE=1 (the hook prints its pid chain, both session ids and the rule).
 	m := lsMarker("L3")
