@@ -128,6 +128,9 @@ type Endpoint struct {
 	judging judging
 	// refusedHook, when set (tests), runs in serve's handler after a refusal is recorded and before it is acknowledged.
 	refusedHook func()
+	// beforeCheck, when set (tests), runs before serve's read of the stored copy of the message seq; its error stands for
+	// a failed read.
+	beforeCheck func(ctx context.Context, seq uint64) error
 	// firstSeqFn, when set, stands for the inbox stream's first sequence (tests); nil reads it from the stream.
 	firstSeqFn func(context.Context) (uint64, error)
 	// failedLookups remembers a sender lookup (name, key) that installed nothing, so a flood of mail from one unknown
