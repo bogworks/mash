@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/bogworks/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
-	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/spool"

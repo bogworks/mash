@@ -145,7 +145,7 @@ func TestUncertainError(t *testing.T) {
 // their own, so they are taken from the core's source.
 func movedTexts(t *testing.T) (texts []string) {
 	t.Helper()
-	files, err := filepath.Glob("../endpoint/*.go")
+	files, err := filepath.Glob("internal/endpoint/*.go")
 	if err != nil {
 		t.Fatal(err)
 	}

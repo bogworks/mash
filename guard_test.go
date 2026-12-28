@@ -101,7 +101,7 @@ func running(function string) bool {
 }
 
 // abandonedCall is how a stack names a goroutine of beside: by the package's path in the module.
-const abandonedCall = "internal/mash.beside["
+const abandonedCall = "github.com/bogworks/mash.beside["
 
 // noneAbandoned waits until no call that was given up is still running.
 func noneAbandoned(t *testing.T) {

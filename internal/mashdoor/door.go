@@ -1,5 +1,5 @@
 // Package mashdoor is how this module's commands reach the core behind a mash.Endpoint (ADR 0308).
-// internal/mash fills Open and Of in its init; a user of this package must import internal/mash.
+// Package mash, at the module root, fills Open and Of in its init; a user of this package must import it.
 package mashdoor
 
 import (

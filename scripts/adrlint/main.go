@@ -74,12 +74,13 @@ const (
 )
 
 // protected are the paths where "Decision: none" needs a reviewer's decision-confirmed label. A trailing slash is a
-// directory prefix; anything else is one file. They are the decision-bearing code: the SAP wire, the store, permissions,
+// directory prefix; anything else is one file; and every Go file at the repository's root is protected too. They are the decision-bearing code: the SAP wire, the store, permissions,
 // config, the endpoint, the plugin, the MCP server (ADR 0023), the host adapter seam (ADR 0032), the spool (ADR 0025), the
 // render compatibility contract (ADR 0034), and the records themselves. So are the delivery package (ADR 0302), the
 // process liveness check that decides whether a name's holder is gone (internal/proc) and the message identity the core
 // and the spool share (internal/msgref), both code of the core in packages of their own, and the public Go package
-// (internal/mash, ADR 0300), whose names other programs will build on, and the door through which the commands take the
+// (the Go files at the root, testdata/ with its list of names, and example/; ADR 0300, ADR 0324), whose names other
+// programs build on, and the door through which the commands take the
 // core behind it (internal/mashdoor, ADR 0308). The merge gate (.mergify.yml), the workflows
 // (.github/workflows/), composite actions (.github/actions/), this linter's own source (scripts/adrlint/), the release
 // tests (internal/release/: mergify_test.go and the workflow tests run from the pull request's head and assert the gate's
@@ -88,7 +89,7 @@ const (
 // changed-path list must include a rename's old path and a deletion (git diff --no-renames), or a move out of a
 // protected path would escape.
 var protected = []string{
-	"internal/sap/", "internal/store/", "internal/admin/permissions.go", "internal/config/", "internal/endpoint/", "internal/delivery/", "internal/proc/", "internal/msgref/", "internal/mash/", "internal/mashdoor/", "plugin/",
+	"internal/sap/", "internal/store/", "internal/admin/permissions.go", "internal/config/", "internal/endpoint/", "internal/delivery/", "internal/proc/", "internal/msgref/", "testdata/", "example/", "internal/mashdoor/", "plugin/",
 	"internal/mcp/", "internal/host/", "internal/spool/", "internal/render/", "docs/decisions/",
 	".mergify.yml", ".github/workflows/", "scripts/adrlint/",
 	"internal/release/", ".github/actions/", "docs/branch-protection.md",
@@ -838,6 +839,9 @@ func runPR(args []string, e env) int {
 }
 
 func protectedPath(p string) bool {
+	if strings.HasSuffix(p, ".go") && !strings.Contains(p, "/") { // the public package, at the root
+		return true
+	}
 	for _, pre := range protected {
 		if p == pre || (strings.HasSuffix(pre, "/") && strings.HasPrefix(p, pre)) {
 			return true

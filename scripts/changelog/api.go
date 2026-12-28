@@ -13,7 +13,7 @@ import (
 
 // apiList is the list of the exported names of the public package, from the repository's root. A test of the package
 // holds it to the code.
-const apiList = "internal/mash/testdata/api.txt"
+const apiList = "testdata/api.txt"
 
 var codeSpanRE = regexp.MustCompile("`([^`\n]+)`")
 

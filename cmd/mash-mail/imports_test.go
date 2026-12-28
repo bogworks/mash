@@ -8,15 +8,23 @@ import (
 	"testing"
 )
 
-const mashPrefix = "github.com/bogworks/mash/"
+const module = "github.com/bogworks/mash"
+
+// inModule is the folder of an import path of mash, "." for the package at the module root; false for another module's.
+func inModule(path string) (string, bool) {
+	if path == module {
+		return ".", true
+	}
+	return strings.CutPrefix(path, module+"/")
+}
 
 // What the adapter, and only the adapter, may import from mash. The contract
 // names the first three. The next three are mash's own send words (the kind
 // check, the retagging of a short reply, the receipt line), which the contract
 // asks to be reused and not reworded. internal/sap gives the dotted form of a relay
 // origin, as mash read shows it; internal/cliframe is the type of mash's own
-// errors, whose hint is shown on a line of its own. internal/mash and
-// internal/mashdoor are how the mailbox is opened (ADR 0308).
+// errors, whose hint is shown on a line of its own. Package mash, at the
+// module root ("." here), and internal/mashdoor are how the mailbox is opened (ADR 0308).
 var adapterMay = map[string]bool{
 	"internal/endpoint":     true,
 	"internal/config":       true,
@@ -27,7 +35,7 @@ var adapterMay = map[string]bool{
 	"internal/mailmode":     true,
 	"internal/cliframe":     true,
 	"internal/sap":          true,
-	"internal/mash":         true,
+	".":                     true,
 	"internal/mashdoor":     true,
 }
 
@@ -61,7 +69,7 @@ func TestImportBoundary(t *testing.T) {
 				if strings.Contains(p, "nats-io") || strings.Contains(p, "nats.go") {
 					t.Errorf("%s/%s imports a NATS package: %s", dir, file, p)
 				}
-				mash, ok := strings.CutPrefix(p, mashPrefix)
+				mash, ok := inModule(p)
 				switch {
 				case !ok:
 				case dir != "." && file != "":
@@ -79,10 +87,11 @@ func TestImportBoundary(t *testing.T) {
 func TestAdapterImportsTheEndpointLibrary(t *testing.T) {
 	got := map[string]bool{}
 	for _, p := range imports(t, ".")["adapter.go"] {
-		got[strings.TrimPrefix(p, mashPrefix)] = true
+		dir, _ := inModule(p)
+		got[dir] = true
 	}
-	// mashdoor.Open is nil unless internal/mash is imported too, and a call of it then panics.
-	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render", "internal/mash", "internal/mashdoor"} {
+	// mashdoor.Open is nil unless package mash is imported too, and a call of it then panics.
+	for _, want := range []string{"internal/endpoint", "internal/config", "internal/render", ".", "internal/mashdoor"} {
 		if !got[want] {
 			t.Errorf("adapter.go does not import %s", want)
 		}

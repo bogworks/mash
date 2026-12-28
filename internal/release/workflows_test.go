@@ -981,13 +981,13 @@ func TestRelease_notesAreTheChangeLogSectionWithTheCompareLink(t *testing.T) {
 		g("add", "scripts/"+n)
 	}
 	// The public package's list of names, new since v0.1.0: the notes have to name what it lists.
-	if err := os.MkdirAll(filepath.Join(dir, "internal", "mash", "testdata"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "testdata"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "internal", "mash", "testdata", "api.txt"), []byte("func Open() error\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "testdata", "api.txt"), []byte("func Open() error\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g("add", "internal/mash/testdata/api.txt")
+	g("add", "testdata/api.txt")
 	g("commit", "-q", "-m", "second change")
 	g("tag", "-s", "v0.2.0", "-m", "two", "HEAD")
 	// The runner is Linux and has sha256sum; the test also runs where only shasum exists (macOS).

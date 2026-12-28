@@ -45,8 +45,6 @@
 // A mail received from an Endpoint that was closed or lost its name cannot be confirmed with a new Endpoint: it comes
 // again there.
 //
-// The package becomes public, at the root of the module, when the mash commands run on it (ADR 0300).
-//
 // Experimental: a name may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
 package mash
 

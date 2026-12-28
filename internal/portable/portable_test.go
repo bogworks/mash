@@ -56,8 +56,8 @@ var allowedOrgs = map[string]bool{
 // homeAllowed are the packages that resolve the user's directories and so may ask for the home directory.
 var homeAllowed = []string{"internal/config/", "internal/claudesettings/"}
 
-// scanRoots are the trees scanned for Go and shell sources.
-var scanRoots = []string{"cmd", "internal", "scripts"}
+// scanRoots are the trees scanned for Go and shell sources. The Go files at the module root are scanned too.
+var scanRoots = []string{"cmd", "example", "internal", "scripts"}
 
 // hit is one violation at a position.
 type hit struct {
@@ -154,28 +154,37 @@ func scan(t testing.TB, root string) []hit {
 			t.Fatal(err)
 		}
 	}
-	const mashDir = "internal/mash" // where package mash is
-	sawMash := false
+	sawMash := false // package mash is at the module root
+	goFile := func(abs, rel string) {
+		src, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := scanGo(rel, src)
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		hits = append(hits, h...)
+		sawMash = sawMash || !strings.Contains(rel, "/")
+	}
+	atRoot, err := filepath.Glob(filepath.Join(root, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, abs := range atRoot {
+		if isGoSource(filepath.Base(abs)) {
+			goFile(abs, filepath.Base(abs))
+		}
+	}
 	for _, r := range scanRoots {
-		walk(r, func(_, rel string) bool { return isGoSource(rel) }, func(abs, rel string) {
-			src, err := os.ReadFile(abs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			h, err := scanGo(rel, src)
-			if err != nil {
-				t.Fatalf("%s: %v", rel, err)
-			}
-			hits = append(hits, h...)
-			sawMash = sawMash || filepath.ToSlash(filepath.Dir(rel)) == mashDir
-		})
+		walk(r, func(_, rel string) bool { return isGoSource(rel) }, goFile)
 		walk(r, isShellFile, func(abs, rel string) { hits = append(hits, scanShellFile(t, abs, rel)...) })
 	}
 	walk(".github/workflows", func(_, rel string) bool { return isWorkflow(rel) }, func(abs, rel string) {
 		hits = append(hits, scanShellFile(t, abs, rel)...)
 	})
 	if !sawMash {
-		t.Fatalf("no source file of package mash was scanned in %s", mashDir)
+		t.Fatal("no source file of package mash was scanned at the module root")
 	}
 	return hits
 }

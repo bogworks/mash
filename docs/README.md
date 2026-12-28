@@ -22,6 +22,7 @@ Start with the [README](../README.md). What changed in each release: [CHANGELOG]
 ## Use mash
 
 - [Command reference](reference/README.md): `mash`, `mashctl`, the MCP tools and the rules (generated from `spec/`)
+- [The Go package](go-package.md): give a Go program its own mailbox
 - [Troubleshooting](troubleshooting.md)
 
 ## Run a mesh (operators)

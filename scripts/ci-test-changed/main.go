@@ -17,7 +17,7 @@
 //
 //   - go.mod, go.sum, .github/ and this command: the full suite.
 //   - A Go file, a file a package embeds, or a data file inside a package's
-//     folder under cmd/ or internal/: that package, and every package whose
+//     folder under cmd/ or internal/ or under testdata/ at the root: that package, and every package whose
 //     build or tests import it, directly or not, with or without the policy
 //     tag. For a Go file that is no test, also the packages whose tests name
 //     its folder, as a test that builds a command does.
@@ -25,8 +25,8 @@
 //     tests name the path or a folder above it.
 //   - Anything else: the full suite.
 //
-// A Go file under cmd/, internal/ or scripts/ that is no test also runs
-// treeTests, which read the whole tree and so import nothing of what they check
+// A Go file at the root or under cmd/, example/, internal/ or scripts/ that is
+// no test also runs treeTests, which read the whole tree and so import nothing of what they check
 // (ADR 0291).
 //
 // cmd/mashctl runs without the tests slowTests matches, except those defined in
@@ -321,14 +321,15 @@ func choose(base string) (plan, error) {
 
 // treeSource says whether treeTests read the changed path p.
 func treeSource(p string) bool {
-	return slices.ContainsFunc([]string{"cmd/", "internal/", "scripts/"}, func(t string) bool { return strings.HasPrefix(p, t) }) &&
+	return (path.Dir(p) == "." || slices.ContainsFunc([]string{"cmd/", "example/", "internal/", "scripts/"}, func(t string) bool { return strings.HasPrefix(p, t) })) &&
 		strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
 }
 
 // classify says which packages a changed path is part of, and whether tests
 // may read it by name. ok is false for a path the rule does not know.
 func classify(p string, pkgs map[string]*pkg) (owners []string, byName, ok bool) {
-	inData := strings.Contains(p, "/testdata/")
+	rootData := strings.HasPrefix(p, "testdata/") // of the package at the root
+	inData := rootData || strings.Contains(p, "/testdata/")
 	code := strings.HasSuffix(p, ".go") && !inData
 	if code && pkgs[path.Dir(p)] != nil {
 		return []string{path.Dir(p)}, false, true
@@ -345,6 +346,9 @@ func classify(p string, pkgs map[string]*pkg) (owners []string, byName, ok bool)
 				owners = []string{d}
 			}
 		}
+	}
+	if len(owners) == 0 && !code && rootData && pkgs["."] != nil {
+		owners = []string{"."}
 	}
 	switch {
 	case len(owners) > 0:
