@@ -196,6 +196,7 @@ The numbered steps are what the command does in each state, and the manual path 
    the section of the version being released is judged, and only when X records a cutover (`docs/release-cutover`) and
    the version is at or above it; below it, or with no cutover record, nothing is judged.
    It also refuses while any earlier `vN.N.N` tag has a release that is a draft or missing, unless `docs/skipped-releases.txt` at X lists that tag with a reason (a bare tag line without one does not count; publish it with `scripts/release-check publish <version> <X>` for that release, never with `gh release edit --draft=false`, which skips its gates); pre-release tags are ignored. It also refuses unless `plugin/scripts/mash.pins` at X names the newest release before this one (skipped tags aside), taken from this clone's tags and the remote's (a remote that cannot be read stops the check); step 8 below is how to pin it. The output names the release it compared with. On a release branch, take main's pin commit first (`git cherry-pick -x`).
+   Before tagging, also run the two mail proofs, which release-check does not run (see "Before every release: the two mail proofs").
 4. **Tag** (state: no tag). Below the cutover: `git tag -s v<version> X && git push origin v<version>` (annotated and signed; the maintainer's key). At or above the cutover and below `signed-from`: the maintainer asks the minting service to push the annotated, unsigned tag at X with its deploy key; nobody signs it. At or above `signed-from` (v0.6.2): release operations make the tag on the release host with `git tag -s v<version> X`, using the `mash-release` key (`gpg.format` ssh, `user.signingkey` set to that key), and the deploy key pushes it. In both keyless cases `release-check publish` refuses when no tag exists.
 5. **CI** (state: tag at X, no release): `release.yml` guards the tag (name `vN.N.N`, annotated, X on main, and below the cutover or at or above `signed-from` an SSH signature present), builds all three programs for three platforms (linux/amd64, linux/arm64 and darwin/arm64; darwin/amd64 stopped in 0.6.5, [ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)), named `<program>-<os>-<arch>`, so `mash-linux-amd64`, `mash-linux-arm64` and `mash-darwin-arm64`, and the same for `mashctl` and `mash-mail`; `mash-mail` is a basic diagnostic mail program, and `install.sh` installs all three) twice each in
    fresh clones and fails on any mismatch, and an `attest` job
@@ -338,6 +339,28 @@ cleans up its containers); after a 10 minute grace the whole group is killed.
 The results (`results.jsonl`, part logs in `results.jsonl.logs/` if the script writes them) are in a
 `release-check-consumer-*` directory under the temp directory whose path is printed whatever the outcome; it is kept.
 This never makes a consumer receipt: only the downstream consumer's own pin certifies, and a candidate run keeps results alone.
+
+## Before every release: the two mail proofs
+
+Neither CI nor `scripts/release-check` runs these. Run both before the tag, from a clean checkout of X, on a Linux
+amd64 machine with network access. Each makes one container and removes it. Keep what they print with the release record.
+
+1. **Mail scenarios:** two endpoints on a local server send, read and answer mail, one of them with
+   `mash-mail`. Needs podman.
+
+       scripts/mailmodee2e/container.sh <new or empty folder>
+
+   Passed when it exits 0. The receipt is `out/receipt.md` in that folder, the log is `container.log`.
+
+2. **Stored mail (AT-006, AT-018):** this tree reads mail that published releases stored, and treats repeated mail
+   exactly as the previous release does. Needs docker.
+
+       AT006_BASE=v<previous release> scripts/storedmail/at006.sh
+
+   Passed when it prints `container result: PASS` and `AT-018 diff: IDENTICAL`. With `AT006_BASE` set, the script always
+   ends with `RESULT: FAIL` and exit 1, whatever the result, so read those two lines and not the exit code. It is set
+   here because the default, `origin/main`, is refused when X is the newest commit on main. If a change since the
+   previous release alters the handling of repeated mail on purpose, the lines differ: name that change in the record.
 
 ## Before a minor release: the live stranger tier
 
