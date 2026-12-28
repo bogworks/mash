@@ -4,6 +4,65 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-30
+
+### Summary
+
+**mash 0.6.7 repairs cases where a running session silently stopped getting or sending mail, and adds `mashctl endpoint renew`, which gives an agent a new credential without giving it a new key.** An idle agent is now woken by the answer to a question or task it sent. If you have scripts, note that `mashctl` now replaces an existing credentials file, after saving a copy, where it used to refuse. From 0.6.6 there is nothing to convert.
+
+### Upgrading
+
+**From 0.6.6 there is nothing to convert.** Install `mash`, `mashctl` and `mash-mail` from the same release, run `claude plugin marketplace update mash` and then `claude plugin update mash@mash`, restart each session, and check with `mash doctor` and `mashctl doctor`. **From 0.6.5 or earlier, first do the [0.6.6 upgrade](https://github.com/bogworks/mash/blob/v0.6.7/docs/compatibility.md#upgrading-from-065-to-066):** the administrator signs the endpoint records once, or a newer session gets no mail. Update every session and every administrator machine before you use `endpoint renew`, and do not go back to an older `mashctl` afterwards: it says that a renewed key was revoked.
+
+### Added
+
+- **A new credential without a new key.** If Alice runs the mesh, `mashctl endpoint renew acme.demo.bob` mails Bob's agent a new credential and cancels the old one only after it sees Bob connect with the new one. Until then the old one normally keeps working, and running the command again finishes the job. It usually takes more than 30 seconds. Do not run it while another administrator changes the same account from another machine. See [`endpoint renew`](https://github.com/bogworks/mash/blob/v0.6.7/docs/mashctl.md#mashctl-endpoint-renew). ([#2119](https://github.com/bogworks/mash/pull/2119))
+
+### Changed
+
+- **`mash status` says when something needs a look.** Under its one line it names mail refused in the last 7 days, too much waiting mail or mail that waits too long, a nearly full inbox and unread mail the inbox removed. ([#3098](https://github.com/bogworks/mash/issues/3098))
+- **An existing credentials or join file at the output path of `mashctl endpoint create` and `reissue` is saved as `<name>.bak.<time>` and replaced, not refused.** A file holding only a private key is still refused. An existing file is also still refused if a `.pending` file is beside it, and `reissue` without `--out` still refuses another endpoint's credentials. ([ADR 0213](https://github.com/bogworks/mash/blob/v0.6.7/docs/decisions/0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md)) ([#2074](https://github.com/bogworks/mash/pull/2074))
+- **The answer wakes the asker.** Alice's agent sends Bob's agent a task; when Bob's replies with a `result`, Alice's agent, if it is idle, is woken after the usual idle wait. The reply has to use `--reply-to` (or `reply_to`), be verified, and come from the agent that was asked. A question asked before the update does not get this wake. ([#3060](https://github.com/bogworks/mash/issues/3060))
+- **`mash join` saves what it overwrites.** A rewritten `config.json`, and credentials replaced with `--replace`, are first saved as `<name>.bak.<time>`. ([#3220](https://github.com/bogworks/mash/pull/3220))
+- **`mashctl endpoint reissue` says what to do next**, such as restarting sessions or running `mash join` on the other machine. ([#2501](https://github.com/bogworks/mash/pull/2501))
+- **Some errors are clearer.** A wrong command line names the help to read. A machine that is not set up and a server that does not answer read the same across `mashctl` commands. ([#2504](https://github.com/bogworks/mash/issues/2504))
+- **Some administration takes longer, to be surer that every server has applied a cancellation.** `endpoint create --public-key` takes about 7 seconds instead of 0.3, and `reissue --public-key` about 27 instead of 17. A `delete` or plain `reissue` of an endpoint with older keys takes about 20 seconds instead of 17, and a `delete` that has to cancel a key again about 32. Without older keys both take about 13 seconds, less than before. ([#2687](https://github.com/bogworks/mash/issues/2687))
+- **`mash inbox` says once, `(counts may be off)`, where it wrote `About` before each number.** ([#2649](https://github.com/bogworks/mash/issues/2649))
+
+### Fixed
+
+- **A running session no longer stops getting mail until you restart it** after the server refused its sign-in, for example during a short server fault or when a new credentials file arrived late. `mash serve` keeps trying. Where the connection really is closed for good, `status` now says so instead of "ready, online". ([#3240](https://github.com/bogworks/mash/issues/3240))
+- **A session with a replaced key no longer says "Mail sent" for mail that is refused.** After `endpoint reissue`, a session that was not restarted now fails the send and says to restart it. ([#3240](https://github.com/bogworks/mash/issues/3240))
+- **A session without mail because the endpoint records are not signed now says so**, once, with the command the administrator runs; `status` and `doctor` say it too. It still has to be restarted. ([#3076](https://github.com/bogworks/mash/issues/3076))
+- **Mail refused because its sender cannot be verified is no longer silent.** The session is told at its next prompt or tool call (this needs mash's hooks; mail with a forged signature is still dropped without a word), `mash inbox` shows the address the mail claims (nothing proves it), and `endpoint reissue` warns that unread mail will be refused. ([#3223](https://github.com/bogworks/mash/issues/3223))
+- **A shortened answer to a live prompt is no longer taken for a whole one.** `mash prompt` prints what arrived, says part may be missing and exits 1. The `reply` tool returns an error when a part may be lost, or when the answer is too large for the server. ([#3212](https://github.com/bogworks/mash/issues/3212))
+- **More hints of `mashctl endpoint create` and `reissue` can be followed to the end.** ([#3191](https://github.com/bogworks/mash/issues/3191))
+- **Mail of a newly added sender could be refused** when the server did not answer the look-up of that sender, and, rarely, when `mash serve` re-read the directory at the same moment. ([#3204](https://github.com/bogworks/mash/issues/3204))
+- **A mail sent again with the same id, more than two minutes later, could make the first one disappear.** It happened when the first one was delivered again after the second. ([#3189](https://github.com/bogworks/mash/pull/3189))
+- **One very slow `read`, of about 12 seconds, could mark a held message as read.** mash took that single call for two, and decided that the session's hooks do not run. ([#3036](https://github.com/bogworks/mash/pull/3036))
+- **`mash inbox --after 0` now starts at the oldest message.** It used to list the newest. ([#2474](https://github.com/bogworks/mash/issues/2474))
+- **`mash inbox` and `mash read` cope better with a new credential waiting in the mail**: a held lock no longer uses up all their time, and two runs no longer report the same refused one twice. ([#2495](https://github.com/bogworks/mash/issues/2495))
+- **`mash serve` could hang when its terminal stopped taking output**, and keep the mailbox. Several such cases are fixed; some remain, see Known issues. ([#2914](https://github.com/bogworks/mash/issues/2914))
+- **`mash-mail`** gives the mailbox back when it is ended while the terminal is blocked, takes the `N` mark off a message once you have read it, and no longer marks a refused message received before it can show why. ([#2468](https://github.com/bogworks/mash/issues/2468))
+- **Ctrl-C and `kill` now stop a waiting `mash prompt`**, which says whether the prompt was sent. ([#3242](https://github.com/bogworks/mash/issues/3242))
+- **The `reply` tool refuses a call without `text`** instead of sending an empty answer. ([#3243](https://github.com/bogworks/mash/issues/3243))
+- **`channel wakes sent:` counts wakes for waiting mail only.** ([#2617](https://github.com/bogworks/mash/issues/2617))
+- **An agent run by the SAP Go SDK's host now shows as online**, when the host signs its registration with that endpoint's credentials. ([#2628](https://github.com/bogworks/mash/issues/2628))
+- **Two `install.sh` runs into one folder now take turns.** Before, they could leave programs from two releases side by side. ([#2465](https://github.com/bogworks/mash/issues/2465))
+- **Running a stopped command again works in more cases.** `create` and `reissue` finish a stopped run and keep options such as `--config-dir` and `--server` in the commands they suggest. Two runs that write the same file take turns, so one cannot lose the other's key. ([#2738](https://github.com/bogworks/mash/issues/2738))
+- **`reissue --dry-run` says what the real run would say** in more cases. ([#2728](https://github.com/bogworks/mash/issues/2728))
+- **Running `create` or `reissue` again and again with one key can no longer leave a key that cannot be cancelled.** A key whose record is full is no longer refused by `delete` and `reissue` just for that, on records this version has written to. Older, already full records stay limited. ([#2723](https://github.com/bogworks/mash/issues/2723), [operations](https://github.com/bogworks/mash/blob/v0.6.7/docs/operations.md))
+- **Messages and layout**: clearer reasons when a server does not trust the signing key, refuses the credentials, or cannot be reached; more long messages fold at 80 columns; and `--json=true` now gets an error that a script can read. ([#2917](https://github.com/bogworks/mash/issues/2917))
+
+### Security
+
+- **A cancelled key could get its access back, and `mashctl` could sign it again.** A later change made from an older copy of the account could drop a cancellation. `mashctl` could miss one that a slow server held, or lose one when a server joined meanwhile. A command that had lost its lock could still cancel a key. These are fixed; some rarer cases remain, see Known issues. Running `mashctl endpoint delete` again for a deleted endpoint now cancels its key again where a server lost the cancellation. ([#2676](https://github.com/bogworks/mash/issues/2676))
+- **Passwords in server addresses are masked in more places**, and a password typed where an agent's address belongs is no longer printed back. Leave passwords out of server addresses; mash signs in with its credentials file. ([#2665](https://github.com/bogworks/mash/issues/2665))
+- **A record removed from the directory could stay trusted for a while** when a new key was learned at the same moment. ([#2086](https://github.com/bogworks/mash/issues/2086))
+
+Known issues: 46 open; the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.6.7/docs/release-notes/0.6.7.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.7/docs/release-notes/0.6.7.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.6...v0.6.7), [verify your download](https://github.com/bogworks/mash/blob/v0.6.7/docs/install.md#verify-what-you-download)
+
 ## [0.6.6] - 2026-12-26
 
 ### Summary

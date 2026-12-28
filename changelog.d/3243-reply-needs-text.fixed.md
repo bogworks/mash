@@ -1,1 +1,0 @@
-**The `reply` tool no longer sends an empty answer by mistake.** A call without `text` is now refused with `error: text is required`, and the prompt stays open for the answer. An empty text given on purpose is still sent.

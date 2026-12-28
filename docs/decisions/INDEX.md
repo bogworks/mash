@@ -215,8 +215,83 @@
 | [0236](0236-a-key-with-a-malformed-issue-time-in-its-history-is-treated-as-incomplete-history.md) | A key with a malformed issue time in its history is treated as an incomplete history | accepted | 2026-12-09 |
 | [0237](0237-mash-mail-is-a-separate-diagnostic-program-on-the-endpoint-library.md) | mash-mail is a separate diagnostic program on the endpoint library | accepted | 2026-12-09 |
 | [0238](0238-mash-mail-is-a-third-release-program-and-is-not-held-to-upgrade-receipts.md) | mash-mail is a third release program and is not held to upgrade receipts | accepted | 2026-12-09 |
+| [0239](0239-mashctl-says-a-bad-or-unencrypted-server-address-in-two-plain-lines-and-keeps-the-override-in-the-documentation.md) | mashctl says a bad or unencrypted server address in two plain lines and keeps the override in the documentation | accepted | 2026-12-09 |
+| [0240](0240-mash-keeps-no-old-agent-sender-parser-or-verifier-as-a-test-oracle-and-the-sdk-verdicts-for-adr-0173s-differences-are-asserted-directly.md) | mash keeps no old Agent-Sender parser or verifier as a test oracle, and the SDK verdicts for ADR 0173's differences are asserted directly | proposed | 2026-12-09 |
 | [0241](0241-both-merge-queues-require-the-changelog-notes-check-so-a-docs-only-release-prep-pull-request-is-held-to-the-release-notes.md) | Both merge queues require the changelog-notes check, so a docs-only release-prep pull request is held to the release notes | accepted | 2026-12-09 |
+| [0242](0242-every-mashctl-usage-error-names-what-is-wrong-and-hints-at-the-help-of-the-verb-the-person-was-in.md) | Every mashctl usage error names what is wrong and hints at the help of the verb the person was in | accepted | 2026-12-10 |
+| [0243](0243-a-create-or-reissue-under-another-owner-is-allowed-and-says-so.md) | A create or reissue under another owner is allowed and says so | accepted | 2026-12-10 |
+| [0244](0244-a-change-to-the-policy-compiler-keeps-the-digest-of-what-it-compiled-before-and-no-command-re-records-it.md) | A change to the policy compiler keeps the digest of what it compiled before, and no command re-records it | accepted | 2026-12-10 |
 | [0245](0245-a-red-test-macos-on-the-tags-run-holds-the-publish.md) | A red test (macos) on the tag's run holds the publish | accepted | 2026-12-10 |
 | [0246](0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md) | Only a High or Critical finding holds a merge, so the `medium-dispositions` status no longer gates either queue | accepted | 2026-12-10 |
+| [0247](0247-create-under-a-policy-keeps-the-policy-file-in-the-ledger-and-rewrites-the-record-in-force-at-the-same-generation.md) | Create under a policy keeps the policy file in the ledger and rewrites the record in force at the same generation | accepted | 2026-12-10 |
+| [0248](0248-delete-under-a-policy-removes-the-key-and-template-and-revokes-the-user-key-in-one-push.md) | Delete under a policy removes the key and template and revokes the user key in one push | accepted | 2026-12-10 |
+| [0249](0249-reissue-under-a-policy-signs-with-the-scoped-key-and-revokes-the-old-user-key-in-one-push.md) | Reissue under a policy signs with the scoped key and revokes the old user key in one push | accepted | 2026-12-10 |
+| [0250](0250-mash-usage-errors-have-the-shape-of-mashctls-and-a-bad-endpoint-names-where-it-was-given.md) | mash usage errors have the shape of mashctl's, and a bad endpoint names where it was given | accepted | 2026-12-10 |
 | [0251](0251-codeql-runs-on-push-to-main-in-the-merge-queue-and-weekly-not-on-pull-request-heads.md) | CodeQL runs on push to main, in the merge queue and weekly, not on pull request heads | accepted | 2026-12-10 |
+| [0252](0252-the-pre-policy-warning-names-endpoints-whose-credential-the-policy-does-not-bind.md) | The pre-policy warning names endpoints whose credential the policy does not bind | accepted | 2026-12-10 |
+| [0253](0253-a-key-learned-outside-the-directory-poll-is-no-replacement.md) | A key learned outside the directory poll is no replacement | accepted | 2026-12-10 |
 | [0256](0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md) | Intel Macs are not supported: no darwin-amd64 build, test or download | accepted | 2026-12-11 |
+| [0257](0257-ci-runs-the-runners-pinned-staticcheck-and-govulncheck-and-never-fetches-them.md) | CI runs the runners' pinned staticcheck and govulncheck and never fetches them | accepted | 2026-12-22 |
+| [0258](0258-an-earlier-version-that-is-both-published-and-listed-as-skipped-is-refused.md) | An earlier version that is both published and listed as skipped is refused | accepted | 2026-12-22 |
+| [0259](0259-the-tls-refusal-names-no-server-when-the-address-may-hide-a-password.md) | The TLS refusal names no server when a piece of the address may be a password | accepted | 2026-12-22 |
+| [0260](0260-a-registration-may-carry-the-group-in-its-owner-field.md) | A registration may carry the address's group in its owner field | accepted | 2026-12-22 |
+| [0261](0261-the-end-to-end-tests-that-judge-a-change-are-exception-paths.md) | The end-to-end tests that judge a change are exception paths <!-- adrlint:allow vocabulary --> | accepted | 2026-12-22 |
+| [0262](0262-an-issue-record-entry-carries-the-keys-newest-issue-time-and-who-signed-a-renewed-credential.md) | An issue record entry carries the key's newest issue time and who signed a renewed credential | proposed | 2026-12-22 |
+| [0263](0263-where-the-fix-is-mashctl-init-the-hint-is-its-help.md) | Where the fix is `mashctl init`, the hint is `mashctl init --help` | accepted | 2026-12-22 |
+| [0264](0264-apply-requires-only-the-revocations-of-the-user-keys-mash-issued.md) | Apply requires only the revocations of the user keys mash issued | accepted | 2026-12-22 |
+| [0265](0265-create-checks-the-account-record-and-delete-holds-the-ledger-lock.md) | Create checks the account record it builds on, and delete holds the ledger lock | accepted | 2026-12-23 |
+| [0266](0266-a-policy-verb-run-with-no-file-hints-a-minimal-policy-file.md) | A policy verb run with no file hints a minimal policy file | accepted | 2026-12-23 |
+| [0267](0267-a-key-that-a-renewal-kept-is-not-revoked-for-create-and-reissue.md) | A key that a renewal kept is not revoked for create and reissue | accepted | 2026-12-23 |
+| [0268](0268-after-a-success-one-line-may-say-what-the-person-must-do.md) | After a success, one line may say what the person must do | accepted | 2026-12-23 |
+| [0269](0269-a-finished-delete-run-again-may-cancel-the-endpoints-keys-again.md) | A finished delete, run again, may cancel the endpoint's keys again | accepted | 2026-12-22 |
+| [0270](0270-the-policy-tagged-tests-run-in-a-required-job-of-their-own.md) | The policy-tagged tests run in a required job of their own | accepted | 2026-12-23 |
+| [0271](0271-the-migration-takes-a-full-issue-history-whose-newest-time-is-recorded.md) | The migration takes a full issue history whose newest time is recorded | proposed | 2026-12-23 |
+| [0272](0272-installs-into-one-folder-take-turns-through-a-lock-folder.md) | Installs into one folder take turns through a lock folder | accepted | 2026-12-23 |
+| [0273](0273-the-full-linux-suite-does-not-run-on-a-pull-request-push.md) | The full Linux suite does not run on an ordinary pull request push | accepted | 2026-12-23 |
+| [0274](0274-a-pull-request-push-tests-the-packages-the-change-can-affect.md) | A pull request push tests the packages the change can affect | accepted | 2026-12-23 |
+| [0275](0275-the-tests-of-cmd-mashctl-run-in-four-processes-that-together-are-the-whole-list.md) | The tests of cmd/mashctl run in four processes that together are the whole list | accepted | 2026-12-23 |
+| [0276](0276-an-unchanged-apply-stores-the-list-set-lowered-from-the-new-file.md) | An unchanged apply stores the list set lowered from the new file | proposed | 2026-12-23 |
+| [0277](0277-a-closed-queue-drafts-runs-are-cancelled-and-its-advisory-jobs-use-the-queues-runners.md) | A closed queue draft's runs are cancelled, and its advisory jobs use the queue's runners | accepted | 2026-12-23 |
+| [0278](0278-the-queue-s-two-linux-test-jobs-run-on-runners-of-their-own.md) | The queue's two Linux test jobs run on runners of their own | accepted | 2026-12-23 |
+| [0279](0279-a-push-to-a-release-branch-runs-what-a-push-to-main-runs.md) | A push to a release branch runs what a push to main runs | accepted | 2026-12-23 |
+| [0280](0280-patch-release-lines-have-their-own-merge-queue-on-checks-the-released-tag-reports.md) | Patch release lines have their own merge queue, on checks the released tag reports | accepted | 2026-12-23 |
+| [0281](0281-mashctl-names-no-entry-of-a-server-list-when-the-entry-may-be-a-piece-of-a-password.md) | mashctl names no entry of a server list when the entry may be a piece of a password | accepted | 2026-12-23 |
+| [0282](0282-a-revocation-carries-every-revocation-of-the-other-copies-of-the-account-record.md) | A revocation carries every revocation the other copies of the account record hold into the record it signs | accepted | 2026-12-23 |
+| [0283](0283-policy-writes-carry-the-revocations-of-the-other-copies-too.md) | A policy write carries the revocations of the other copies of the account record too | accepted | 2026-12-23 |
+| [0284](0284-the-unbound-warning-dates-a-finished-migration-and-says-when-the-read-is-incomplete.md) | The unbound-endpoint warning dates a finished migration, and says when its read is incomplete | accepted | 2026-12-23 |
+| [0285](0285-the-tests-of-internal-endpoint-run-in-four-processes-too-and-so-do-both-on-a-push.md) | The tests of internal/endpoint run in four processes too, and so do both slow packages on a push | accepted | 2026-12-24 |
+| [0286](0286-a-policy-write-reads-the-stored-copies-again-before-its-push.md) | A policy write reads the stored copies again before its push, and proves every server that answered it | accepted | 2026-12-24 |
+| [0287](0287-a-delete-removes-the-signing-key-the-record-in-force-names.md) | A delete removes the signing key the record in force names | accepted | 2026-12-23 |
+| [0288](0288-earlier-keys-are-cancelled-in-a-write-of-the-policy-engine.md) | Under a policy, the earlier keys of an endpoint are cancelled in a write of the policy engine | accepted | 2026-12-24 |
+| [0289](0289-a-push-to-a-release-line-does-not-run-ci-yml.md) | A push to a release line does not run ci.yml | accepted | 2026-12-24 |
+| [0290](0290-a-published-releases-page-may-differ-from-the-notes-at-its-commit.md) | A published release's page may differ from the notes at its commit | accepted | 2026-12-24 |
+| [0291](0291-a-push-also-runs-a-named-list-of-whole-tree-tests.md) | A pull request push also runs a named list of the tests that read the whole tree | accepted | 2026-12-24 |
+| [0292](0292-a-reissue-or-delete-under-a-policy-puts-back-the-revocations-the-servers-lost.md) | A reissue or delete under a policy puts back the revocations the servers lost | accepted | 2026-12-24 |
+| [0293](0293-a-partial-delete-or-reissue-says-the-credential-may-still-work.md) | A partial delete or reissue says the credential may still work | accepted | 2026-12-24 |
+| [0294](0294-a-result-wakes-the-agent-that-asked-for-it.md) | A result wakes the agent that asked for it | accepted | 2026-12-24 |
+| [0296](0296-a-replaced-creds-or-join-file-is-backed-up-and-said-as-a-note.md) | A replaced creds or join file is backed up and said as a note | accepted | 2026-12-24 |
+| [0297](0297-an-output-is-locked-and-a-pending-file-is-removed-only-when-the-output-holds-its-key.md) | An output is locked, and a pending file that may be needed is kept | accepted | 2026-12-24 |
+| [0298](0298-test-macos-runs-its-tests-in-parts.md) | The macOS job of release.yml runs its tests in parts | accepted | 2026-12-26 |
+| [0299](0299-a-removal-and-a-reissue-extend-the-name-lock-while-they-run.md) | A removal and a reissue extend the name lock while they run | accepted | 2026-12-26 |
+| [0300](0300-mash-has-a-small-public-go-package-and-its-names-come-first.md) | mash has a small public Go package, and its names come first | accepted | 2026-12-26 |
+| [0301](0301-a-pull-request-loses-no-test-without-saying-so.md) | A pull request loses no test without saying so | accepted | 2026-12-26 |
+| [0302](0302-the-core-knows-nothing-of-claude-code-and-delivery-is-its-own-package.md) | The core knows nothing of Claude Code, and delivery is its own package | accepted | 2026-12-26 |
+| [0303](0303-renew-under-a-policy-signs-with-the-scoped-key-and-cancels-through-the-policy-engine.md) | Renew under a policy signs with the scoped key and cancels through the policy engine | accepted | 2026-12-26 |
+| [0304](0304-a-checked-issue-record-is-refused-when-the-keys-history-has-no-room.md) | A checked issue record is refused when the key's history has no room, also for a key with no revocation | accepted | 2026-12-26 |
+| [0305](0305-a-job-that-only-reads-the-pull-requests-tree-may-run-on-the-gate-runners.md) | A job that only reads the pull request's tree may run on the gate runners | accepted | 2026-12-26 |
+| [0306](0306-the-package-writes-no-files.md) | The Go package writes no files | accepted | 2026-12-26 |
+| [0307](0307-a-restore-marker-names-the-join-file-it-found.md) | A restore marker names the join file it found | accepted | 2026-12-26 |
+| [0308](0308-the-commands-reach-what-the-public-package-does-not-name-through-an-internal-door.md) | The commands reach what the public package does not name through an internal door | accepted | 2026-12-27 |
+| [0309](0309-a-message-that-is-already-held-is-no-replacement.md) | A message that is already held is no replacement | accepted | 2026-12-27 |
+| [0310](0310-the-version-is-stamped-into-a-leaf-package.md) | The version is stamped into a leaf package, and a release is rebuilt with the variable its own source declares | accepted | 2026-12-27 |
+| [0311](0311-a-pending-file-stays-when-the-output-does-not-read-back-and-a-refused-keys-marker-is-moved-aside.md) | A pending file stays when the output does not read back, and a refused key's marker is moved aside | accepted | 2026-12-27 |
+| [0312](0312-the-package-installs-a-renewed-credential.md) | The package installs a renewed credential, and that is all it writes | accepted | 2026-12-27 |
+| [0313](0313-serve-records-which-mail-it-judged-itself.md) | Serve records which mail it judged itself | accepted | 2026-12-27 |
+| [0314](0314-two-statements-of-adr-0297-are-corrected.md) | Two statements of ADR 0297 about a pending file are corrected | accepted | 2026-12-27 |
+| [0316](0316-mash-join-copies-what-it-overwrites-and-refuses-creds-it-cannot-read.md) | mash join copies what it overwrites and refuses creds it cannot read | accepted | 2026-12-27 |
+| [0317](0317-an-output-elsewhere-has-another-lock-and-a-linked-credentials-file-has-two.md) | An output elsewhere has another lock, and a linked credentials file has two | accepted | 2026-12-27 |
+| [0318](0318-a-refusal-for-a-deleted-address-names-no-new-key.md) | A refusal of a key for a deleted address names no new key | accepted | 2026-12-27 |
+| [0319](0319-say-that-mail-was-refused-and-who-it-claims-to-be-from.md) | Say that mail was refused, and who it claims to be from | accepted | 2026-12-27 |
+| [0320](0320-three-statements-of-adr-0313-are-corrected.md) | Three statements of ADR 0313 about judged mail are corrected | accepted | 2026-12-27 |
+| [0321](0321-a-running-serve-keeps-trying-and-says-when-only-a-restart-helps.md) | A running serve keeps trying, and says when only a restart helps | accepted | 2026-12-27 |
+| [0322](0322-an-operation-ends-at-once-when-its-name-lock-is-lost.md) | An operation ends at once when its name lock is lost | accepted | 2026-12-27 |
