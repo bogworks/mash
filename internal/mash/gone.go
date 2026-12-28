@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/bogworks/mash/internal/endpoint"
 )
 
 // The NATS client can close for good while the program has not called Close: it does not connect again.
@@ -58,9 +60,7 @@ func (e *Endpoint) afterGone(caller context.Context, err error) error {
 			out.Err = why
 		}
 		return &out
-	// These are the server's or the directory's own word on this call.
-	case errors.Is(err, ErrCredentials), errors.Is(err, ErrNoEndpoint), errors.Is(err, ErrNotAllowed),
-		errors.Is(err, ErrTooLarge):
+	case finalAnswer(err):
 		return err
 	case end != nil && errors.Is(err, end) && !errors.Is(err, ErrUnreachable) &&
 		!strings.Contains(err.Error(), "called again"):
@@ -77,6 +77,20 @@ func (e *Endpoint) afterGone(caller context.Context, err error) error {
 		why = errors.Join(why, end)
 	}
 	return goneError(why, known)
+}
+
+// finalAnswer is whether err is the answer to the call itself, from the server, the directory or the other side: a new
+// Endpoint would get the same one.
+func finalAnswer(err error) bool {
+	for _, kind := range []error{ErrCredentials, ErrNoEndpoint, ErrNotAllowed, ErrTooLarge, ErrNameHeld} {
+		if errors.Is(err, kind) {
+			return true
+		}
+	}
+	var answered *endpoint.NoOpenPromptError
+	var refused *endpoint.PromptRefusedError
+	var suspended *endpoint.RecipientSuspendedError
+	return errors.As(err, &answered) || errors.As(err, &refused) || errors.As(err, &suspended)
 }
 
 // isClosing is whether err can be of a client that has closed, before its callback has said so. It reads only what the
