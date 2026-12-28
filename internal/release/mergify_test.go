@@ -1019,7 +1019,11 @@ func TestMergify_exceptionRegexCoversTheScriptsWorkflowsRun(t *testing.T) {
 			if name == "install" || strings.HasPrefix(name, "mash-") {
 				continue
 			}
-			if !fileRegexMatches(t, re, "scripts/"+name) {
+			path := "scripts/" + name
+			if st, err := os.Stat(filepath.Join(repoRoot(t), path)); err == nil && st.IsDir() {
+				path += "/" // the regex names some directories with their slash: every file below is what has to match
+			}
+			if !fileRegexMatches(t, re, path) {
 				t.Errorf("%s runs scripts/%s, which is not an exception path: add it to the regex in .mergify.yml (both queues)", filepath.Base(f), name)
 			}
 		}

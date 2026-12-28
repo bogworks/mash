@@ -55,7 +55,7 @@ func (d *deployment) revokedPostQuantumKey(ctx context.Context, t *testing.T, ad
 	if err != nil {
 		t.Fatal(err)
 	}
-	adm, _, done, err := ctl.OpenAdminWith("policye2e", d.driver(ctx, t).cfg)
+	adm, _, done, err := ctl.OpenAdminWith("policye2e", d.driver(ctx, t).cfg, os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}

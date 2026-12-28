@@ -18,6 +18,7 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | ci.yml | pr-check | pr, draft, main | yes | the one verdict the queue and the review read |
 | release.yml | test (macos) | tag | holds the publish (ADR 0245) | macOS runs on tagged releases only, on Apple silicon, and darwin/amd64 is not built (ADR 0256) (a tag push, not the workflow_dispatch dry run); `release-check publish` refuses unless it succeeded on the tag's run, so a macOS runner outage holds the publish but not the tag or the draft |
 | nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main, and by dispatch on a `release/*` branch before its tag; in no required check and no Mergify condition |
+| nightly.yml | test (policy e2e) | nightly | no (advisory) | the policy end-to-end suite, `scripts/policye2e/run.sh all`, after `test (linux, eph)` and also when that failed, on an ephemeral runner; on `main` only, so a dispatch on a `release/*` branch skips it ([ADR 0326](decisions/0326-the-policy-end-to-end-suite-runs-nightly-on-main.md)) |
 
 Beside the jobs of `ci.yml`, a draft runs `lint` and `changelog-notes` (`lint.yml`), `govulncheck` and `codeql` (`security.yml`) and `policy-tests` (`policy-tests.yml`), on the queue's own runners. When Mergify closes the draft, merged or not, `queue-draft-runs.yml` cancels those of its runs that have not ended ([ADR 0277](decisions/0277-a-closed-queue-drafts-runs-are-cancelled-and-its-advisory-jobs-use-the-queues-runners.md)).
 

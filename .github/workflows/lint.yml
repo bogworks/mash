@@ -88,6 +88,8 @@ jobs:
           out="$(gofmt -l .)"
           if [ -n "$out" ]; then echo "gofmt would change:" >&2; echo "$out" >&2; exit 1; fi
       - run: go vet ./...
+      # The policy end-to-end tests are behind the e2e tag, so the line above never compiles them (ADR 0326).
+      - run: go vet -tags e2e ./scripts/policye2e
       - name: change-log fragments are well formed
         run: go run ./scripts/changelog check
       - name: staticcheck

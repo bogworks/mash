@@ -4,7 +4,7 @@
 # the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
 # nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
 # container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e), E2E_RUN (a test filter) and E2E_CREATE_450 (both passed on to run.sh).
-# E2E_OLD_BIN: a folder with the released v0.6.4 linux binaries, named mash and mashctl, for the upgrade test. A full run
+# E2E_OLD_BIN: a folder with the released v0.6.6 linux binaries, named mash and mashctl, for the upgrade test. A full run
 # (E2E_RUN empty) needs it; it is mounted read-only.
 set -eu
 S=${1:?usage: container.sh SCRATCH_DIR}
@@ -13,7 +13,7 @@ if [ -n "$OLD" ]; then
 	OLD=$(cd "$OLD" 2>/dev/null && pwd) || { echo "container.sh: E2E_OLD_BIN=$E2E_OLD_BIN is not a folder that can be opened" >&2; exit 2; }
 fi
 if [ -z "${E2E_RUN:-}" ] && ! { [ -n "$OLD" ] && [ -x "$OLD/mash" ] && [ -x "$OLD/mashctl" ]; }; then
-	echo "container.sh: a full run needs E2E_OLD_BIN, a folder with the released v0.6.4 linux binaries as executable files mash and mashctl; or set E2E_RUN to run other tests" >&2
+	echo "container.sh: a full run needs E2E_OLD_BIN, a folder with the released v0.6.6 linux binaries as executable files mash and mashctl; or set E2E_RUN to run other tests" >&2
 	exit 2
 fi
 mkdir -p "$S"

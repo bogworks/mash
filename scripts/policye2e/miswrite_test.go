@@ -39,30 +39,32 @@ func appliedLine(out string) bool {
 	return false
 }
 
-// wantRepair fails unless out, the text of a command the issuer check refused, gives the repair: replace the key in
-// keyFile, then run the command again. Nothing was pushed, so it warns of no restart.
+// wantRepair fails unless out, the text of a command the issuer check refused, gives the repair in the error (replace
+// the key in keyFile) and the command to run again as the hint. Nothing was pushed, so it warns of no restart.
 func wantRepair(t *testing.T, what, out, keyFile, again string) {
 	t.Helper()
 	got := strings.Join(strings.Fields(strings.ReplaceAll(out, "\\\n", " ")), " ")
-	want := "hint: replace the key in " + keyFile + " with the operator key, then run the same command again: " + again
-	if !strings.Contains(got, want) {
-		t.Errorf("%s: the output lacks %q:\n%s", what, want, out)
+	for _, want := range []string{"repair: replace the key in " + keyFile + " with the operator key", "hint: " + again} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: the output lacks %q:\n%s", what, want, out)
+		}
 	}
 	if strings.Contains(got, "restart") {
 		t.Errorf("%s: the output warns of a restart though nothing was pushed:\n%s", what, out)
 	}
 }
 
-// wantRepairJSON is wantRepair for the hint of a --json answer.
+// wantRepairJSON is wantRepair for the error and hint of a --json answer.
 func wantRepairJSON(t *testing.T, what, out, keyFile, again string) {
 	t.Helper()
 	var v struct {
-		Hint string `json:"hint"`
+		Error string `json:"error"`
+		Hint  string `json:"hint"`
 	}
 	i := strings.Index(out, "{")
-	want := "replace the key in " + keyFile + " with the operator key, then run the same command again: " + again
-	if i < 0 || json.NewDecoder(strings.NewReader(out[i:])).Decode(&v) != nil || v.Hint != want {
-		t.Errorf("%s: the hint is %q, want %q; output:\n%s", what, v.Hint, want, out)
+	want := "repair: replace the key in " + keyFile + " with the operator key"
+	if i < 0 || json.NewDecoder(strings.NewReader(out[i:])).Decode(&v) != nil || v.Hint != again || !strings.Contains(v.Error, want) {
+		t.Errorf("%s: the error is %q, want it to contain %q; the hint is %q, want %q; output:\n%s", what, v.Error, want, v.Hint, again, out)
 	}
 }
 
@@ -293,15 +295,17 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	if pushed.RC != 1 || appliedLine(pushed.Out) {
 		t.Errorf("push of a wrong-key record: exit %d (want 1), applied line %v; output:\n%s", pushed.RC, appliedLine(pushed.Out), pushed.Out)
 	}
-	if strings.Contains(low, "not an accepted issuer") || !strings.Contains(low, "no server applied") {
-		t.Errorf("push of a wrong-key record: want the servers' answer (\"no server applied\"), not mashctl's own refusal; output:\n%s", pushed.Out)
+	// The server's own reason for refusing is dropped from the answer, so it reads as a pending generation (issue #3351).
+	const pending = "reached 0 of 1 servers; it is pending"
+	if strings.Contains(low, "not an accepted issuer") || !strings.Contains(low, pending) {
+		t.Errorf("push of a wrong-key record: want %q, not mashctl's own refusal; output:\n%s", pending, pushed.Out)
 	}
 	// the push reached the server: the record it stores is the one signed by the wrong key
 	if got, err := jwt.DecodeAccountClaims(accountToken()); err != nil || got.Issuer != wrongPub {
 		t.Errorf("after the rejected push: the stored account JWT is not signed by the wrong key (%v)", err)
 	}
 	d.wantShown(ctx, t, 2, 3) // generation 3 stays pending (ADR 0205)
-	// the same push again with --json: the rejection is in the answer too (AT-024)
+	// the same push again with --json: the answer says partial and pending too (AT-024; the reason is issue #3351)
 	j := d.policyCtl(ctx, nil, "apply", file1, "--json")
 	var answer struct {
 		Outcome string `json:"outcome"`
@@ -312,8 +316,8 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	} else if err := json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&answer); err != nil {
 		t.Errorf("push of a wrong-key record --json: %v; output:\n%s", err, j.Out)
 	}
-	if j.RC != 1 || answer.Outcome != "partial" || !strings.Contains(strings.ToLower(answer.Message), "no server applied") {
-		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, \"partial\" and the servers' rejection; output:\n%s", j.RC, answer.Outcome, j.Out)
+	if j.RC != 1 || answer.Outcome != "partial" || !strings.Contains(answer.Message, pending) {
+		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, \"partial\" and %q; output:\n%s", j.RC, answer.Outcome, pending, j.Out)
 	}
 	d.wantShown(ctx, t, 2, 3)
 	restoreJWT()

@@ -58,6 +58,8 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 		base = map[string]bool{"tag": base["tag"]} // a tag push only, not the dispatch dry run
 	case file == "nightly.yml" && cond == "${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}":
 		// the nightly job: schedule on main, dispatch on main or release/* (ADR 0325); the event set stays {nightly}
+	case file == "nightly.yml" && cond == "${{ !cancelled() && github.ref == 'refs/heads/main' }}":
+		// the policy end-to-end job: main only, whatever test-eph's result (ADR 0326)
 	default:
 		t.Fatalf("%s/%s has an if this table test does not understand: %q (extend eventsOf and docs/ci-table.md)", file, jobName, j.If)
 	}
@@ -74,7 +76,7 @@ func TestCITable_matchesTheWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkName := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)", "test-changed": "test (changed)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)"}
+	checkName := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)", "test-changed": "test (changed)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)", "policy-e2e": "test (policy e2e)"}
 	rows := 0
 	seen := map[string]bool{}
 	for _, ln := range strings.Split(string(b), "\n") {
