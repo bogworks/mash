@@ -51,7 +51,8 @@ func (r *runner) stepBack(s *stepCtx) {
 		if !r.mailEntry(s, m.from, m.to, m.token, "shown by the candidate before going back "+m.token, "back", inventory.Delivered) {
 			return
 		}
-		s.need(r.drainUntilShown(m.to, m.from, arrivalWait, m.token) == nil, m.to.name+"'s hook runs", "")
+		err := r.drainUntilShown(m.to, m.from, arrivalWait, m.token)
+		s.need(err == nil, m.to.name+"'s hook runs and shows "+m.token, "%v", err)
 		n := r.shownTimes(m.to, m.from, m.token)
 		s.ok(n == 1, m.to.name+" was shown "+m.token+" once before going back", "shown %d times", n)
 	}
@@ -98,7 +99,7 @@ func (r *runner) stepBack(s *stepCtx) {
 		// The held message comes back only after the ack wait, so the hook is run until it has been shown.
 		start := time.Now()
 		err = r.drainUntilShown(p, from, heldMailWait, open, closed)
-		s.ok(err == nil, p.name+"'s hook of "+r.cfg.prev+" runs", "%v", err)
+		s.ok(err == nil, p.name+"'s hook of "+r.cfg.prev+" runs and shows the waiting mail", "%v", err)
 		s.note("%s: the hook was run for %s after the new session had started and scanned, waiting for %s", p.name, time.Since(start).Round(time.Second), open)
 		for _, token := range []string{open, closed} {
 			n := r.shownTimes(p, from, token)

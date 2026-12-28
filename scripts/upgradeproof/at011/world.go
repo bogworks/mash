@@ -282,20 +282,25 @@ func (r *runner) shownTimes(p, from *persona, token string) int {
 	return r.invOf(p.addr).Tally.Shown(inventory.ID{Seq: seqOf(r, p.addr, token), Sender: from.addr, Nonce: token})
 }
 
-// drainUntilShown drains p's hook until it has shown every one of the tokens that from sent, or wait has passed. The
-// error is the hook's; the caller judges what was shown.
+// drainUntilShown drains p's hook until it has shown every one of the tokens that from sent. The error is the hook's,
+// or, when wait has passed first, names p and the tokens not shown. The caller judges how often each was shown.
 func (r *runner) drainUntilShown(p, from *persona, wait time.Duration, tokens ...string) error {
 	deadline := time.Now().Add(wait)
 	for {
 		if err := r.drain(p); err != nil {
 			return err
 		}
-		missing := false
+		var missing []string
 		for _, t := range tokens {
-			missing = missing || r.shownTimes(p, from, t) == 0
+			if r.shownTimes(p, from, t) == 0 {
+				missing = append(missing, t)
+			}
 		}
-		if !missing || time.Now().After(deadline) {
+		if len(missing) == 0 {
 			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the hook of %s had not shown %s after %s", p.name, strings.Join(missing, ", "), wait)
 		}
 		time.Sleep(time.Second)
 	}
