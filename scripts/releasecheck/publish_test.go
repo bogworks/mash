@@ -33,6 +33,9 @@ type fakeWorld struct {
 	keyless         bool   // the tag is at or above the cutover: its tag is pushed by the minting service
 	downloadsErr    error  // what VerifyLatestDownloads says
 	macosErr        error  // what MacOSGate says
+	macosURL        string // MacOSGate's answer: the run whose macOS tests never started ("": they succeeded)
+	macosFlags      []bool // the notRunOK of each MacOSGate call
+	publishMacosURL string // what Publish's own reading of the macOS job returns
 }
 
 func newFake() *fakeWorld { return &fakeWorld{release: relNone, now: time.Unix(1000, 0)} }
@@ -53,9 +56,10 @@ func (f *fakeWorld) WorkflowFailed(tag string) (bool, error) {
 	f.calls = append(f.calls, "workflow")
 	return f.wfFailed, nil
 }
-func (f *fakeWorld) MacOSGate(tag, commit string) error {
+func (f *fakeWorld) MacOSGate(tag, commit string, notRunOK bool) (string, error) {
 	f.calls = append(f.calls, "macos")
-	return f.macosErr
+	f.macosFlags = append(f.macosFlags, notRunOK)
+	return f.macosURL, f.macosErr
 }
 func (f *fakeWorld) PreTag() error { f.calls = append(f.calls, "pretag"); return f.preErr }
 func (f *fakeWorld) CreateTag(tag, x string) error {
@@ -81,12 +85,12 @@ func (f *fakeWorld) Order(x string) error {
 	}
 	return nil
 }
-func (f *fakeWorld) Publish(tag string) error {
+func (f *fakeWorld) Publish(tag string) (string, error) {
 	f.calls = append(f.calls, "publish")
 	if f.publishErr == nil {
 		f.release = relPublished
 	}
-	return f.publishErr
+	return f.publishMacosURL, f.publishErr
 }
 func (f *fakeWorld) VerifyNotLatest(tag string) error {
 	f.calls = append(f.calls, "notlatest")
@@ -978,7 +982,7 @@ esac
 		t.Fatal(err)
 	}
 	r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
-	if err := r.MacOSGate("v1.2.3", "aaaa111"); err != nil {
+	if _, err := r.MacOSGate("v1.2.3", "aaaa111", false); err != nil {
 		t.Fatalf("the push run passed, but: %v", err)
 	}
 }
@@ -1000,5 +1004,242 @@ func TestPublish_realWorldReadsMacOSAfterTheAttestationsJustBeforePublishing(t *
 	}
 	if a, m := strings.LastIndex(log, "attestation verify"), strings.Index(log, "run list"); a < 0 || m < a {
 		t.Errorf("want the run read after the last attestation check:\n%s", log)
+	}
+}
+
+func TestParseArgs_macOSNotRun(t *testing.T) {
+	for _, args := range [][]string{
+		{"publish", "--macos-not-run", "0.6.7", "abc"},
+		{"publish", "1.2.10", "abc", "--macos-not-run"},
+	} {
+		if o, _, err := parseArgs(args); err != nil || !o.MacOSNotRun {
+			t.Errorf("%v: %v (flag %v)", args, err, o.MacOSNotRun)
+		}
+	}
+	if o, _, err := parseArgs([]string{"publish", "0.6.7", "abc"}); err != nil || o.MacOSNotRun {
+		t.Errorf("without the flag: %v (flag %v)", err, o.MacOSNotRun)
+	}
+	// Only a patch release: refused while the command line is read, before anything is looked at.
+	for _, v := range []string{"0.7.0", "1.0.0", "0.0.0", "v0.6.7", "0.6", "0.6.07"} {
+		_, _, err := parseArgs([]string{"publish", "--macos-not-run", v, "abc"})
+		if err == nil || !strings.Contains(err.Error(), "patch release") || !strings.Contains(err.Error(), v) {
+			t.Errorf("%s: err = %v, want a refusal naming the patch-release rule", v, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"publish", "--macos-not-run=true", "0.6.7", "abc"},
+		{"--macos-not-run", "abc", "0.6.7"},
+		{"--assets", "0.6.7", "--macos-not-run"},
+	} {
+		o, _, err := parseArgs(args)
+		if err == nil && o.MacOSNotRun {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
+// macosAPIJob is one `test (macos)` record as the jobs API lists it.
+func macosAPIJob(attempt int, status, conclusion, runner string) string {
+	return fmt.Sprintf(`{"name":"test (macos)","run_attempt":%d,"status":%q,"conclusion":%s,%s}`, attempt, status, conclusion, runner)
+}
+
+const (
+	noRunnerNull = `"runner_id":null,"runner_name":null,"steps":[]`
+	noRunnerZero = `"runner_id":0,"runner_name":"","steps":[]`
+	onRunner     = `"runner_id":12,"runner_name":"mac-1","steps":[{"name":"Set up job"}]`
+)
+
+func apiPage(jobs ...string) string {
+	return `{"total_count":9,"jobs":[{"name":"build","run_attempt":1,"status":"completed","conclusion":"success","runner_id":3,"runner_name":"l","steps":[{}]},` +
+		strings.Join(jobs, ",") + `]}`
+}
+
+func TestMacOSNeverStarted(t *testing.T) {
+	queued := macosAPIJob(1, "queued", "null", noRunnerNull)
+	cancelled := macosAPIJob(1, "completed", `"cancelled"`, noRunnerZero)
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"queued, null runner", apiPage(queued), true},
+		{"queued, zero runner", apiPage(macosAPIJob(1, "queued", "null", noRunnerZero)), true},
+		{"cancelled, never got a runner", apiPage(cancelled), true},
+		{"cancelled, never got a runner, null", apiPage(macosAPIJob(1, "completed", `"cancelled"`, noRunnerNull)), true},
+		{"two attempts, neither started", apiPage(cancelled, macosAPIJob(2, "queued", "null", noRunnerNull)), true},
+		{"a later page has a failure", `{"jobs":[` + queued + `]}{"jobs":[` + macosAPIJob(2, "completed", `"failure"`, onRunner) + `]}`, false},
+		{"cancelled with a runner id", apiPage(macosAPIJob(1, "completed", `"cancelled"`, `"runner_id":12,"runner_name":"","steps":[]`)), false},
+		{"cancelled with a runner name", apiPage(macosAPIJob(1, "completed", `"cancelled"`, `"runner_id":0,"runner_name":"mac-1","steps":[]`)), false},
+		{"cancelled part way", apiPage(macosAPIJob(1, "completed", `"cancelled"`, `"runner_id":0,"runner_name":"","steps":[{"name":"Set up job"}]`)), false},
+		{"failure", apiPage(macosAPIJob(1, "completed", `"failure"`, onRunner)), false},
+		{"failure without a runner", apiPage(macosAPIJob(1, "completed", `"failure"`, noRunnerZero)), false},
+		{"skipped", apiPage(macosAPIJob(1, "completed", `"skipped"`, noRunnerZero)), false},
+		{"success", apiPage(macosAPIJob(1, "completed", `"success"`, onRunner)), false},
+		{"in progress", apiPage(macosAPIJob(1, "in_progress", "null", onRunner)), false},
+		{"in progress without a runner", apiPage(macosAPIJob(1, "in_progress", "null", noRunnerNull)), false},
+		{"waiting", apiPage(macosAPIJob(1, "waiting", "null", noRunnerNull)), false},
+		{"an earlier attempt failed, the rerun is queued", apiPage(macosAPIJob(1, "completed", `"failure"`, onRunner), macosAPIJob(2, "queued", "null", noRunnerNull)), false},
+		{"missing", `{"jobs":[{"name":"build","status":"completed","conclusion":"success"}]}`, false},
+		{"no jobs", `{"jobs":[]}`, false},
+	}
+	for _, c := range cases {
+		got, err := macosNeverStarted([]byte(c.in))
+		if err != nil || got != c.want {
+			t.Errorf("%s: %v %v, want %v", c.name, got, err, c.want)
+		}
+	}
+	if got, err := macosNeverStarted([]byte(`{"jobs":[` + queued + `]}{"jobs":[` + cancelled + `]}`)); err != nil || !got {
+		t.Errorf("two pages, neither started: %v %v", got, err)
+	}
+	for _, in := range []string{`not json`, `{"jobs":[` + queued + `]}{`, ``} {
+		var oe opError
+		if _, err := macosNeverStarted([]byte(in)); !errors.As(err, &oe) {
+			t.Errorf("%q: %v, want an operational failure", in, err)
+		}
+	}
+}
+
+// MacOSGate reads the latest attempt as before, and with the flag every record of the run.
+func TestMacOSGate_notRun(t *testing.T) {
+	const url = "https://x/6"
+	latest := func(status, conclusion string) string {
+		return `{"jobs":[{"name":"test (macos)","status":"` + status + `","conclusion":"` + conclusion + `"}]}`
+	}
+	queuedLatest, queuedAll := latest("queued", ""), apiPage(macosAPIJob(1, "queued", "null", noRunnerNull))
+	cancelledLatest, cancelledAll := latest("completed", "cancelled"), apiPage(macosAPIJob(1, "completed", `"cancelled"`, noRunnerZero))
+	failedThenQueued := apiPage(macosAPIJob(1, "completed", `"failure"`, onRunner), macosAPIJob(2, "queued", "null", noRunnerNull))
+	cases := []struct {
+		name, latest, all string
+		flag              bool
+		wantURL           string
+		wantErr           string // "" none; "op"; otherwise in the refusal
+	}{
+		{"queued", queuedLatest, queuedAll, false, "", "still running"},
+		{"queued, flag", queuedLatest, queuedAll, true, url, ""},
+		{"cancelled without a runner", cancelledLatest, cancelledAll, false, "", `ended "cancelled"`},
+		{"cancelled without a runner, flag", cancelledLatest, cancelledAll, true, url, ""},
+		{"cancelled part way, flag", cancelledLatest, apiPage(macosAPIJob(1, "completed", `"cancelled"`, onRunner)), true, "", `ended "cancelled"`},
+		{"failed", latest("completed", "failure"), apiPage(macosAPIJob(1, "completed", `"failure"`, onRunner)), false, "", `ended "failure"`},
+		{"failed, flag", latest("completed", "failure"), apiPage(macosAPIJob(1, "completed", `"failure"`, onRunner)), true, "", `ended "failure"`},
+		{"in progress, flag", latest("in_progress", ""), apiPage(macosAPIJob(1, "in_progress", "null", onRunner)), true, "", "still running"},
+		{"waiting, flag", latest("waiting", ""), apiPage(macosAPIJob(1, "waiting", "null", noRunnerNull)), true, "", "still running"},
+		{"skipped, flag", latest("completed", "skipped"), apiPage(macosAPIJob(1, "completed", `"skipped"`, noRunnerZero)), true, "", `ended "skipped"`},
+		{"missing", `{"jobs":[]}`, `{"jobs":[]}`, false, "", "no test (macos) job"},
+		{"missing, flag", `{"jobs":[]}`, `{"jobs":[]}`, true, "", "no test (macos) job"},
+		{"earlier attempt failed, rerun queued", queuedLatest, failedThenQueued, false, "", "still running"},
+		{"earlier attempt failed, rerun queued, flag", queuedLatest, failedThenQueued, true, "", "still running"},
+		{"success", latest("completed", "success"), "not read", false, "", ""},
+		{"success, flag", latest("completed", "success"), "not read", true, "", ""},
+		{"all attempts unreadable, flag", queuedLatest, "not json", true, "", "op"},
+		{"all attempts not fetched, flag", queuedLatest, "", true, "", "op"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "latest.json", c.latest)
+			if c.all != "" {
+				write(t, dir, "all.json", c.all)
+			}
+			script := strings.ReplaceAll(`#!/bin/sh
+echo "$*" >> "ROOT/gh.log"
+case "$1 $2" in
+  "run list") echo '[{"databaseId":6,"url":"https://x/6","headSha":"aaaa111"}]' ;;
+  "run view") cat "ROOT/latest.json" ;;
+  api*) cat "ROOT/all.json" ;;
+esac
+`, "ROOT", dir)
+			gh := filepath.Join(dir, "gh")
+			if err := writeExec(gh, []byte(script)); err != nil {
+				t.Fatal(err)
+			}
+			r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
+			got, err := r.MacOSGate("v1.2.3", "aaaa111", c.flag)
+			var oe opError
+			switch {
+			case c.wantErr == "":
+				if err != nil || got != c.wantURL {
+					t.Fatalf("got %q %v, want %q", got, err, c.wantURL)
+				}
+			case c.wantErr == "op":
+				if !errors.As(err, &oe) || got != "" {
+					t.Fatalf("got %q %v, want an operational failure", got, err)
+				}
+			default:
+				if err == nil || errors.As(err, &oe) || got != "" || !strings.HasPrefix(err.Error(), "refused: ") || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("got %q %v, want a refusal with %q", got, err, c.wantErr)
+				}
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "gh.log"))
+			const read = "api --paginate repos/bogworks/mash/actions/runs/6/jobs?filter=all&per_page=100"
+			if !c.flag && strings.Contains(string(b), "api ") {
+				t.Errorf("without the flag the jobs API was read:\n%s", b)
+			}
+			if c.wantURL != "" && !strings.Contains(string(b), read) {
+				t.Errorf("want %q in:\n%s", read, b)
+			}
+		})
+	}
+}
+
+func TestPublish_macOSNotRunLine(t *testing.T) {
+	const url = "https://github.com/bogworks/mash/actions/runs/77"
+	line := "publish: the macOS tests did not run on v1.2.3: " + url + "\n"
+	cases := []struct {
+		name       string
+		gate, last string // the first and the second reading
+		publishErr error
+		want       int
+	}{
+		{"not run", url, url, nil, 1},
+		{"succeeded", "", "", nil, 0},
+		{"finished green before the last reading", url, "", nil, 0},
+		{"rerun queued before the last reading", "", url, nil, 1},
+		{"the read-back after publishing fails", url, url, op(errors.New("v1.2.3 is published; rerun to re-verify")), 1},
+		{"refused at the last reading", url, "", errors.New("refused: test (macos) ended \"failure\""), 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.tagAt, f.release = "abc", relDraft
+			f.macosURL, f.publishMacosURL, f.publishErr = c.gate, c.last, c.publishErr
+			var out strings.Builder
+			err := runPublish(Options{Version: "1.2.3", MacOSNotRun: true, Out: &out}, f, "abc")
+			if (err != nil) != (c.publishErr != nil) {
+				t.Fatalf("err = %v", err)
+			}
+			if n := strings.Count(out.String(), "did not run"); n != c.want || (c.want == 1 && !strings.Contains(out.String(), line)) {
+				t.Errorf("line %d times, want %d:\n%s", n, c.want, out.String())
+			}
+			if !reflect.DeepEqual(f.macosFlags, []bool{true}) {
+				t.Errorf("the gate got flags %v", f.macosFlags)
+			}
+		})
+	}
+}
+
+// Publish's own, last reading returns the run also when the read-back after the release edit fails.
+func TestPublish_realWorldReturnsTheRunWhoseMacOSTestsDidNotRun(t *testing.T) {
+	t.Parallel()
+	queued := `{"jobs":[{"name":"test (macos)","status":"queued","conclusion":""}]}`
+	for _, readBackFails := range []bool{false, true} {
+		f := signedDraft(t)
+		f.listLatest()
+		if readBackFails {
+			f.setReleases(map[string]bool{"v0.0.9": false}) // v0.1.0 is never listed
+		}
+		write(t, f.ghDir(), "jobs.json", queued)
+		write(t, f.ghDir(), "apijobs.json", apiPage(macosAPIJob(1, "queued", "null", noRunnerNull)))
+		f.o.MacOSNotRun = true
+		r := realWorld{ctx: context.Background(), o: f.o, gate: f.gate}
+		url, err := r.Publish("v0.1.0")
+		if (err != nil) != readBackFails {
+			t.Fatalf("read-back fails %v: err = %v", readBackFails, err)
+		}
+		if url != "https://x/1" {
+			t.Errorf("read-back fails %v: url %q", readBackFails, url)
+		}
+		if !strings.Contains(f.ghLog(), "release edit v0.1.0") {
+			t.Errorf("not published:\n%s", f.ghLog())
+		}
 	}
 }

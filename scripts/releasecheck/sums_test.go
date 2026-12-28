@@ -406,7 +406,7 @@ func TestPublish_realWorldRefusesWithoutAVerifyingSignature(t *testing.T) {
 	f := signedFixture(t, nil)
 	f.listLatest()
 	w := realWorld{ctx: context.Background(), o: f.o}
-	err := w.Publish("v0.1.0")
+	_, err := w.Publish("v0.1.0")
 	if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "SHA256SUMS.sig is no longer attached") {
 		t.Fatalf("err = %v (exit %d)", err, exitCode(err))
 	}
@@ -414,12 +414,12 @@ func TestPublish_realWorldRefusesWithoutAVerifyingSignature(t *testing.T) {
 		t.Fatal("the release was published without a signature")
 	}
 	f.attachSig(t, mustSign(t, keyOfFixture(t, f), "tampered\n"), true)
-	if err := w.Publish("v0.1.0"); err == nil || !strings.Contains(err.Error(), "does not verify") || strings.Contains(f.ghLog(), "release edit") {
+	if _, err := w.Publish("v0.1.0"); err == nil || !strings.Contains(err.Error(), "does not verify") || strings.Contains(f.ghLog(), "release edit") {
 		t.Fatalf("a signature that does not verify did not stop publishing: %v", err)
 	}
 	f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), true)
 	f.reportUploads(t)
-	if err := w.Publish("v0.1.0"); err != nil {
+	if _, err := w.Publish("v0.1.0"); err != nil {
 		t.Fatalf("a verifying signature was refused: %v", err)
 	}
 	if !strings.Contains(f.ghLog(), "release edit v0.1.0") {
@@ -440,7 +440,8 @@ func signedDraft(t *testing.T) *fixture {
 }
 
 func (f *fixture) publish() error {
-	return realWorld{ctx: context.Background(), o: f.o, gate: f.gate}.Publish("v0.1.0")
+	_, err := realWorld{ctx: context.Background(), o: f.o, gate: f.gate}.Publish("v0.1.0")
+	return err
 }
 
 // reportUploads makes the fake gh report SHA256SUMS and SHA256SUMS.sig with the digests of the bytes it serves, as

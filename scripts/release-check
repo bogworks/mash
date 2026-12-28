@@ -1,5 +1,5 @@
 #!/bin/sh
-# The release gate. Usage: scripts/release-check <X> <version>  |  scripts/release-check publish [--wait <d>] [--receipts <dir>] <version> <X>
+# The release gate. Usage: scripts/release-check <X> <version>  |  scripts/release-check publish [--wait <d>] [--not-latest] [--macos-not-run] [--receipts <dir>] <version> <X>
 #   |  scripts/release-check --assets <version> <X>
 #   |  scripts/release-check --consumer <consumer checkout> <X> <version>   (maintainers only: needs a downstream consumer checkout)
 # The command is built first and run directly, so its exit code (2 usage, 3 refused, 4 could not decide) reaches the caller.
