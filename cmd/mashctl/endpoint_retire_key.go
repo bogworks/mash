@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -185,7 +183,7 @@ func hiddenNote(src keysource.Sources, hidden []string, unchecked string) (note,
 // may be another endpoint's all the same.
 func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, unsigned []admin.UnsignedKey, addr sap.Address, known ...string) (hidden []string, unchecked string) {
 	for _, k := range unsigned {
-		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, ctl.RevokedForAll.Unix()) == nil && !slices.Contains(known, k.Key) {
+		if k.Full && store.UserKey(k.Key) && src.Cancelled(k.Key, ctl.RevokedForAll.Unix()) == nil && !slices.Contains(known, k.Key) {
 			hidden = append(hidden, k.Key)
 		}
 	}

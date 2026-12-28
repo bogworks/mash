@@ -16,7 +16,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
@@ -1027,13 +1026,13 @@ func (a *Admin) SetUserLocked(ctx context.Context, l NameLock, addr sap.Address,
 }
 
 func validSetUser(addr sap.Address, oldUser, user string) error {
-	if !nkeys.IsValidPublicUserKey(oldUser) {
+	if !store.UserKey(oldUser) {
 		return fmt.Errorf("mash: %q is not a user public key (U...)", oldUser)
 	}
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("mash: set user: %w", err)
 	}
-	if !nkeys.IsValidPublicUserKey(user) {
+	if !store.UserKey(user) {
 		return fmt.Errorf("mash: %q is not a user public key (U...)", user)
 	}
 	return nil

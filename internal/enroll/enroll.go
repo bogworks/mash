@@ -111,7 +111,7 @@ func invalidKey() *Refusal {
 // SignUser signs the user credential of addr for publicKey. It accepts only a user public key, never a seed or an
 // account or operator key.
 func (d Deps) SignUser(addr sap.Address, publicKey string) (string, error) {
-	if !nkeys.IsValidPublicUserKey(publicKey) {
+	if !store.UserKey(publicKey) {
 		return "", invalidKey()
 	}
 	if err := addr.Validate(); err != nil {
@@ -124,7 +124,7 @@ func (d Deps) SignUser(addr sap.Address, publicKey string) (string, error) {
 // sign is SignUser that also checks the signing account is Deps.Account, before anything is written.
 // With Deps.Scoped set it signs a scoped user with that key instead.
 func (d Deps) sign(ctx context.Context, addr sap.Address, publicKey string) (string, error) {
-	if !nkeys.IsValidPublicUserKey(publicKey) {
+	if !store.UserKey(publicKey) {
 		return "", invalidKey()
 	}
 	if err := addr.Validate(); err != nil {
@@ -150,7 +150,7 @@ func (d Deps) sign(ctx context.Context, addr sap.Address, publicKey string) (str
 // key returns the key to use: the given public key, or a fresh one with its seed (same-host).
 func key(publicKey string) (pub string, seed []byte, err error) {
 	if publicKey != "" {
-		if !nkeys.IsValidPublicUserKey(publicKey) {
+		if !store.UserKey(publicKey) {
 			return "", nil, invalidKey()
 		}
 		return publicKey, nil, nil
@@ -246,7 +246,7 @@ func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) e
 	if err := addr.Validate(); err != nil {
 		return fmt.Errorf("enroll: %w", err)
 	}
-	if !nkeys.IsValidPublicUserKey(publicKey) {
+	if !store.UserKey(publicKey) {
 		return invalidKey()
 	}
 	burned, err := d.Admin.IsBurned(ctx, addr)

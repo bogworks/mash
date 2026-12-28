@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
@@ -504,7 +503,7 @@ const notUserKey = "(not a user key)"
 // shownKey is a key the server reported, for the terminal: as given when it is a public user key, else a placeholder.
 // The value is the server's, so it is never echoed unless it parses.
 func shownKey(k string) string {
-	if nkeys.IsValidPublicUserKey(k) {
+	if store.UserKey(k) {
 		return k
 	}
 	return notUserKey

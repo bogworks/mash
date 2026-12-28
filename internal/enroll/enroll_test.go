@@ -973,3 +973,32 @@ func TestReissueRevocationUnconfirmed(t *testing.T) {
 		t.Errorf("the directory names %s, %v", u, uerr)
 	}
 }
+
+// mash issues to no such key, as in 0.6.6.
+func TestEnrollsNoKeyMashCannotHaveMade(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := kp.PublicKey()
+	a := addr("wide")
+	_, err = enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: pub})
+	wantCode(t, err, "public_key_invalid")
+	wantCode(t, enroll.Precheck(ctx, h.d, a, pub), "public_key_invalid")
+	_, err = h.d.SignUser(a, pub)
+	wantCode(t, err, "public_key_invalid")
+	if _, err := h.adm.Provision(ctx, a, pub, h.e.Account, "", admin.Meta{}); err == nil {
+		t.Error("Provision recorded it")
+	}
+	if err := h.adm.RecordIssued(ctx, store.Issued{PublicKey: pub, Address: a.Flat(), Kind: store.IssuedEndpoint}); err == nil {
+		t.Error("RecordIssued recorded it")
+	}
+	if ok, _ := h.adm.Exists(ctx, a); ok {
+		t.Error("a refused call left a record")
+	}
+	if _, found, err := h.adm.IssuedByKey(ctx, pub); found {
+		t.Errorf("a refused call left an issue record (%v)", err)
+	}
+}

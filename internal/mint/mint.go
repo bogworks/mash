@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // Keys is the key store Mint signs with; *ctlkeys.Authority satisfies it.
@@ -87,7 +88,7 @@ func Mint(keys Keys, addr sap.Address, userSeed []byte) (*Minted, error) {
 		if err != nil {
 			return nil, errors.New("mint: the user seed is not a valid NATS seed")
 		}
-		if pub, err := userKP.PublicKey(); err != nil || !nkeys.IsValidPublicUserKey(pub) {
+		if pub, err := userKP.PublicKey(); err != nil || !store.UserKey(pub) {
 			userKP.Wipe()
 			return nil, errors.New("mint: the seed is not a user seed")
 		}
@@ -124,7 +125,7 @@ func Mint(keys Keys, addr sap.Address, userSeed []byte) (*Minted, error) {
 // involved. The claims are Mint's: the dotted address as name, admin.Permissions(addr), no tag, signed by the account
 // signing key. It returns the JWT and the account public key.
 func SignUser(keys Keys, addr sap.Address, userPub string) (token, acctPub string, err error) {
-	if !nkeys.IsValidPublicUserKey(userPub) {
+	if !store.UserKey(userPub) {
 		return "", "", errors.New("mint: not a user public key")
 	}
 	sg, err := loadSigner(keys)
@@ -144,7 +145,7 @@ func SignScopedUser(kp nkeys.KeyPair, account, addr, userPub string) (string, er
 	if kp == nil {
 		return "", errors.New("mint: no scoped signing key")
 	}
-	if !nkeys.IsValidPublicUserKey(userPub) {
+	if !store.UserKey(userPub) {
 		return "", errors.New("mint: not a user public key")
 	}
 	if !nkeys.IsValidPublicAccountKey(account) {

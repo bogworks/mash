@@ -39,7 +39,7 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 			return store.Record{}, fmt.Errorf("mash: provision: %w", err)
 		}
 	}
-	if !nkeys.IsValidPublicUserKey(user) {
+	if !store.UserKey(user) {
 		return store.Record{}, errors.New("mash: the user is not a user public key (U, then 55 base32 characters; the value is not shown)")
 	}
 	if !nkeys.IsValidPublicAccountKey(account) {
