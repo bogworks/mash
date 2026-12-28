@@ -80,8 +80,8 @@ func TestAWriteThatBreaksOffLeavesNoHalfNumber(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got, damaged := listIn(t, e, c.name); !slices.Equal(got, []uint64{7, 12, 13}) || damaged {
-				t.Errorf("listed %v (damaged %v), want [7 12 13]", got, damaged)
+			if got, damaged := listIn(t, e, c.name); !slices.Equal(got, []uint64{7, 12, 13}) || !damaged {
+				t.Errorf("listed %v (damaged %v), want [7 12 13], damaged", got, damaged)
 			}
 		})
 	}
@@ -207,7 +207,7 @@ func TestABrokenWriteBesideAnotherWriter(t *testing.T) {
 	if err := <-second; err != nil {
 		t.Fatal(err)
 	}
-	wantList(t, p, []uint64{7, 1300}, false)
+	wantList(t, p, []uint64{7, 1300}, true)
 }
 
 func TestManyWritersSomeOfWhoseWritesBreakOff(t *testing.T) {
@@ -215,8 +215,10 @@ func TestManyWritersSomeOfWhoseWritesBreakOff(t *testing.T) {
 	p := seqFile(t)
 	write := writeSeqLine
 	setVar(t, &writeSeqLine, func(f *os.File, b []byte) (int, error) {
-		if n, _ := strconv.Atoi(strings.TrimSpace(string(b))); n%3 == 0 {
-			n, _ := write(f, b[:2])
+		// The line may end a torn one first.
+		num := strings.TrimPrefix(string(b), brokenMark+"\n")
+		if seq, _ := strconv.Atoi(strings.TrimSpace(num)); seq%3 == 0 {
+			n, _ := write(f, b[:len(b)-3]) // inside the number
 			time.Sleep(time.Millisecond)
 			return n, errors.New("disk full")
 		}
@@ -240,32 +242,107 @@ func TestManyWritersSomeOfWhoseWritesBreakOff(t *testing.T) {
 	if len(want) != 1+67 {
 		t.Errorf("%d writes did not fail, want 67", len(want)-1)
 	}
-	wantList(t, p, want, false)
+	wantList(t, p, want, true)
 }
 
-// The lock is not to be had: nothing is cut, and the next append ends what was left.
-func TestABrokenWriteWithoutTheLockIsNotCut(t *testing.T) {
-	setVar(t, &seqLockWait, 50*time.Millisecond)
-	p := seqFile(t)
-	f, err := os.Open(p)
+// hold takes the lock of the list p, as another serve has it while it writes; what it returns gives it back.
+func hold(t *testing.T, p string) (release func()) {
+	t.Helper()
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	t.Cleanup(func() { f.Close() })
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
+	return func() { f.Close() }
+}
+
+// Another serve has the lock too long, with half a number written: nothing is added to it, and the call fails.
+func TestAWriteWhileAnotherHasTheLockFails(t *testing.T) {
+	setVar(t, &seqLockWait, 50*time.Millisecond)
+	p := seqFile(t)
+	release := hold(t, p)
+	add := func(s string) {
+		t.Helper()
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, werr := f.WriteString(s)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("12")
+	if err := appendSeqLine(p, "1300\n"); err == nil {
+		t.Error("the append did not fail while another had the lock")
+	}
+	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n7\n12") {
+		t.Errorf("the file: %q, %v; want nothing added", b, err)
+	}
+	add("00\n")
+	release()
+	if err := appendSeqLine(p, "1300\n"); err != nil {
+		t.Fatal(err)
+	}
+	wantList(t, p, []uint64{7, 1200, 1300}, false)
+}
+
+func TestNoRecordWhileAnotherHasTheLock(t *testing.T) {
+	setVar(t, &seqLockWait, 50*time.Millisecond)
+	for _, c := range brokenLists {
+		t.Run(c.name, func(t *testing.T) {
+			e := brokenEndpoint(t)
+			if err := c.record(e, 7); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := SpoolDir(e.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := hold(t, filepath.Join(dir, c.name))
+			if err := c.record(e, 12); err == nil {
+				t.Error("recorded while another had the lock")
+			}
+			release()
+			if err := c.record(e, 12); err != nil {
+				t.Fatal(err)
+			}
+			if got, damaged := listIn(t, e, c.name); !slices.Equal(got, []uint64{7, 12}) || damaged {
+				t.Errorf("listed %v (damaged %v), want [7 12]", got, damaged)
+			}
+		})
+	}
+}
+
+// Another serve writes the list anew during the wait for the lock: the number does not go into the old file unseen.
+func TestAWriteToAListThatWasReplacedFails(t *testing.T) {
+	p := seqFile(t)
+	setVar(t, &flockSeqList, func(int, int) error { return replaceFile(p, []byte(refusedSeqsHeader+"s\n7\n8\n")) })
+	if err := appendSeqLine(p, "1200\n"); err == nil {
+		t.Error("the append to the old file did not fail")
+	}
+	flockSeqList = syscall.Flock
+	if err := appendSeqLine(p, "1200\n"); err != nil {
+		t.Fatal(err)
+	}
+	wantList(t, p, []uint64{7, 8, 1200}, false)
+}
+
+// Without locks the append goes on, and a torn piece is ended by the next one.
+func TestAppendOnAFileSystemWithoutLocks(t *testing.T) {
+	setVar(t, &flockSeqList, func(int, int) error { return syscall.ENOTSUP })
+	p := seqFile(t)
 	breakWrite(t, refusedSeqsFile)
 	if err := appendSeqLine(p, "1200\n"); err == nil {
 		t.Fatal("the broken write did not fail the call")
 	}
-	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n7\n1") {
-		t.Errorf("the file: %q, %v; want the torn piece left", b, err)
-	}
 	if err := appendSeqLine(p, "1300\n"); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n1"+brokenMark+"\n1300\n") {
+	if b, err := os.ReadFile(p); err != nil || !strings.HasSuffix(string(b), "\n7\n1"+brokenMark+"\n1300\n") {
 		t.Errorf("the file: %q, %v; want the torn piece ended", b, err)
 	}
 	wantList(t, p, []uint64{7, 1300}, true)

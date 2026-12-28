@@ -948,25 +948,45 @@ const brokenMark = "!"
 // seqLockWait is how long appendSeqLine waits for the list's lock. A variable so tests can lower it.
 var seqLockWait = time.Second
 
-// lockSeqList takes an exclusive flock on the open list f, which closing f releases. False: it was not had within
-// seqLockWait, or flock failed.
-func lockSeqList(f *os.File) bool {
+// flockSeqList locks a sequence list; a var so a test can be a file system without locks.
+var flockSeqList = syscall.Flock
+
+// lockSeqList takes an exclusive flock on the open list f, which closing f releases. An error: another serve has it
+// longer than seqLockWait. A file system without locks gives none, and no error.
+func lockSeqList(f *os.File) error {
 	for end := time.Now().Add(seqLockWait); ; time.Sleep(5 * time.Millisecond) {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return true
-		}
-		if (err != syscall.EWOULDBLOCK && err != syscall.EINTR) || !time.Now().Before(end) {
-			return false
+		err := flockSeqList(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil, errors.Is(err, errors.ErrUnsupported), err == syscall.ENOLCK, err == syscall.EINVAL:
+			return nil
+		case err != syscall.EWOULDBLOCK && err != syscall.EINTR:
+			return fmt.Errorf("lock %s: %w", f.Name(), err)
+		case !time.Now().Before(end):
+			return fmt.Errorf("lock %s: another process is writing to it: %w", f.Name(), err)
 		}
 	}
 }
 
-// appendSeqLine appends line, which ends in a newline, to the sequence list p. A write that fails is cut off again, so
-// that the next try does not join its number to what is left; only under the file's lock, without which another serve
-// (at a handover) could add a line that the cut takes away. A line left without a newline (no lock, a kill, an older
-// mash) is ended first, marked as broken. The file is not written anew: a rename would lose what the other serve
-// added. The caller holds refusedMu.
+// sameSeqList is an error when p is no longer the open file f.
+func sameSeqList(f *os.File, p string) error {
+	open, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	now, err := os.Stat(p)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(open, now) {
+		return fmt.Errorf("%s was replaced while it was opened", p)
+	}
+	return nil
+}
+
+// appendSeqLine appends line, which ends in a newline, to the sequence list p, under the file's lock: two serves can
+// write to it at a handover. A line that a write left without its newline (a full disk, a kill) is ended first, marked
+// as broken, so that its number does not join the next one. It is not cut off, and the file is not written anew: an
+// older mash writes without the lock, and what it added would be lost. The caller holds refusedMu.
 func appendSeqLine(p, line string) (err error) {
 	f, err := openSeqList(p)
 	if err != nil {
@@ -977,7 +997,13 @@ func appendSeqLine(p, line string) (err error) {
 			err = cerr
 		}
 	}()
-	locked := lockSeqList(f) // before the read; without it the append goes on, and nothing is cut
+	if err := lockSeqList(f); err != nil { // before the read
+		return err
+	}
+	// The list may have been replaced during the wait: a line added to the old file would be lost.
+	if err := sameSeqList(f, p); err != nil {
+		return err
+	}
 	old, err := io.ReadAll(f)
 	if err != nil {
 		return err
@@ -992,14 +1018,6 @@ func appendSeqLine(p, line string) (err error) {
 	n, err := writeSeqLine(f, []byte(line))
 	if err == nil && n < len(line) {
 		err = io.ErrShortWrite
-	}
-	if err != nil && locked {
-		// Only while the file ends at our own torn piece: an older mash writes without the lock.
-		if st, serr := f.Stat(); serr == nil && st.Size() == int64(len(old)+n) {
-			if terr := f.Truncate(int64(len(old))); terr != nil {
-				err = errors.Join(err, terr)
-			}
-		}
 	}
 	return err
 }

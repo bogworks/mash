@@ -66,6 +66,7 @@ func (q *asked) ends(t *testing.T, reply string) []string {
 // notAnswered wants no end on the wire and an asker that does not take the prompt for answered.
 func (q *asked) notAnswered(t *testing.T) {
 	t.Helper()
+	q.a.svc().ending.Wait()
 	if got := q.ends(t, q.wire.Subject); len(got) != 0 {
 		t.Errorf("on the reply subject: %q, want nothing", got)
 	}
@@ -128,6 +129,7 @@ func TestRefusalInTheHandlerLostSendsNoEmptyEnd(t *testing.T) {
 	settle := q.loseError(t)
 	go func() { q.err <- promptChunks(pctx, b.nc, nil, sub, m, &q.out) }()
 	settle()
+	a.svc().ending.Wait()
 	if got := q.ends(t, inbox); len(got) != 0 {
 		t.Errorf("on the reply subject: %q, want nothing", got)
 	}
