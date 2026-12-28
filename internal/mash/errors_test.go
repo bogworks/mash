@@ -141,6 +141,39 @@ func TestUncertainError(t *testing.T) {
 	}
 }
 
+// movedTexts are the texts of the core's errors for a read of the directory that lost a race. They have no error value of
+// their own, so they are taken from the core's source.
+func movedTexts(t *testing.T) (texts []string) {
+	t.Helper()
+	files, err := filepath.Glob("../endpoint/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "changed while it") {
+				text, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts = append(texts, text)
+			}
+			return true
+		})
+	}
+	if len(texts) != 3 {
+		t.Fatalf("the core has %d such errors, want 3: %q", len(texts), texts)
+	}
+	return texts
+}
+
 // Each place where the package makes an error after which the same call can be made again.
 func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 	_, a, _, _ := holdPair(t)
@@ -167,9 +200,6 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 	for name, err := range map[string]error{
 		"record not read": apiErr(fmt.Errorf("mash: x is not provisioned: %w: %w", endpoint.ErrNotProvisioned,
 			context.DeadlineExceeded)),
-		"directory moved":  apiErr(moved("mash: directory: it changed while it was read; try again")),
-		"records moved":    apiErr(moved("a record changed while it was read; try again")),
-		"record moved":     apiErr(moved("the directory record changed while it was read; try again")),
 		"passing answer":   apiErr(answered(503, 10008)),
 		"no connection":    apiErr(syscall.ECONNREFUSED),
 		"start to receive": up.holdError(bg, receivingError(fmt.Errorf("mash: inbox: %w", context.DeadlineExceeded))),
@@ -191,6 +221,9 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 		"answer, down":     down.answerError(bg, bg, other),
 	} {
 		t.Run(name, func(t *testing.T) { wantKind(t, err, ErrUnreachable) })
+	}
+	for _, text := range movedTexts(t) {
+		t.Run(text, func(t *testing.T) { wantKind(t, apiErr(moved(text)), ErrUnreachable) })
 	}
 	unknown := up.answerError(bg, bg, endpoint.ErrAnswerUnknown)
 	wantKind(t, unknown, nil)
