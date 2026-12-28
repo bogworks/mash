@@ -554,3 +554,20 @@ func TestTheCommandIsOneFile(t *testing.T) {
 		t.Errorf("imports %s, %v", out, err)
 	}
 }
+
+// The package at the module root is one folder like any other: its sources are read by the tree tests, and its test
+// data is part of it.
+func TestRootPackagePaths(t *testing.T) {
+	for p, want := range map[string]bool{"mash.go": true, "example/main.go": true, "mash_test.go": false, "docs/x.go": false} {
+		if got := treeSource(p); got != want {
+			t.Errorf("treeSource(%q) = %v", p, got)
+		}
+	}
+	pkgs := map[string]*pkg{".": {}}
+	for _, p := range []string{"mash.go", "testdata/api.txt", "testdata/x.go", "testdata/x.md"} {
+		owners, _, ok := classify(p, pkgs)
+		if !ok || len(owners) != 1 || owners[0] != "." {
+			t.Errorf("classify(%q) = %q, %v", p, owners, ok)
+		}
+	}
+}

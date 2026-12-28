@@ -165,7 +165,7 @@ func importerFor(t *testing.T, fset *token.FileSet, packages ...string) types.Im
 func surface(t *testing.T, fset *token.FileSet, files []*ast.File, imp types.Importer) (lines, bad []string) {
 	t.Helper()
 	info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
-	pkg, err := (&types.Config{Importer: imp}).Check("github.com/bogworks/mash/internal/mash", fset, files, info)
+	pkg, err := (&types.Config{Importer: imp}).Check("github.com/bogworks/mash", fset, files, info)
 	if err != nil {
 		t.Fatal(err)
 	}

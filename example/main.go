@@ -1,9 +1,13 @@
 // Command example is a small program with a mash mailbox. It saves each mail as a file in a folder, and answers a live
-// prompt with how many it has saved. It runs until it is interrupted:
+// prompt with how many it has saved. It runs until it is interrupted. The folder must exist. In a checkout of mash:
 //
-//	MASH_ENDPOINT=alice.home.archive go run ./internal/mash/example ~/mail
+//	MASH_ENDPOINT=team.dev.alice go run ./example ~/mail
 //
-// The endpoint is made first, with mashctl endpoint create.
+// From your own module, which has added mash:
+//
+//	MASH_ENDPOINT=team.dev.alice go run github.com/bogworks/mash/example ~/mail
+//
+// The endpoint is made first, with mashctl endpoint create, and installed with mash join.
 package main
 
 import (
@@ -19,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bogworks/mash/internal/mash"
+	"github.com/bogworks/mash"
 )
 
 func main() {
@@ -116,7 +120,8 @@ func save(folder string, m *mash.Mail) error {
 		return err
 	}
 	name := fmt.Sprintf("%s-%d.json", m.Time.UTC().Format("20060102T150405.000000000"), m.Number)
-	if err := os.Rename(f.Name(), filepath.Join(folder, name)); err != nil {
+	// Not filepath.Join: it shortens "link/..", which can then be another folder than the one of the file above.
+	if err := os.Rename(f.Name(), folder+"/"+name); err != nil {
 		return err
 	}
 	dir, err := os.Open(folder) // the new name is on the disk once the folder is synced too

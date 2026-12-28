@@ -80,8 +80,8 @@ var reads = map[string]struct {
 	"internal/endpoint.Endpoint.watchLease kv.Get":                               {1, lease},
 	"internal/endpoint.Endpoint.directoryEntry DIRECT.GET":                       {1, throughStoredmsg},
 	"internal/endpoint.inboxPull.ask CONSUMER.MSG.NEXT":                          {1, mail},
-	"internal/mash.Endpoint.fetch c.r.Fetch":                                     {1, judged},
-	"internal/mash.Endpoint.receive c.r.Next":                                    {1, judged},
+	"mash.Endpoint.fetch c.r.Fetch":                                              {1, judged},
+	"mash.Endpoint.receive c.r.Next":                                             {1, judged},
 	"internal/listset.fixedPub CONSUMER.MSG.NEXT":                                {1, permission},
 	"internal/listset.fixedPub DIRECT.GET":                                       {4, permission},
 	"internal/policyapply.KVLedger.checkLease l.kv.Get":                          {1, policy},
@@ -124,14 +124,14 @@ func storedRead(pkg, name string, args int) bool {
 func TestOnePointForConnectionsAndForStoredReads(t *testing.T) {
 	foundConns, foundReads, private := map[string]int{}, map[string]int{}, map[string]int{}
 	fset := token.NewFileSet()
-	for _, top := range []string{"cmd", "internal", "scripts"} {
+	for _, top := range []string{".", "cmd", "example", "internal", "scripts"} { // of ".", the files of package mash only
 		err := filepath.WalkDir(filepath.Join("..", "..", top), func(file string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			dir := strings.TrimPrefix(filepath.ToSlash(file), "../../")
 			if d.IsDir() {
-				if slices.Contains(proofTools, dir) {
+				if slices.Contains(proofTools, dir) || top == "." && file != filepath.Join("..", "..") {
 					return fs.SkipDir
 				}
 				return nil
@@ -139,7 +139,9 @@ func TestOnePointForConnectionsAndForStoredReads(t *testing.T) {
 			if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 				return nil
 			}
-			dir = path.Dir(dir)
+			if dir = path.Dir(dir); dir == "." {
+				dir = "mash" // the package at the module root
+			}
 			src, err := parser.ParseFile(fset, file, nil, 0)
 			if err != nil {
 				return err

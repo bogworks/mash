@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/bogworks/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
@@ -26,7 +27,6 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/mailmode"
-	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"

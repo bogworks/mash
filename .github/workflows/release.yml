@@ -321,6 +321,8 @@ jobs:
           else
             go run ./scripts/changelog check-notes dist/RELEASE-NOTES.md
           fi
+          # The notes name every public name added or changed since $prev (ADR 0300).
+          go run ./scripts/changelog check-api dist/RELEASE-NOTES.md --prev "$prev"
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}

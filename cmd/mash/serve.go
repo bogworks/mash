@@ -20,13 +20,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	_ "github.com/bogworks/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/host"
-	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/mashdoor"
 	"github.com/bogworks/mash/internal/mcp"
 	"github.com/bogworks/mash/internal/render"

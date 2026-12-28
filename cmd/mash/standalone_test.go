@@ -225,16 +225,18 @@ func TestStandaloneEnvOnlyConfig(t *testing.T) {
 	}
 }
 
-// TestNoForeignToolInSource is a simple, honest check: no non-test Go file under cmd/ or internal/ runs, looks up or
-// imports a foreign tool or claude.
+// TestNoForeignToolInSource is a simple, honest check: no non-test Go file at the module root or under cmd/, example/ or
+// internal/ runs, looks up or imports a foreign tool or claude.
 func TestNoForeignToolInSource(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
 	checked := 0
-	const mashDir = "internal/mash" // where package mash is
-	sawMash := false
-	for _, top := range []string{"cmd", "internal"} {
+	sawMash := false                                                  // package mash is at the module root
+	for _, top := range []string{".", "cmd", "example", "internal"} { // of ".", the files of package mash only
 		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && top == "." && p != root {
+				return fs.SkipDir
+			}
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err
 			}
@@ -243,7 +245,7 @@ func TestNoForeignToolInSource(t *testing.T) {
 				return err
 			}
 			checked++
-			sawMash = sawMash || filepath.Dir(p) == filepath.Join(root, mashDir)
+			sawMash = sawMash || filepath.Dir(p) == root
 			for _, imp := range f.Imports {
 				path, _ := strconv.Unquote(imp.Path.Value)
 				if hasForeign(path) {
@@ -263,7 +265,7 @@ func TestNoForeignToolInSource(t *testing.T) {
 		t.Fatalf("only %d source files checked: wrong root?", checked)
 	}
 	if !sawMash {
-		t.Fatalf("no source file of package mash was checked in %s", mashDir)
+		t.Fatal("no source file of package mash was checked at the module root")
 	}
 }
 

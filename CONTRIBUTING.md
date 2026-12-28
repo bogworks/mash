@@ -14,11 +14,12 @@ These are the same checks CI runs on Linux and macOS, on the maintainers' self-h
 
 ## Portable code
 
-Product code carries no personal convention: every path, name, host, org and long timeout is a setting, flag or environment variable with a neutral default. `go test ./internal/portable/` scans `cmd/`, `internal/` and `scripts/` (non-test Go, shell scripts) and `.github/workflows/` for personal names (R1), home and temp paths (R2), foreign GitHub orgs (R3), inline timeouts over 30 s (R4) and the R1 names in shell (R5). `internal/portable/baseline.txt` records the hits that exist today and can only shrink: a new violation fails the test, and so does a row above the real count (run `MASH_PORTABLE_UPDATE=1 go test ./internal/portable/` to lower it). A new row needs a reason a stranger installing mash could not hit. See [ADR 0045](docs/decisions/0045-product-code-carries-no-personal-convention-a-ratchet-lint-enforces-it.md).
+Product code carries no personal convention: every path, name, host, org and long timeout is a setting, flag or environment variable with a neutral default. `go test ./internal/portable/` scans the Go files at the module root, `cmd/`, `example/`, `internal/` and `scripts/` (non-test Go, shell scripts) and `.github/workflows/` for personal names (R1), home and temp paths (R2), foreign GitHub orgs (R3), inline timeouts over 30 s (R4) and the R1 names in shell (R5). `internal/portable/baseline.txt` records the hits that exist today and can only shrink: a new violation fails the test, and so does a row above the real count (run `MASH_PORTABLE_UPDATE=1 go test ./internal/portable/` to lower it). A new row needs a reason a stranger installing mash could not hit. See [ADR 0045](docs/decisions/0045-product-code-carries-no-personal-convention-a-ratchet-lint-enforces-it.md).
 
 ## Repo layout
 
 - `cmd/mash` and `cmd/mashctl`: the `mash` and `mashctl` binaries.
+- the module root: the public Go package, `github.com/bogworks/mash` ([its page](docs/go-package.md)); `example/` is a program that uses it, and `testdata/api.txt` lists its exported names.
 - `internal/`: the implementation.
 - `plugin/` and `.claude-plugin/`: the Claude Code plugin and marketplace entry.
 - `spec/`: the source of truth for both commands, the MCP tools and the rules (`mash.json`, `mashctl.json`, `mash-mcp.json`, `rules.json`).

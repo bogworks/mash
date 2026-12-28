@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash"
 	"github.com/bogworks/mash/internal/admin"
-	"github.com/bogworks/mash/internal/mash"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -266,9 +266,18 @@ func savedTexts(t *testing.T, folder string) string {
 }
 
 func TestExampleSavesConfirmsAndAnswers(t *testing.T) {
-	m, folder := newMesh(t), t.TempDir()
+	m, base := newMesh(t), t.TempDir()
+	folder := filepath.Join(base, "a", "saved")
+	for _, dir := range []string{folder, filepath.Join(base, "a", "b"), filepath.Join(base, "saved")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("a", "b"), filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
 	m.send(t, "sent before it runs")
-	r := m.start(t, folder)
+	r := m.start(t, base+"/link/../saved") // this is folder, not base/saved
 	// Asked again until it is right: until the program takes prompts, Ask fails.
 	answers := func(want string) {
 		t.Helper()
@@ -306,6 +315,9 @@ func TestExampleConfirmsOnlyWhatIsSaved(t *testing.T) {
 	m.send(t, "keep me")
 	r := m.start(t, filepath.Join(t.TempDir(), "missing"))
 	r.end(t, 1)
+	if out := r.printed(t); !strings.Contains(out, "missing/.saving-") {
+		t.Errorf("it did not end at saving the mail:\n%s", out)
+	}
 	if left := m.inMailbox(t); len(left) != 1 || left[0] != "keep me" {
 		t.Errorf("in the mailbox: %q\n%s", left, r.printed(t))
 	}

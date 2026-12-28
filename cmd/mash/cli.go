@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/bogworks/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
-	_ "github.com/bogworks/mash/internal/mash" // fills mashdoor
 	"github.com/bogworks/mash/internal/mashdoor"
 )
 
