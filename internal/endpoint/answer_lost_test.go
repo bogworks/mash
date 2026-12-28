@@ -607,7 +607,22 @@ func TestAnswerPromptErrorEndLostSendsNoEmptyEnd(t *testing.T) {
 	if err := q.prompted(t, 20*time.Second, "LOSTPART"); err == nil {
 		t.Error("AnswerPrompt said nothing")
 	}
-	if m, err := q.wire.NextMsg(3 * time.Second); err == nil {
+	pollFor(t, "the end beside the answer", func() bool { return q.a.svc().waits.Load() == 0 })
+	// An empty end that the client kept goes out only when it has connected again, so that comes first.
+	q.proxy.mu.Lock()
+	cut = q.proxy.cut
+	q.proxy.mu.Unlock()
+	_ = q.a.nc.FlushTimeout(time.Second)
+	select {
+	case <-cut:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the connection did not break again")
+	}
+	back(t, q.a.nc, was+1)
+	if err := q.a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := q.wire.NextMsg(time.Second); err == nil {
 		t.Errorf("on the reply subject: header %v, data %q; want nothing", m.Header, m.Data)
 	}
 	select {

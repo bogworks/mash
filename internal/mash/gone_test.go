@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -247,11 +250,47 @@ func TestClientClosedForGood(t *testing.T) {
 	}
 }
 
+// An answer to the call itself, which came just before the client closed for good, is not replaced by that.
+func TestFinalAnswerStaysWhenTheClientHasClosed(t *testing.T) {
+	t.Parallel()
+	r := newGoneRig(t)
+	bg := context.Background()
+	final := map[string]error{
+		"name held":         r.e.holdError(bg, &endpoint.LeaseHeldError{Host: "h"}),
+		"name taken over":   r.e.lossError(&endpoint.LeaseLostError{Host: "h"}),
+		"prompt answered":   r.e.answerError(bg, bg, &endpoint.NoOpenPromptError{RequestID: "x"}),
+		"prompt refused":    r.e.askError(bg, peer, &endpoint.PromptRefusedError{Code: "503", Desc: "no"}),
+		"mailbox suspended": apiErr(&endpoint.RecipientSuspendedError{To: peer}),
+	}
+	r.k.kill(t, r.e)
+	for name, err := range final {
+		if got := r.e.afterGone(bg, err); got != err {
+			t.Errorf("%s: %v; want %v", name, got, err)
+		}
+	}
+	saysGone(t, r.e.afterGone(bg, errors.New("mash: something else")), "")
+}
+
+// labelled reports whether a goroutine with the label call, or one that it started, is in function.
+func labelled(t *testing.T, call, function string) bool {
+	t.Helper()
+	var all bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&all, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, stack := range strings.Split(all.String(), "\n\n") {
+		if strings.Contains(stack, strconv.Quote(call)) && strings.Contains(stack, function) {
+			return true
+		}
+	}
+	return false
+}
+
 // The calls that wait when the client closes for good return then.
 func TestClientClosesForGoodUnderACall(t *testing.T) {
 	t.Parallel()
 	// The function each of the calls that send nothing waits in.
-	waitsIn := map[string]string{"Receive": "(*Receiver).Next(", "NextPrompt": "mash.(*Endpoint).nextPrompt("}
+	waitsIn := map[string]string{"Receive": "(*Receiver).Next+", "NextPrompt": "mash.(*Endpoint).nextPrompt+"}
 	for _, c := range goneCalls {
 		if c.mark == "" && waitsIn[c.name] == "" {
 			continue // Hold of a held name does not wait
@@ -262,9 +301,12 @@ func TestClientClosesForGoodUnderACall(t *testing.T) {
 			if c.mark != "" {
 				sent = r.k.deafAt(c.mark)
 			}
-			err := returns(t, func(ctx context.Context) error { return c.call(r, ctx) }, func() {
+			err := returns(t, func(ctx context.Context) (err error) {
+				pprof.Do(ctx, pprof.Labels("call", t.Name()), func(ctx context.Context) { err = c.call(r, ctx) })
+				return err
+			}, func() {
 				if sent == nil {
-					eventually(t, "waiting", func() bool { return running(waitsIn[c.name]) })
+					eventually(t, "waiting", func() bool { return labelled(t, t.Name(), waitsIn[c.name]) })
 				} else {
 					select {
 					case <-sent:

@@ -439,27 +439,31 @@ func TestPromptAnswerThatTheServerRefuses(t *testing.T) {
 	}
 }
 
-// The connection is made anew after the last flush, which clears the client's last error: the refusal does not show
-// there, and nil would be untrue.
+// stuckHandler has a's error handler wait on the first refusal until the test ends.
+func stuckHandler(t *testing.T) func(*Endpoint) {
+	return func(a *Endpoint) {
+		free := make(chan struct{})
+		t.Cleanup(func() { close(free) }) // before a.Close
+		parse := a.refusals.parse
+		a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
+	}
+}
+
+// The connection is made anew after the last flush, which clears the client's last error, and the error handler has not
+// passed the refusal on: only the new connection shows that nil would be untrue.
 func TestPromptAnswerRefusedBeforeAReconnect(t *testing.T) {
-	ctx, a, p := refusedAnswerer(t)
+	ctx, a, p := refusedAnswerer(t, stuckHandler(t))
 	hook := func() { anew(t, a.nc, a.nc.Stats().Reconnects) }
 	answerFlushedFn.Store(&hook)
 	t.Cleanup(func() { answerFlushedFn.Store(nil) })
-	err := a.AnswerPrompt(ctx, p.RequestID, "pong")
-	// The refusal when the error handler has had it by then, the broken connection otherwise.
-	if !errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, nats.ErrDisconnected) {
+	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, nats.ErrDisconnected) {
 		t.Fatalf("got %v", err)
 	}
 }
 
 // The error handler is stuck on the refusal, so the sentinel does not come back and a quiet connection shows nothing.
 func TestPromptAnswerRefusedWhileTheErrorHandlerIsStuck(t *testing.T) {
-	ctx, a, p := refusedAnswerer(t, func(a *Endpoint) {
-		free := make(chan struct{})
-		t.Cleanup(func() { close(free) }) // before a.Close
-		parse := a.refusals.parse
-		a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
+	ctx, a, p := refusedAnswerer(t, stuckHandler(t), func(a *Endpoint) {
 		a.refusals.sentinelWait = 100 * time.Millisecond
 	})
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, ErrAnswerUnknown) {

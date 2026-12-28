@@ -133,8 +133,9 @@ func Open(ctx context.Context, o Options) (*Endpoint, error) { return open(ctx, 
 // Hold takes the endpoint's name: its mail comes here and others see it online, until Close. One program holds a name
 // at a time; Hold does not wait, and returns ErrNameHeld when another has it. Others see the agent "mash", described as
 // "mash program" with the address. Calling it again while the name is held returns nil; after the name was lost it
-// returns that loss, ErrNameHeld or ErrNotHeld: Close this Endpoint and Open a new one. A program that answers prompts
-// calls NextPrompt right after Hold: until then prompts are refused.
+// returns that loss. With ErrNameHeld or ErrNotHeld, Close this Endpoint and Open a new one. With ErrCredentials the
+// endpoint was removed, and only the administrator can help. A program that answers prompts calls NextPrompt right after
+// Hold: until then prompts are refused.
 //
 // After a program that held the name was killed, another on the same machine and in the same container, if any, can
 // hold it at once. One elsewhere, also in a new container, can after at most 90 seconds: try Hold again until then.
