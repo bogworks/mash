@@ -1,6 +1,6 @@
 // Command at011 is the AT-011 upgrade proof: it takes the previous release of mash and moves it, with mail in flight,
-// to the candidate commit, and writes the receipt release-check reads (kind at-011), a log of every step and the
-// evidence behind each verdict.
+// to the candidate commit and, unless that upgrade is one-way, back again (goback.go), and writes the receipt
+// release-check reads (kind at-011), a log of every step and the evidence behind each verdict.
 //
 //	at011 run -commit <full sha> -version <X.Y.Z> -prev <X.Y.Z, the previous release> -out <dir> -work <new absolute dir> -pack <objects.pack>
 //	          -prev-sums-sha256 <hex> -release-repo owner/name [-repo <url|path>] [-venue <text>]
@@ -162,6 +162,11 @@ func (r *runner) run1() int {
 		{"6", "exactly-once dispositions, message by message", r.step6, true},
 		{"7", "mashctl endpoint inbox against Alice before and after", r.step7, false},
 		{"8", "the upgrade page and the release notes", r.step8, false},
+	}
+	if canGoBack(r.cfg.prev, r.cfg.version) {
+		list = append(list, stp{"8b", "go back to the previous release on the state the candidate wrote", r.stepBack, false})
+	} else {
+		r.log.printf("going back is not run: the upgrade from %s to %s crosses the switch-on release and is one-way", r.cfg.prev, r.cfg.version)
 	}
 	for _, st := range list {
 		if !proceed {

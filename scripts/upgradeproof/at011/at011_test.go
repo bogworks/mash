@@ -449,3 +449,9 @@ func TestCrossesSwitchOn(t *testing.T) {
 		}
 	}
 }
+
+func TestCanGoBack(t *testing.T) {
+	if !canGoBack("0.6.6", "0.7.0") || !canGoBack("0.6.0", "0.6.1") || canGoBack("0.5.10", "0.6.0") {
+		t.Fatal("going back is run except across the switch-on release")
+	}
+}
