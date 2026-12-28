@@ -499,7 +499,8 @@ func TestMailRefusedWhileServeWasAway(t *testing.T) {
 		g.freeName()
 		p := g.take(g.open(g.f.e.URL))
 		g.f.unknownSignerMsg(t, "a") // #2
-		g.wantUnconfirmed(0)
+		// Not wantUnconfirmed(0): that can be true before the server counts #2.
+		untilWithin(t, 10*time.Second, "#2 acknowledged", func() bool { return g.info().AckFloor.Stream >= 2 }, nil)
 		p.r.Stop()
 		p.ep.Close()
 	})
