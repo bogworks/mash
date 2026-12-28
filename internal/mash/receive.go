@@ -179,8 +179,11 @@ func (e *Endpoint) receiveError(caller, ctx context.Context, err error, waited s
 	}
 	var answered *jetstream.APIError
 	if errors.As(err, &answered) {
-		return &apiError{text: "mash: the server answered with an error while " + waited + ": " + answered.Description +
-			"; try again", kind: ErrUnreachable, cause: err}
+		text := "mash: the server answered with an error while " + waited + ": " + answered.Description
+		if passing(err) {
+			return &apiError{text: text + "; try again", kind: ErrUnreachable, cause: err}
+		}
+		return &apiError{text: text, cause: err} // it can last, so a program must not try for ever
 	}
 	// The core names what it reads from; a caller of this package knows nothing of it.
 	return &apiError{text: "mash: the server did not answer while " + waited + "; try again", kind: ErrUnreachable,

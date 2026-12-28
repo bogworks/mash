@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,6 +180,45 @@ func TestPromptAnswerWithAnEndedContextIsNotSent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := a.AnswerPrompt(ctx, p.RequestID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-res; r.err != nil || r.out != "second" {
+		t.Errorf("asker: %q %v", r.out, r.err)
+	}
+}
+
+// The context ends while the call waits to register for a refusal: nothing is published.
+func TestPromptAnswerWhoseContextEndsInTheRegister(t *testing.T) {
+	a, b, prompts := taking(t)
+	res := askedOnce(t, b, "ping")
+	p := <-prompts
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a.refusals.mu.Lock()
+	unlock := sync.OnceFunc(a.refusals.mu.Unlock)
+	defer unlock()
+	out := make(chan error, 1)
+	go func() { out <- a.AnswerPrompt(ctx, p.RequestID, "first") }()
+	pollFor(t, "the wait for the lock", func() bool {
+		buf := make([]byte, 1<<20)
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, "(*refusals).register(") && strings.Contains(g, "(*Mutex).Lock(") {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	unlock()
+	if err := <-out; !errors.Is(err, context.Canceled) || !errors.Is(err, ErrAnswerNotSent) || isDone(p) {
+		t.Fatalf("got %v, done %v", err, isDone(p))
+	}
+	if n := a.refusals.pending(); n != 0 {
+		t.Errorf("%d waiters", n)
+	}
+	again, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if err := a.AnswerPrompt(again, p.RequestID, "second"); err != nil {
 		t.Fatal(err)
 	}
 	if r := <-res; r.err != nil || r.out != "second" {
@@ -358,7 +398,8 @@ func TestPromptAnswerWhoseContextEndsInTheFlush(t *testing.T) {
 }
 
 // refusedAnswerer is a, which the server does not let publish to b, with a prompt from b to answer.
-func refusedAnswerer(t *testing.T) (context.Context, *Endpoint, PromptEvent) {
+// Each before is called with a while nothing can be refused yet.
+func refusedAnswerer(t *testing.T, before ...func(*Endpoint)) (context.Context, *Endpoint, PromptEvent) {
 	t.Helper()
 	f := newFixture(t, "b")
 	perms := *admin.Permissions(taddr("a"))
@@ -373,6 +414,9 @@ func refusedAnswerer(t *testing.T) (context.Context, *Endpoint, PromptEvent) {
 	t.Cleanup(cancel)
 	if err := a.LoadDirectory(ctx); err != nil {
 		t.Fatal(err)
+	}
+	for _, set := range before {
+		set(a)
 	}
 	got := make(chan PromptEvent, 1)
 	a.TakePrompts(func(p PromptEvent) { got <- p })
@@ -411,12 +455,13 @@ func TestPromptAnswerRefusedBeforeAReconnect(t *testing.T) {
 
 // The error handler is stuck on the refusal, so the sentinel does not come back and a quiet connection shows nothing.
 func TestPromptAnswerRefusedWhileTheErrorHandlerIsStuck(t *testing.T) {
-	ctx, a, p := refusedAnswerer(t)
-	free := make(chan struct{})
-	t.Cleanup(func() { close(free) })
-	parse := a.refusals.parse
-	a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
-	a.refusals.sentinelWait = 100 * time.Millisecond
+	ctx, a, p := refusedAnswerer(t, func(a *Endpoint) {
+		free := make(chan struct{})
+		t.Cleanup(func() { close(free) }) // before a.Close
+		parse := a.refusals.parse
+		a.refusals.parse = func(err error) (string, bool) { <-free; return parse(err) }
+		a.refusals.sentinelWait = 100 * time.Millisecond
+	})
 	if err := a.AnswerPrompt(ctx, p.RequestID, "pong"); !errors.Is(err, ErrAnswerUnknown) {
 		t.Fatalf("got %v", err)
 	}

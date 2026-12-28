@@ -165,25 +165,30 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 // is a copy of a mail that was itself dropped as a repeat (which opens no window). The timestamps are kept as long as
 // the key is in the set, seenPerKey of each kind at most. When the set is large, a key leaves it once everything
 // remembered of it, the dropped repeats too, is past the duplicate window and its signatures could no longer be shown
-// as verified. The shown stream sequences are kept separately for the whole session, so a redelivery whose nonce entry
-// was pruned is still dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed ack
-// floor has passed it: a sequence at or below the floor is acknowledged and is never redelivered, while one above it (a
-// lost ack, a nak) may be, however many later messages have been shown. The floor is asked for only when the set has
-// reached seqPruneAt, at most once per seqPruneEvery. If it cannot be read or has not moved, nothing is pruned and the
-// set grows; there is no cap, as an unbounded set of 8-byte keys grows slowly and forgetting an unacknowledged sequence
-// would show mail twice.
+// as verified. With ack floors that age is counted back from the settled mail, not only from the mail just shown: mail
+// does not always come in stream order, and a copy of a key may still come until the floor has passed mail stored the
+// retention later. The shown stream sequences are kept separately for the whole session, so a redelivery whose nonce
+// entry was pruned is still dropped (codex on #122). A shown sequence is forgotten only once the consumer's confirmed
+// ack floor has passed it: a sequence at or below the floor is acknowledged and is never redelivered, while one above
+// it (a lost ack, a nak) may be, however many later messages have been shown. The floor is asked for only when the set
+// has reached seqPruneAt, or holds 256 keys, at most once per seqPruneEvery for both. If it cannot be read or has not
+// moved, no sequence is pruned and the set grows; there is no cap, as an unbounded set of 8-byte keys grows slowly and
+// forgetting an unacknowledged sequence would show mail twice.
 type seenSet struct {
 	window time.Duration
 	m      map[string]seenEntry
 	seqs   map[msgref.Ref]time.Time // (stream, sequence) of signed mail shown -> its store time
 
-	// ackFloors is each stream's consumer's ack floor (stream sequence); false when unknown. A stream with none is never
-	// pruned. Each stream's shown sequences are pruned by its own floor only; the (user, nonce) keys are global.
+	// ackFloors is each stream's consumer's ack floor (stream sequence); false when unknown. A stream with none has no
+	// sequence pruned. Each stream's shown sequences are pruned by its own floor only; the (user, nonce) keys are global.
 	ackFloors  map[string]func() (uint64, bool)
 	pruneAt    int           // set size from which the ack floors are consulted
 	pruneEvery time.Duration // minimum time between ack floor reads
 	lastCheck  time.Time
 	lastFloor  map[string]uint64
+	// settled is, per stream, the latest store time of a shown sequence the floor has passed: what was stored up to then
+	// does not come again. Kept here, as the sequences are pruned.
+	settled map[string]time.Time
 }
 
 const (
@@ -319,28 +324,12 @@ func (s *seenSet) retention() time.Duration {
 }
 
 // Mark records p as shown and, when the set is large, forgets the other keys of which everything, shown or dropped as a
-// repeat, was stored at least the retention before it.
+// repeat, was stored at least the retention before it, and, with ack floors, before the settled mail of every stream.
 func (s *seenSet) Mark(p delivery.Pending) {
 	if p.Key == "" {
 		return
 	}
-	if len(s.m) >= 256 {
-		old := func(at time.Time) bool { return p.Mail.At.Sub(at) >= s.retention() }
-	entries:
-		for k, en := range s.m {
-			if k == p.Key || !old(en.at) { // the zero time is old: the loops decide then
-				continue
-			}
-			for _, times := range []map[string]time.Time{en.tss, en.left} { // one may be later than at
-				for _, at := range times {
-					if !old(at) {
-						continue entries
-					}
-				}
-			}
-			delete(s.m, k)
-		}
-	}
+	large := len(s.m) >= 256
 	en := s.m[p.Key]
 	if en.tss == nil {
 		en.tss = map[string]time.Time{}
@@ -355,13 +344,43 @@ func (s *seenSet) Mark(p delivery.Pending) {
 	}
 	s.m[p.Key] = en
 	s.seqs[refOf(p.Mail)] = p.Mail.At
-	s.pruneSeqs()
+	s.pruneSeqs(large)
+	if large {
+		s.forgetKeys(p)
+	}
 }
 
-// pruneSeqs forgets the shown sequences the consumer has acknowledged, when the set is large enough to be worth it
-// and the floor has not been read too recently.
-func (s *seenSet) pruneSeqs() {
-	if len(s.ackFloors) == 0 || len(s.seqs) < s.pruneAt {
+// forgetKeys forgets the old keys, but not that of p, the mail just shown.
+func (s *seenSet) forgetKeys(p delivery.Pending) {
+	from := p.Mail.At // ages are counted back from here
+	for stream := range s.ackFloors {
+		if at := s.settled[stream]; at.Before(from) {
+			from = at // the zero time, with nothing settled: no key is old
+		}
+	}
+	old := func(at time.Time) bool { return from.Sub(at) >= s.retention() }
+entries:
+	for k, en := range s.m {
+		if k == p.Key || !old(en.at) { // the zero time is old: the loops decide then
+			continue
+		}
+		for _, times := range []map[string]time.Time{en.tss, en.left} { // one may be later than at
+			for _, at := range times {
+				if !old(at) {
+					continue entries
+				}
+			}
+		}
+		delete(s.m, k)
+	}
+}
+
+// pruneSeqs reads the ack floors, when the sequences or the keys (manyKeys) are many enough to be worth it and they
+// have not been read too recently. It notes what is settled, and forgets the shown sequences the consumer has
+// acknowledged when there are many of them.
+func (s *seenSet) pruneSeqs(manyKeys bool) {
+	prune := len(s.seqs) >= s.pruneAt
+	if len(s.ackFloors) == 0 || !prune && !manyKeys {
 		return
 	}
 	now := time.Now()
@@ -370,22 +389,29 @@ func (s *seenSet) pruneSeqs() {
 	}
 	s.lastCheck = now
 	if s.lastFloor == nil {
-		s.lastFloor = map[string]uint64{}
+		s.lastFloor, s.settled = map[string]uint64{}, map[string]time.Time{}
 	}
 	floors := map[string]uint64{}
 	for stream, read := range s.ackFloors {
 		if floor, ok := read(); ok && floor > s.lastFloor[stream] {
 			floors[stream] = floor
-			s.lastFloor[stream] = floor
+			if prune { // else its sequences are still to be pruned
+				s.lastFloor[stream] = floor
+			}
 		}
 	}
 	if len(floors) == 0 {
 		return
 	}
-	for q := range s.seqs {
-		// A stream's floor prunes that stream's refs only.
+	for q, at := range s.seqs {
+		// A stream's floor settles and prunes that stream's refs only.
 		if floor, ok := floors[q.Stream]; ok && q.Seq <= floor {
-			delete(s.seqs, q)
+			if at.After(s.settled[q.Stream]) {
+				s.settled[q.Stream] = at
+			}
+			if prune {
+				delete(s.seqs, q)
+			}
 		}
 	}
 }

@@ -146,7 +146,8 @@ func (e *Endpoint) nextPrompt(ctx context.Context) (*Prompt, error) {
 			return nil, e.receiveError(ctx, ctx, nil, "NextPrompt waited for a prompt")
 		}
 		if p, ok := q.take(ctx); ok {
-			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID}, nil
+			return &Prompt{From: sap.Display(p.From), Trust: Trust(p.Trust), Text: p.Text, ep: e, id: p.RequestID,
+				done: p.Done}, nil
 		}
 		select {
 		case <-q.wake:
@@ -171,6 +172,12 @@ func (p *Prompt) answer(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("mash: the context had ended before Answer started, so nothing was sent and Answer can be "+
 			"called again: %w", err)
+	}
+	// A prompt that is over gets the final error, also while the connection is down.
+	select {
+	case <-p.done:
+		return e.answerError(ctx, ctx, &endpoint.NoOpenPromptError{RequestID: p.id})
+	default:
 	}
 	// While the connection is down nothing can be sent. The core is not asked: it could wait for the NATS client.
 	if e.ep.Down() {

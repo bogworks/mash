@@ -234,18 +234,18 @@ func (e *Endpoint) endAnswer(ctx context.Context, p *openPrompt) error {
 		}
 		return nil
 	}
-	if !e.endUnconfirmed(p.reply)(ctx) {
+	if !e.endError(p.reply, "503", answerUnconfirmedAsker)(ctx) {
 		return fmt.Errorf("mash: %s; the prompt has ended without a confirmed end", answerUnconfirmed)
 	}
 	return fmt.Errorf("mash: %s; the prompt has ended", answerUnconfirmed)
 }
 
-// endUnconfirmed publishes the 503 of an answer that may be lost, at once. The function it returns waits, no longer
-// than its ctx allows, until the server has the 503, and then publishes the empty end; false: no end was published.
-func (e *Endpoint) endUnconfirmed(reply string) func(context.Context) bool {
+// endError publishes the error that ends a prompt, at once. The function it returns waits, no longer than its ctx
+// allows, until the server has the error, and then publishes the empty end; false: no end was published.
+func (e *Endpoint) endError(reply, code, desc string) func(context.Context) bool {
 	was := e.nc.Stats().Reconnects
 	connected := e.nc.Status() == nats.CONNECTED
-	sent := e.publishError(reply, "503", answerUnconfirmedAsker) == nil
+	sent := e.publishError(reply, code, desc) == nil
 	return func(ctx context.Context) bool {
 		switch {
 		case !sent:
@@ -260,15 +260,14 @@ func (e *Endpoint) endUnconfirmed(reply string) func(context.Context) bool {
 		// An empty end without the error before it would pass for a whole answer. With neither, the asker's own time
 		// limit ends the prompt with an error.
 		if sent {
-			_ = e.nc.Publish(reply, nil)
+			_ = e.nc.Publish(reply, nil) // §6.5 terminator: no body, no headers
 		}
 		return sent
 	}
 }
 
-// send publishes a chunk unless the prompt is closed; final also terminates
-// it (after an optional error), exactly once.
-func (e *Endpoint) send(p *openPrompt, data []byte, final bool, code, desc string) bool {
+// send publishes a chunk unless the prompt of service s is closed; final also ends it with the error, exactly once.
+func (e *Endpoint) send(s *service, p *openPrompt, data []byte, final bool, code, desc string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -280,7 +279,7 @@ func (e *Endpoint) send(p *openPrompt, data []byte, final bool, code, desc strin
 	if final {
 		p.closed = true
 		close(p.done)
-		e.end(p.reply, code, desc)
+		e.endBeside(s, p.reply, code, desc)
 	}
 	return true
 }
@@ -297,8 +296,11 @@ type service struct {
 	// heartbeat.
 	stopMu  sync.Mutex
 	stopped bool // guarded by stopMu
-	// ending counts the goroutines of endBeside; one is added only under stopMu while not stopped.
-	ending sync.WaitGroup
+	// ending counts the goroutines of endBeside; one is added only under stopMu while noWaits, which Close alone sets,
+	// is false. waits is how many run now.
+	ending  sync.WaitGroup
+	noWaits bool // guarded by stopMu
+	waits   atomic.Int32
 	// PromptKeepalive and PromptTimeout as they were when StartServiceAs ran: the goroutine of a prompt reads these, so a
 	// test that changes the variables does not race with one an earlier test left behind.
 	keepalive, promptTimeout time.Duration
@@ -588,13 +590,6 @@ func (e *Endpoint) publishError(reply, code, desc string) error {
 	return e.nc.PublishMsg(m)
 }
 
-func (e *Endpoint) end(reply string, code, desc string) {
-	if code != "" {
-		_ = e.publishError(reply, code, desc)
-	}
-	_ = e.nc.Publish(reply, nil) // §6.5 terminator: no body, no headers
-}
-
 // promptText applies the §5.3 discrimination rule.
 func promptText(data []byte) (string, error) {
 	trimmed := bytes.TrimLeft(data, "\t\n\r ")
@@ -634,45 +629,46 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 	if reply == "" {
 		return
 	}
+	refuse := func(code, desc string) { e.endBeside(s, reply, code, desc) } // does not wait: see endBeside
 	// REQ-020: verify without recording, check the directory, and only then record the nonce. Every Agent-Sender
 	// value goes in (REQ-005); the reply status and text are the SDK adapter's (400 malformed, 401 not verified or over
 	// the nonce cap, 403 not listed).
 	res := sapsdk.VerifyLive(r.Headers().Values(sap.HeaderName), r.Subject(), r.Data(), time.Now(), s.nonces, e.listed)
 	if res.Outcome != sapsdk.Admitted {
-		e.end(reply, strconv.Itoa(res.Status()), res.Reason())
+		refuse(strconv.Itoa(res.Status()), res.Reason())
 		return
 	}
 	h := res.Header
 	// ts has second resolution, so a prompt signed in the second the service started is not stale.
 	if ts, err := time.Parse(time.RFC3339Nano, h.TS); err != nil || ts.Before(s.startedAt.Truncate(time.Second)) {
-		e.end(reply, "401", promptPredatesStart)
+		refuse("401", promptPredatesStart)
 		return
 	}
 	e.mu.RLock()
 	from := e.byUser[h.User]
 	e.mu.RUnlock()
 	if from == "" || (h.Name != "" && h.Name != from) {
-		e.end(reply, "403", "the sender is not a mash endpoint")
+		refuse("403", "the sender is not a mash endpoint")
 		return
 	}
 	// The name rule applies to the asker too: a peer on an older client may not have checked it on its side.
 	if err := e.checkKey(pointPromptAsker, from); err != nil {
-		e.end(reply, "403", err.Error())
+		refuse("403", err.Error())
 		return
 	}
 	text, err := promptText(r.Data())
 	if err != nil {
-		e.end(reply, "400", err.Error())
+		refuse("400", err.Error())
 		return
 	}
 	if len(text) > MaxPromptBytes {
-		e.end(reply, PromptTooLargeCode, promptTooLarge)
+		refuse(PromptTooLargeCode, promptTooLarge)
 		return
 	}
 	if onPrompt == nil {
 		taken := e.takePrompts.Load()
 		if taken == nil {
-			e.end(reply, "503", "this program takes no prompts")
+			refuse("503", "this program takes no prompts")
 			return
 		}
 		onPrompt = *taken
@@ -693,9 +689,9 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 			case <-p.done:
 				return
 			case <-keep.C:
-				e.send(p, chunk("status", "working"), false, "", "")
+				e.send(s, p, chunk("status", "working"), false, "", "")
 			case <-timeout.C:
-				e.send(p, nil, true, "500", "no reply from the session")
+				e.send(s, p, nil, true, "500", "no reply from the session")
 				s.forget(id)
 				return
 			}
@@ -755,7 +751,7 @@ func (e *Endpoint) answerable(svc *service, requestID string) (*openPrompt, erro
 		return nil, nil
 	}
 	if err := e.checkKey(pointReply, p.from); err != nil {
-		e.send(p, nil, true, "403", err.Error())
+		e.send(svc, p, nil, true, "403", err.Error())
 		svc.forget(requestID)
 		return nil, err
 	}
@@ -812,7 +808,7 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 	}
 	if err := e.flushedSince(ctx, was); err != nil {
 		// No plain terminator: the asker would take a lost answer for an empty one.
-		e.endBeside(svc, p.reply)
+		e.endBeside(svc, p.reply, "503", answerUnconfirmedAsker)
 		return err
 	}
 	if err := e.nc.Publish(p.reply, nil); err != nil { // §6.5 terminator
@@ -848,21 +844,37 @@ func (e *Endpoint) AnswerPromptUnless(ctx context.Context, requestID, text strin
 	return err
 }
 
-// endBeside is endUnconfirmed for a caller whose time may be up: the 503 goes out at once, the wait for the server runs
-// beside it, for at most answerFlushLimit. Close waits for it, which closing the connection cuts short.
-func (e *Endpoint) endBeside(s *service, reply string) {
-	finish, limit := e.endUnconfirmed(reply), answerFlushLimit
-	// A stopped service starts none, as Close may be waiting already: the asker then has the 503 alone.
-	_ = s.unlessStopped(func() error {
-		s.ending.Add(1)
-		go func() {
-			defer s.ending.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			finish(ctx)
-		}()
-		return nil
-	})
+// maxEndWaits is how many of endBeside's goroutines a service has at once. A variable so tests can lower it.
+var maxEndWaits int32 = 1024
+
+// barEndWaits keeps endBeside from starting a goroutine from now on, so that ending may be waited for.
+func (s *service) barEndWaits() {
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	s.noWaits = true
+}
+
+// endBeside is endError for a caller that must not wait, or whose time may be up: the error goes out at once, the wait
+// for the server runs beside it, for at most answerFlushLimit. A stopped service still does so: the connection is open.
+// Close waits for it a while and then closes the connection, which cuts it short. Where no goroutine is started the
+// asker has the error alone, which ends its prompt too: once Close bars them, as it is about to wait, and with
+// maxEndWaits of them.
+func (e *Endpoint) endBeside(s *service, reply, code, desc string) {
+	finish, limit := e.endError(reply, code, desc), answerFlushLimit
+	s.stopMu.Lock()
+	defer s.stopMu.Unlock()
+	if s.noWaits || s.waits.Load() >= maxEndWaits {
+		return
+	}
+	s.waits.Add(1)
+	s.ending.Add(1)
+	go func() {
+		defer s.ending.Done()
+		defer s.waits.Add(-1)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		finish(ctx)
+	}()
 }
 
 var errAnswerRefused = fmt.Errorf("mash: the server did not let this endpoint publish to the asker, so the asker "+
@@ -897,6 +909,10 @@ func (e *Endpoint) sendLast(ctx context.Context, p *openPrompt, requestID string
 	}
 	// The subject is this prompt's own, so there is no earlier send on it for refusals.begin to wait for.
 	refused, release = e.refusals.register(p.reply, false)
+	if err := ctx.Err(); err != nil { // it can end during the wait for register's lock
+		release(true)
+		return nil, nil, fmt.Errorf("%w: %w", ErrAnswerNotSent, err)
+	}
 	if !taken.CompareAndSwap(false, true) {
 		release(true)
 		return nil, nil, ErrAnswerNotSent
@@ -922,7 +938,7 @@ func (e *Endpoint) RefusePrompt(requestID, desc string) {
 		return
 	}
 	if p := svc.open(requestID); p != nil {
-		e.send(p, nil, true, "503", desc)
+		e.send(svc, p, nil, true, "503", desc)
 		svc.forget(requestID)
 	}
 }

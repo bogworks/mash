@@ -176,7 +176,7 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 		"hold, down":       down.holdError(bg, other),
 		"send":             up.sendError(nats.ErrReconnectBufExceeded),
 		"send, down":       downError(nil),
-		"receive, answer":  up.receiveError(bg, bg, answered(500, 1), "x"),
+		"receive, answer":  up.receiveError(bg, bg, answered(503, 10008), "x"),
 		"receive, silence": up.receiveError(bg, bg, other, "x"),
 		"receive, down":    down.receiveError(bg, bg, other, "x"),
 		"receive, ended":   down.receiveError(bg, ended, nil, "x"),
@@ -204,9 +204,38 @@ func TestErrorsThatCanBeTriedAgain(t *testing.T) {
 		apiErr(answered(503, jetstream.JSErrCodeJetStreamNotEnabledForAccount)),
 		apiErr(answered(503, 10077)), // the store refused the mail: the mailbox is full
 		apiErr(answered(400, 10003)),
+		up.receiveError(bg, bg, answered(500, 1), "x"),
 		apiErr(errors.New("mash: the server address contains a password; take it out and try again")),
 	} {
 		wantKind(t, err, nil)
+	}
+}
+
+// An answer of the server says "try again" only when it passes by itself.
+func TestReceiveErrorForAnAnswerOfTheServer(t *testing.T) {
+	_, a, _, _ := holdPair(t)
+	e := openOK(t, a)
+	const said = "mash: the server answered with an error while x: d"
+	for _, tc := range []struct {
+		name    string
+		errCode jetstream.ErrorCode
+		want    error // the sentinel; nil: none
+		text    string
+	}{
+		{"temporarily unavailable", 10008, ErrUnreachable, said + "; try again"},
+		{"stream offline", 10118, ErrUnreachable, said + "; try again"},
+		{"consumer offline", 10119, ErrUnreachable, said + "; try again"},
+		{"not enabled for the account", jetstream.JSErrCodeJetStreamNotEnabledForAccount, nil, said},
+		{"store failed", 10077, nil, said},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := &jetstream.APIError{Code: 503, ErrorCode: tc.errCode, Description: "d"}
+			got := e.receiveError(context.Background(), context.Background(), fmt.Errorf("mash: inbox: %w", cause), "x")
+			wantKind(t, got, tc.want)
+			if got.Error() != tc.text || !errors.Is(got, cause) {
+				t.Errorf("got %q, want %q with its cause", got, tc.text)
+			}
+		})
 	}
 }
 
