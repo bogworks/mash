@@ -1,11 +1,9 @@
 package endpoint
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -15,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -933,94 +930,19 @@ func (e *Endpoint) recordSeq(name string, seq uint64) error {
 			}
 		}
 	}
-	return appendSeqLine(p, entryLine(seqEntry{Seq: seq}))
-}
-
-// openSeqList opens a sequence list to append to it; a var so a test can make it fail.
-var openSeqList = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_APPEND|os.O_RDWR, 0o600) }
-
-// writeSeqLine writes to a sequence list; a var so a test can make the write break off.
-var writeSeqLine = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
-
-// brokenMark ends a line that was left without its newline, so that it is not read as a number later.
-const brokenMark = "!"
-
-// seqLockWait is how long appendSeqLine waits for the list's lock. A variable so tests can lower it.
-var seqLockWait = time.Second
-
-// flockSeqList locks a sequence list; a var so a test can be a file system without locks.
-var flockSeqList = syscall.Flock
-
-// lockSeqList takes an exclusive flock on the open list f, which closing f releases. An error: another serve has it
-// longer than seqLockWait. A file system without locks gives none, and no error.
-func lockSeqList(f *os.File) error {
-	for end := time.Now().Add(seqLockWait); ; time.Sleep(5 * time.Millisecond) {
-		err := flockSeqList(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		switch {
-		case err == nil, errors.Is(err, errors.ErrUnsupported), err == syscall.ENOLCK, err == syscall.EINVAL:
-			return nil
-		case err != syscall.EWOULDBLOCK && err != syscall.EINTR:
-			return fmt.Errorf("lock %s: %w", f.Name(), err)
-		case !time.Now().Before(end):
-			return fmt.Errorf("lock %s: another process is writing to it: %w", f.Name(), err)
-		}
-	}
-}
-
-// sameSeqList is an error when p is no longer the open file f.
-func sameSeqList(f *os.File, p string) error {
-	open, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	now, err := os.Stat(p)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(open, now) {
-		return fmt.Errorf("%s was replaced while it was opened", p)
-	}
-	return nil
-}
-
-// appendSeqLine appends line, which ends in a newline, to the sequence list p, under the file's lock: two serves can
-// write to it at a handover. A line that a write left without its newline (a full disk, a kill) is ended first, marked
-// as broken, so that its number does not join the next one. It is not cut off, and the file is not written anew: an
-// older mash writes without the lock, and what it added would be lost. The caller holds refusedMu.
-func appendSeqLine(p, line string) (err error) {
 	f, err := openSeqList(p)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}()
-	if err := lockSeqList(f); err != nil { // before the read
-		return err
+	_, werr := fmt.Fprintf(f, "%d\n", seq)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
 	}
-	// The list may have been replaced during the wait: a line added to the old file would be lost.
-	if err := sameSeqList(f, p); err != nil {
-		return err
-	}
-	old, err := io.ReadAll(f)
-	if err != nil {
-		return err
-	}
-	if len(old) > 0 && old[len(old)-1] != '\n' {
-		if bytes.IndexByte(old, '\n') < 0 && bytes.HasPrefix(old, []byte(refusedSeqsHeader)) {
-			line = "\n" + line // the header alone
-		} else {
-			line = brokenMark + "\n" + line
-		}
-	}
-	n, err := writeSeqLine(f, []byte(line))
-	if err == nil && n < len(line) {
-		err = io.ErrShortWrite
-	}
-	return err
+	return werr
 }
+
+// openSeqList opens a sequence list to append to it; a var so a test can make the write fail.
+var openSeqList = func(p string) (*os.File, error) { return os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600) }
 
 // deliveredEarlier reports whether serve recorded this unverified message as delivered, under accept_unverified, before:
 // a redelivery (its ack was lost, or serve restarted with the setting off) keeps that verdict and is not refused now,
