@@ -53,5 +53,7 @@ jobs:
           mv mash-linux-amd64 mash
           mv mashctl-linux-amd64 mashctl
           chmod 755 mash mashctl
+      # E2E_TIMEOUT: the tests' own limit, above run.sh's default of 75m and below the job's 100 minutes, which also
+      # cover the download and the build.
       - name: The policy end-to-end suite
-        run: E2E_WORK="$RUNNER_TEMP/e2e" E2E_OLD_BIN="$RUNNER_TEMP/old" scripts/policye2e/run.sh all
+        run: E2E_TIMEOUT=85m E2E_WORK="$RUNNER_TEMP/e2e" E2E_OLD_BIN="$RUNNER_TEMP/old" scripts/policye2e/run.sh all

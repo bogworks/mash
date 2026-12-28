@@ -75,8 +75,8 @@ func wantRepairJSON(t *testing.T, what, out, keyFile, again string) {
 // run fails (exit 1, no "applied:" line, --json never reads "applied"), a rerun with the same key fails the same way,
 // and with the real key back a rerun repairs it and every endpoint connects after a server restart. The refusal of
 // policy apply and of endpoint create gives that repair.
-// A last run gets the wrong-key record to the server (an operator.jwt that declares both keys), which --json must
-// call partial. Repairing that case is not covered: it does not work yet (issue #2805).
+// A last run gets the wrong-key record to the server (an operator.jwt that declares both keys): the server refuses it
+// and keeps the earlier record, and --json must call the run partial. No repair after that run is covered here.
 func TestE2EMisSignedWrite(t *testing.T) {
 	record(t)
 	d := newDeployment(t, "miswrite", t.Cleanup)
@@ -228,8 +228,7 @@ func TestE2EMisSignedWrite(t *testing.T) {
 
 	// 5. past the issuer check: the wrong key again, with an operator.jwt signed by it that also declares the real
 	// operator key, so mashctl accepts both the record it fetches and the one it signs. The servers trust only the real
-	// key. Last, because the repair half is missing: the servers store the rejected record, and apply with the real key
-	// back then refuses (issue #2805).
+	// key. Last, because it leaves a generation pending.
 	if err := os.Rename(opKey, aside); err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +289,7 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	step(t, "operator.jwt now names both keys, so the wrong-key record passes mashctl's own issuer check")
+	held := accountToken()
 	pushed := d.policyCtl(ctx, nil, "apply", file1)
 	low := strings.ToLower(flat(pushed.Out))
 	if pushed.RC != 1 || appliedLine(pushed.Out) {
@@ -300,9 +300,9 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	if strings.Contains(low, "not an accepted issuer") || !strings.Contains(low, pending) {
 		t.Errorf("push of a wrong-key record: want %q, not mashctl's own refusal; output:\n%s", pending, pushed.Out)
 	}
-	// the push reached the server: the record it stores is the one signed by the wrong key
-	if got, err := jwt.DecodeAccountClaims(accountToken()); err != nil || got.Issuer != wrongPub {
-		t.Errorf("after the rejected push: the stored account JWT is not signed by the wrong key (%v)", err)
+	// the server stores nothing of an update whose issuer it does not trust: it still holds the record from before
+	if got := accountToken(); got != held {
+		t.Errorf("after the rejected push: the stored account JWT changed (%d bytes before, %d after)", len(held), len(got))
 	}
 	d.wantShown(ctx, t, 2, 3) // generation 3 stays pending (ADR 0205)
 	// the same push again with --json: the answer says partial and pending too (AT-024; the reason is issue #3351)
