@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
-	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
@@ -60,7 +59,7 @@ func (s *Sources) Check(c Credential, addr sap.Address) error {
 	switch {
 	case uc.Name != addr.String():
 		return fmt.Errorf("it names %s, not %s", config.Clean(uc.Name), addr)
-	case !nkeys.IsValidPublicUserKey(uc.Subject):
+	case !store.UserKey(uc.Subject):
 		return errors.New("it is of no user key")
 	case account != s.Account:
 		return errors.New("it is of another account")
