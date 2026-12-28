@@ -31,7 +31,7 @@ func runUntilStuck(t *testing.T, sp *spool.Spool, stateDir string, fault func(*f
 		t.Fatal(err)
 	}
 	if sp != nil {
-		if err := ep.SetSpool(*sp, ""); err != nil {
+		if err := ep.Delivery().SetSpool(*sp, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -129,8 +129,8 @@ func TestNameRuleSendDoesNotPrefetchARefusedRecord(t *testing.T) {
 	r := ruleOf(t, "instance:bad")
 	var read []string
 	hook := func(key string) error { read = append(read, key); return nil }
-	fetchRecordHook.Store(&hook)
-	defer fetchRecordHook.Store(nil)
+	fetchRecordFn.Store(&hook)
+	defer fetchRecordFn.Store(nil)
 	a, err := OpenClientWith(context.Background(), f.cfgRule("a", r), ClientOptions{Records: []string{tdot("bad")}})
 	if err != nil {
 		t.Fatal(err)

@@ -128,7 +128,7 @@ func TestGoldenSpoolBatchDedupeAckAndWaking(t *testing.T) {
 	}
 	// A hook drains 5: settleHeld double-acks it with the newest handle, forgets it, and drops the count.
 	gDrain(t, sp, 5)
-	e.holding().SettleHeld(nil, h)
+	e.Delivery().SettleHeld(nil, h)
 	if fresh.dacks != 1 || m5.dacks != 0 || gHeldHas(h, 5) || !gHeldHas(h, 6) || h.Bytes != 3 {
 		t.Fatalf("after drain: dacks fresh=%d old=%d held5=%v held6=%v bytes=%d", fresh.dacks, m5.dacks, gHeldHas(h, 5), gHeldHas(h, 6), h.Bytes)
 	}
@@ -158,7 +158,7 @@ func TestGoldenHealHeld(t *testing.T) {
 	if err := os.Remove(filepath.Join(sp.Dir, "4.json")); err != nil {
 		t.Fatal(err)
 	}
-	e.holding().HealHeld(h)
+	e.Delivery().HealHeld(h)
 	if got := gFiles(t, sp.Dir); !reflect.DeepEqual(got, []string{".lock", "4.json"}) {
 		t.Fatalf("after heal %v", got)
 	}

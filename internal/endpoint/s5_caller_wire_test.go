@@ -26,8 +26,8 @@ func init() { newS5Caller = newS5Main }
 // s5On is the S5 switch-on: the verify step of internal/sapsdk/discovery, the secret presence reply subject, and the
 // directory check in the recipient discovery of prompt. The endpoint package cannot import that package (0.5.x
 // commands do not link it), so a test hands it in.
-func s5On() *s5Hooks {
-	return &s5Hooks{
+func s5On() *s5Checks {
+	return &s5Checks{
 		verify: func(reg registration, d *dirView) (string, bool) {
 			return discovery.Verify(discovery.Registration{Subject: reg.Subject, Metadata: reg.Metadata},
 				discovery.Directory{HasRecord: d.hasRec, User: d.rec.User, Owner: d.rec.Owner, Account: d.rec.Account})
@@ -38,7 +38,7 @@ func s5On() *s5Hooks {
 
 // setS5Hook sets the switch for the test and restores what it was when the test ends. The switch is atomic, so a poller
 // left over from an earlier test can read it while this one stores it.
-func setS5Hook(t *testing.T, h *s5Hooks) {
+func setS5Hook(t *testing.T, h *s5Checks) {
 	t.Helper()
 	prev := s5Switch.Swap(h)
 	t.Cleanup(func() { s5Switch.Store(prev) })

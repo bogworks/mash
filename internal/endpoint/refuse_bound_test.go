@@ -22,8 +22,8 @@ func TestUnknownSignerLookupIsCachedForAPollInterval(t *testing.T) {
 	xid := identity(t, xcreds)
 	var lookups atomic.Int64
 	h := func(string) error { lookups.Add(1); return nil }
-	fetchRecordHook.Store(&h)
-	t.Cleanup(func() { fetchRecordHook.Store(nil) })
+	fetchRecordFn.Store(&h)
+	t.Cleanup(func() { fetchRecordFn.Store(nil) })
 	for i := 0; i < 50; i++ {
 		hdr, _ := xid.Sign(subj, []byte("flood"), tkey("b"), time.Now(), "")
 		_, trust, _, ok := a.classify(subj, []string{hdr.Encode()}, []byte("flood"), time.Now())

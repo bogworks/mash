@@ -66,7 +66,7 @@ type relayTracker struct {
 	path        string
 	instance    func() string
 	logf        func(format string, args ...any)
-	wake        chan struct{} // size 1: a non-blocking nudge to the worker
+	nudge       chan struct{} // size 1: a non-blocking nudge to the worker
 	quit, done  chan struct{}
 	writeFn     func(path string, v any) error // writeJSONAtomic unless a test replaces it
 	stopTimeout time.Duration                  // relayStopWait unless a test replaces it
@@ -180,29 +180,29 @@ func (t *relayTracker) persistTo(path string, instance func() string, logf func(
 		return // already running
 	}
 	t.path, t.instance, t.logf = path, instance, logf
-	t.wake = make(chan struct{}, 1)
+	t.nudge = make(chan struct{}, 1)
 	t.quit = make(chan struct{})
 	t.done = make(chan struct{})
-	go t.worker(t.wake, t.quit, t.done)
+	go t.worker(t.nudge, t.quit, t.done)
 }
 
 // changed marks the counters dirty and wakes the worker. It never blocks and never does I/O.
 func (t *relayTracker) changed() {
 	t.pmu.Lock()
-	wake := t.wake
+	nudge := t.nudge
 	t.pmu.Unlock()
-	if wake == nil {
+	if nudge == nil {
 		return
 	}
 	t.dirty.Store(true)
 	select {
-	case wake <- struct{}{}:
+	case nudge <- struct{}{}:
 	default:
 	}
 }
 
 // worker writes the counters at most once per relayFlushEvery, and once more when told to quit.
-func (t *relayTracker) worker(wake, quit <-chan struct{}, done chan<- struct{}) {
+func (t *relayTracker) worker(nudge, quit <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	defer func() { _ = recover() }()
 	var last time.Time
@@ -218,7 +218,7 @@ func (t *relayTracker) worker(wake, quit <-chan struct{}, done chan<- struct{}) 
 		case <-quit:
 			flush()
 			return
-		case <-wake:
+		case <-nudge:
 		}
 		if wait := relayFlushEvery - time.Since(last); wait > 0 {
 			timer := time.NewTimer(wait)
@@ -243,7 +243,7 @@ func (t *relayTracker) stop() {
 	}
 	t.pmu.Lock()
 	quit, done, logf := t.quit, t.done, t.logf
-	t.wake, t.quit, t.done = nil, nil, nil
+	t.nudge, t.quit, t.done = nil, nil, nil
 	t.pmu.Unlock()
 	if quit == nil {
 		return

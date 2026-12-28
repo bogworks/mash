@@ -59,7 +59,7 @@ func (e *Endpoint) pollDirectory(ctx context.Context, every time.Duration) {
 // is the directory's key for the address in the prompt subject. The address comes from the subject alone; metadata
 // owner is not a filter (an SDK host registers under another token) and never names the address.
 func (e *Endpoint) applyPresence(m *nats.Msg) (counted int) {
-	if h := e.s5Hook(); h != nil {
+	if h := e.s5Current(); h != nil {
 		return e.applyPresenceS5(h, m)
 	}
 	var info struct {
@@ -299,8 +299,8 @@ type rereadKey struct {
 	prev uint64
 }
 
-// rereadHook, set only by tests, runs after the refused keys were read again and before they are installed.
-var rereadHook atomic.Pointer[func()]
+// rereadFn, set only by tests, runs after the refused keys were read again and before they are installed.
+var rereadFn atomic.Pointer[func()]
 
 // installLoaded installs a full load whose listing saw a stream created at listed, and whose confirm read, made after
 // the records were fetched, returned st. A stream created at another time than the listing saw was recreated during
@@ -345,7 +345,7 @@ func (e *Endpoint) installLoad(ctx context.Context, load uint64, got map[string]
 			reread[key] = rereadKey{r: fresh[i], prev: prevs[key]}
 		}
 	}
-	if hp := rereadHook.Load(); hp != nil {
+	if hp := rereadFn.Load(); hp != nil {
 		(*hp)()
 	}
 	e.mu.Lock()
@@ -412,7 +412,7 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	if !storedmsg.Name(key) {
 		return fmt.Errorf("directory: newest message has no usable key")
 	}
-	if hp := fetchRecordHook.Load(); hp != nil { // tests: a read that fails before it is made, as in fetchRecord
+	if hp := fetchRecordFn.Load(); hp != nil { // tests: a read that fails before it is made, as in fetchRecord
 		if err := (*hp)(key); err != nil {
 			return err
 		}

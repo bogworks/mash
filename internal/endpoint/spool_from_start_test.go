@@ -19,10 +19,10 @@ func (f *fixture) runSpooledFromStart(t *testing.T, name string) (*Endpoint, *ev
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep.NoChannel()
-	ep.SpoolFromStart()
+	ep.Delivery().NoChannel()
+	ep.Delivery().SpoolFromStart()
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	ev := &events{}
@@ -116,7 +116,7 @@ func TestSpoolFromStartWithoutSpoolHoldsMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.NoChannel() // no SetSpool
+	a.Delivery().NoChannel() // no SetSpool
 	ev := &events{}
 	done := make(chan struct{})
 	go func() { _ = a.Run(ctx, ev.deliver); close(done) }()

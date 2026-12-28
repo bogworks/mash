@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/sap"
-	"github.com/bogworks/mash/internal/spool"
 )
 
 // Who refused mail says it is from, and which refusals the session has been told of (ADR 0319). Both are files of
@@ -217,7 +217,7 @@ func (e *Endpoint) markOldRefusalsTold(ctx context.Context) {
 		return
 	}
 	// The hook reads and writes the record under the spool lock: what it recorded meanwhile stays.
-	unlock, err := spool.Spool{Dir: dir}.LockContext(ctx)
+	unlock, err := delivery.LockSpool(ctx, dir)
 	if err != nil {
 		e.log.Printf("mash: recording old refused mail as told: %v", err)
 		return

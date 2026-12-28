@@ -109,8 +109,8 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 	return from, trust, h, ok
 }
 
-// lookedUpHook, set only by tests, runs after classifyRead looked a sender up and before it goes on.
-var lookedUpHook atomic.Pointer[func()]
+// lookedUpFn, set only by tests, runs after classifyRead looked a sender up and before it goes on.
+var lookedUpFn atomic.Pointer[func()]
 
 // classifyRead is classify. unread is why the sender's record could not be read: unknown-signer is then no verdict.
 func (e *Endpoint) classifyRead(subject string, values []string, data []byte, storedAt time.Time) (from string, trust sap.Trust, h sap.SenderHeader, ok bool, unread error) {
@@ -132,7 +132,7 @@ func (e *Endpoint) classifyRead(subject string, values []string, data []byte, st
 		// What the look-up found counts, also when a load drops it again. With nothing found the cache is asked again: a
 		// load may have installed the sender meanwhile.
 		_, name, unread = e.reloadSender(h)
-		if hp := lookedUpHook.Load(); hp != nil {
+		if hp := lookedUpFn.Load(); hp != nil {
 			(*hp)()
 		}
 		if name == "" {
@@ -679,8 +679,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 	settle := time.Duration(e.cfg.SettleMS) * time.Millisecond
 	seen := newSeenSet(e.dupWindow()) // signed mail already shown, see seenSet
 	seen.ackFloors = ackFloors
-	d := e.holding()
-	h := &delivery.Held{Msgs: map[msgref.Ref]delivery.Pending{}, At: map[msgref.Ref]time.Time{}, Rung: map[msgref.Ref]bool{}, Fails: map[msgref.Ref]int{}, Seen: seen}
+	d := e.Delivery()
 	tick := time.NewTicker(delivery.SpoolCheck)
 	defer tick.Stop()
 	// The spool lock waits of this loop follow serve's context and end with quit too: stop joins this loop.
@@ -693,7 +692,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 		case <-lctx.Done():
 		}
 	}()
-	h.Ctx = lctx
+	h := delivery.NewHeld(lctx, seen)
 	for {
 		var batch []delivery.Pending
 		select {
@@ -703,8 +702,8 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 		case <-tick.C:
 			d.SettleHeld(deliver, h)
 			continue
-		case req := <-e.delivery.SpoolReq:
-			e.bindSpool(req)
+		case req := <-d.BindRequests():
+			d.ServeBind(req)
 			continue
 		case p := <-queue:
 			batch = append(batch, p)
@@ -751,9 +750,7 @@ func (e *Endpoint) dedupe(batch []delivery.Pending, seen *seenSet, h *delivery.H
 	inBatch := newSeenSet(e.dupWindow())
 	at := map[msgref.Ref]int{} // where in show each message is
 	for _, p := range batch {
-		if hp, ok := h.Msgs[refOf(p.Mail)]; ok {
-			hp.Msg, hp.Wire = p.Msg, p.Wire
-			h.Msgs[refOf(p.Mail)] = hp
+		if h.Redelivered(p) {
 			e.decided(p)
 			continue
 		}

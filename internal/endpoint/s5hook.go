@@ -27,8 +27,8 @@ import (
 // registration vouches for and whether it is verified.
 type VerifyFunc func(subject string, metadata map[string]string, hasRecord bool, user, owner, account string) (name string, ok bool)
 
-// s5Hooks is the S5 switch-on.
-type s5Hooks struct {
+// s5Checks is the S5 switch-on.
+type s5Checks struct {
 	// verify is the one verify step: it returns the address name the registration vouches for and whether it is
 	// verified against the directory's view.
 	verify func(reg registration, d *dirView) (name string, ok bool)
@@ -38,14 +38,14 @@ type s5Hooks struct {
 }
 
 // s5Switch replaces the checks of every endpoint while it is set. Only the tests of this package set it.
-var s5Switch atomic.Pointer[s5Hooks]
+var s5Switch atomic.Pointer[s5Checks]
 
-// newS5Hooks is the checks with verify as their step; nil for none.
-func newS5Hooks(verify VerifyFunc) *s5Hooks {
+// newS5Checks is the checks with verify as their step; nil for none.
+func newS5Checks(verify VerifyFunc) *s5Checks {
 	if verify == nil {
 		return nil
 	}
-	return &s5Hooks{
+	return &s5Checks{
 		verify: func(reg registration, d *dirView) (string, bool) {
 			return verify(reg.Subject, reg.Metadata, d.hasRec, d.rec.User, d.rec.Owner, d.rec.Account)
 		},
@@ -54,10 +54,10 @@ func newS5Hooks(verify VerifyFunc) *s5Hooks {
 }
 
 // VerifiesDiscovery reports whether this endpoint has the S5 checks on.
-func (e *Endpoint) VerifiesDiscovery() bool { return e.s5Hook() != nil }
+func (e *Endpoint) VerifiesDiscovery() bool { return e.s5Current() != nil }
 
-// s5Hook is this endpoint's checks, nil for none; the caller keeps the value it got.
-func (e *Endpoint) s5Hook() *s5Hooks {
+// s5Current is this endpoint's checks, nil for none; the caller keeps the value it got.
+func (e *Endpoint) s5Current() *s5Checks {
 	if h := s5Switch.Load(); h != nil {
 		return h
 	}
@@ -119,7 +119,7 @@ func (e *Endpoint) viewOfLocked(reg registration) *dirView {
 // the write lock is taken only to record a verified registration, and then the record is read again: the user key,
 // owner and account the step saw must be unchanged, so if the name's record was replaced, or removed, or its owner or
 // account changed while the step ran, the registration is not recorded and counts as not verified.
-func (e *Endpoint) applyPresenceS5(h *s5Hooks, m *nats.Msg) (counted int) {
+func (e *Endpoint) applyPresenceS5(h *s5Checks, m *nats.Msg) (counted int) {
 	regs := parseAnswer(m.Data)
 	views := make([]*dirView, len(regs))
 	e.mu.RLock()
@@ -161,7 +161,7 @@ func sameVerifiedFields(a, b store.Record) bool {
 // an answer whose registration at want fails verification. A registration at any other subject is another endpoint's
 // and not this discovery's business: it is neither verified nor counted (a one-shot client holds only its own record
 // and the target's). An accepted answer's record is read again under the lock, as in applyPresenceS5. An invalid answer never ends the discovery.
-func (e *Endpoint) judgeAnswerS5(h *s5Hooks, data []byte, want string) (vouched bool) {
+func (e *Endpoint) judgeAnswerS5(h *s5Checks, data []byte, want string) (vouched bool) {
 	failed := false
 	for _, reg := range parseAnswer(data) {
 		if reg.Subject != want {
@@ -191,7 +191,7 @@ func (e *Endpoint) judgeAnswerS5(h *s5Hooks, data []byte, want string) (vouched 
 
 // discoverRecipientS5 is the recipient discovery of prompt with the S5 checks: the recipient's directory record is
 // read when this endpoint does not hold it, and an answer is accepted only when the verify step accepts it.
-func (e *Endpoint) discoverRecipientS5(ctx context.Context, h *s5Hooks, arg string) (string, error) {
+func (e *Endpoint) discoverRecipientS5(ctx context.Context, h *s5Checks, arg string) (string, error) {
 	a, err := parseRecipient(arg)
 	if err != nil {
 		return "", err
@@ -220,7 +220,7 @@ func (e *Endpoint) ensureRecord(ctx context.Context, key string) {
 // discoverSubjectS5 sends one discovery request and returns want when an answer carries a verified registration at
 // that prompt subject. On a valid answer the caller is not kept waiting: the rest of the window is read in the
 // background, so a late invalid answer is still counted.
-func (e *Endpoint) discoverSubjectS5(ctx context.Context, h *s5Hooks, want, name string) (string, error) {
+func (e *Endpoint) discoverSubjectS5(ctx context.Context, h *s5Checks, want, name string) (string, error) {
 	inbox := secretInbox(e.nc)
 	sub, err := e.nc.SubscribeSync(inbox)
 	if err != nil {

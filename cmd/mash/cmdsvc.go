@@ -614,7 +614,7 @@ func (s *mcpSvc) readAck(raw json.RawMessage) {
 		return
 	}
 	if ep, err := s.state.Load().usable(s.name); err == nil {
-		ep.MarkRead(endpoint.MsgRef{Seq: uint64(a.Number)})
+		ep.Delivery().MarkRead(endpoint.MsgRef{Seq: uint64(a.Number)})
 	}
 }
 

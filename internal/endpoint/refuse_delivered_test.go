@@ -181,7 +181,7 @@ func TestDeliveredRedeliveryNotRefusedAfterAcceptOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep1.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep1.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ep1.bindRefusals(ctx); err != nil {

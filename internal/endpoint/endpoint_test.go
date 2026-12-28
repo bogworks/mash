@@ -1153,8 +1153,8 @@ func TestOpenRechecksTheDirectoryAfterTakingTheLease(t *testing.T) {
 	f := newFixture(t, "a")
 	js, _ := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
 	dir, _ := js.KeyValue(context.Background(), store.DirectoryBucket)
-	afterLeaseHook = func() { _ = dir.Purge(context.Background(), tkey("a")) }
-	t.Cleanup(func() { afterLeaseHook = nil })
+	afterLeaseFn = func() { _ = dir.Purge(context.Background(), tkey("a")) }
+	t.Cleanup(func() { afterLeaseFn = nil })
 	if _, err := Open(context.Background(), f.cfg("a")); !errors.Is(err, ErrDeprovisioned) {
 		t.Fatalf("Open racing the directory purge: %v, want ErrDeprovisioned", err)
 	}

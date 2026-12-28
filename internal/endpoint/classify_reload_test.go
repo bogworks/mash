@@ -38,19 +38,19 @@ func TestClassifySenderInstalledByALoad(t *testing.T) {
 			if c.newer == "" {
 				h := func(key string) error {
 					if key == tkey("b") {
-						fetchRecordHook.Store(nil) // the load reads records too
+						fetchRecordFn.Store(nil) // the load reads records too
 						load()
 					}
 					return nil
 				}
-				fetchRecordHook.Store(&h)
-				t.Cleanup(func() { fetchRecordHook.Store(nil) })
+				fetchRecordFn.Store(&h)
+				t.Cleanup(func() { fetchRecordFn.Store(nil) })
 			} else {
 				setAfterFetchHook(t, func(key string) {
 					if key != tkey("b") {
 						return
 					}
-					afterFetchRecordHook.Store(nil)
+					afterFetchRecordFn.Store(nil)
 					if c.newer == "same key" { // a newer revision of the same key
 						role := "newer"
 						if _, err := f.adm.SetMeta(ctx, taddr("b"), admin.MetaUpdate{Role: &role}); err != nil {
@@ -86,8 +86,8 @@ func TestClassifySenderDroppedByAnOlderLoad(t *testing.T) {
 	}
 	held := newHeldAt(t)
 	hold := held.pass
-	rereadHook.Store(&hold)
-	t.Cleanup(func() { rereadHook.Store(nil) })
+	rereadFn.Store(&hold)
+	t.Cleanup(func() { rereadFn.Store(nil) })
 	full := held.start(t, func() error { return a.loadDirectory(ctx) }) // it has listed, without c
 	f.add(t, "c")
 	install := func() {
@@ -99,8 +99,8 @@ func TestClassifySenderDroppedByAnOlderLoad(t *testing.T) {
 			t.Error("test setup: the older load did not drop c")
 		}
 	}
-	lookedUpHook.Store(&install)
-	t.Cleanup(func() { lookedUpHook.Store(nil) })
+	lookedUpFn.Store(&install)
+	t.Cleanup(func() { lookedUpFn.Store(nil) })
 	subj, body := taddr("a").MailSubject(), []byte("hello")
 	h, err := identity(t, f.creds["c"]).Sign(subj, body, tkey("c"), time.Now(), "")
 	if err != nil {

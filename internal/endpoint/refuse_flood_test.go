@@ -60,7 +60,7 @@ func TestRefusedRedeliveryNotDeliveredAfterAcceptOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep1.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep1.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ep1.recordRefusal(1); err != nil { // refused, the ack lost
@@ -85,7 +85,7 @@ func TestRefusedRedeliveryNotDeliveredAfterAcceptOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep2.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep2.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	ev := &events{}
@@ -123,7 +123,7 @@ func TestRefusedRedeliveryNotDeliveredWithoutSetSpool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep1.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep1.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ep1.recordRefusal(1); err != nil { // refused, the ack lost
@@ -231,7 +231,7 @@ func TestRefusedRedeliveryRepairsCountThroughConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep1.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep1.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ep1.recordRefusal(1); err != nil {

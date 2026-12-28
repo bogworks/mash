@@ -8,11 +8,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// SetConnectionHook sets f to be called with an authorization failure of this connection (the credentials were
+// SetConnectionCallback sets f to be called with an authorization failure of this connection (the credentials were
 // revoked or reissued), and with nil each time it connects again.
-func (e *Endpoint) SetConnectionHook(f func(error)) {
-	if e.connHook != nil {
-		e.connHook.Store(&f)
+func (e *Endpoint) SetConnectionCallback(f func(error)) {
+	if e.connFn != nil {
+		e.connFn.Store(&f)
 	}
 }
 

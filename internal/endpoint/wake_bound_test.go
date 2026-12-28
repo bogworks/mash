@@ -306,7 +306,7 @@ func TestStreamHeadroomIsCached(t *testing.T) {
 	calls := fakeStreamBytes(t, 1, 100, nil)
 	e := &Endpoint{}
 	for i := 0; i < 50; i++ {
-		if !e.holding().StreamHasHeadroom(context.Background()) {
+		if !e.Delivery().StreamHasHeadroom(context.Background()) {
 			t.Fatal("no headroom at 1% of the limit")
 		}
 	}

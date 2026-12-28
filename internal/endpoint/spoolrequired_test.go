@@ -52,18 +52,18 @@ func TestSpoolRequiredHoldsWithoutASpoolAndBindsLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := &reports{}
-	ep.NoChannel()
-	ep.ReportSpoolFaults(rep.add)
+	ep.Delivery().NoChannel()
+	ep.Delivery().ReportSpoolFaults(rep.add)
 	dir := t.TempDir() + "/spool"
 	if err := os.WriteFile(dir, nil, 0o600); err != nil { // a file where the spool directory goes
 		t.Fatal(err)
 	}
 	sp := spool.Spool{Dir: dir}
-	serr := ep.SetSpool(sp, "")
+	serr := ep.Delivery().SetSpool(sp, "")
 	if serr == nil {
 		t.Fatal("SetSpool succeeded on a file")
 	}
-	ep.NoteSpoolFault(serr)
+	ep.Delivery().NoteSpoolFault(serr)
 	ev := &events{}
 	done := make(chan struct{})
 	go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()
@@ -79,17 +79,17 @@ func TestSpoolRequiredHoldsWithoutASpoolAndBindsLater(t *testing.T) {
 	if r := rep.all(); len(r) != 1 || !strings.Contains(r[0], "held unacked in the inbox because the spool is failing") || !strings.Contains(r[0], "inbox and read tools") {
 		t.Fatalf("reports %q", r)
 	}
-	if l, ok := ep.SpoolFaultLine(); !ok || !strings.Contains(l, "delivered once the spool recovers") {
+	if l, ok := ep.Delivery().SpoolFaultLine(); !ok || !strings.Contains(l, "delivered once the spool recovers") {
 		t.Fatalf("status line %q, %v", l, ok)
 	}
 	// Recovery: the file goes, the spool binds.
 	if err := os.Rename(dir, dir+".was"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.BindSpool(ctx, sp, "", true); err != nil {
+	if err := ep.Delivery().BindSpool(ctx, sp, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := ep.SpoolFaultLine(); ok {
+	if _, ok := ep.Delivery().SpoolFaultLine(); ok {
 		t.Fatal("the line stands after the spool bound")
 	}
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
@@ -125,14 +125,14 @@ func TestSpoolRequiredHoldsMidSessionWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := &reports{}
-	ep.NoChannel()
-	ep.ReportSpoolFaults(rep.add)
+	ep.Delivery().NoChannel()
+	ep.Delivery().ReportSpoolFaults(rep.add)
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
-	ep.SpoolFromStart()
-	if _, ok := ep.SpoolFaultLine(); ok {
+	ep.Delivery().SpoolFromStart()
+	if _, ok := ep.Delivery().SpoolFaultLine(); ok {
 		t.Fatal("a line before any failure")
 	}
 	ev := &events{}
@@ -155,7 +155,7 @@ func TestSpoolRequiredHoldsMidSessionWriteFailure(t *testing.T) {
 	if n := unread(t, ep); n != 1 {
 		t.Fatalf("unread %d, want 1: held unacked", n)
 	}
-	if l, ok := ep.SpoolFaultLine(); !ok || !strings.Contains(l, "spool is failing") {
+	if l, ok := ep.Delivery().SpoolFaultLine(); !ok || !strings.Contains(l, "spool is failing") {
 		t.Fatalf("status line %q, %v", l, ok)
 	}
 	if len(rep.all()) != 1 {
@@ -165,7 +165,7 @@ func TestSpoolRequiredHoldsMidSessionWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, "spooled after recovery", func() bool { return len(waiting(t, sp)) == 1 })
-	until(t, "the line clears", func() bool { _, ok := ep.SpoolFaultLine(); return !ok })
+	until(t, "the line clears", func() bool { _, ok := ep.Delivery().SpoolFaultLine(); return !ok })
 	w := waiting(t, sp)
 	if err := sp.Drained(spool.Ref{Seq: w[0].Seq}); err != nil {
 		t.Fatal(err)

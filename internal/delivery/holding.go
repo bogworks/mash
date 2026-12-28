@@ -37,6 +37,11 @@ type HoldCore interface {
 	HasInbox() bool
 	ReadWaiting(context.Context) (InboxWaiting, error)
 	StreamBytes(context.Context) (bytes, max uint64, err error)
+	// BindInbox ties the core's refusal records to the inbox stream as it is now, asked of the server, and returns the
+	// identity of that stream. SetSpoolContext calls it under the spool lock.
+	BindInbox(context.Context) (stream string, err error)
+	// ServeContext is the context of the run in progress (Background before one).
+	ServeContext() context.Context
 
 	Config() *config.Config
 	Logger() *log.Logger

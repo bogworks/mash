@@ -62,10 +62,10 @@ func TestListedStaysUnackedUntilRead(t *testing.T) {
 	if n := unread(t, a); n != 2 {
 		t.Fatalf("unread %d after a digest, want 2 (listed is not seen)", n)
 	}
-	if a.MarkRead(MsgRef{Seq: seqs[1] + 100}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: seqs[1] + 100}) {
 		t.Fatal("MarkRead drained a message that is not held")
 	}
-	if !a.MarkRead(MsgRef{Seq: seqs[0]}) {
+	if !a.Delivery().MarkRead(MsgRef{Seq: seqs[0]}) {
 		t.Fatal("MarkRead did not drain a listed message")
 	}
 	until(t, "the read message is acked", func() bool { return unread(t, a) == 1 })
@@ -91,7 +91,7 @@ func TestReadOfAnUnlistedMessageStillDoesNotAckInTheNormalState(t *testing.T) {
 	}
 	sendQuestions(t, f, 1)
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
-	if a.MarkRead(MsgRef{Seq: waiting(t, sp)[0].Seq}) {
+	if a.Delivery().MarkRead(MsgRef{Seq: waiting(t, sp)[0].Seq}) {
 		t.Fatal("MarkRead drained an unlisted message in the normal state")
 	}
 }
@@ -198,9 +198,9 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ep.NoChannel()
-		ep.SpoolFromStart()
-		if err := ep.SetSpool(sp, ""); err != nil {
+		ep.Delivery().NoChannel()
+		ep.Delivery().SpoolFromStart()
+		if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 			t.Fatal(err)
 		}
 		ev := &events{}

@@ -18,7 +18,7 @@ import (
 // loop does.
 func (r *backlogRig) settle(d time.Duration) *backlogRig {
 	r.now = r.now.Add(d)
-	r.e.holding().SettleHeld(func(text string, meta map[string]string) error {
+	r.e.Delivery().SettleHeld(func(text string, meta map[string]string) error {
 		r.wakes = append(r.wakes, text)
 		return nil
 	}, r.h)
@@ -123,10 +123,10 @@ func TestBacklogDoesNotCountRefusedMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ep.SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
+	if err := ep.Delivery().SetSpool(spool.Spool{Dir: t.TempDir() + "/spool"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	ep.SpoolFromStart()
+	ep.Delivery().SpoolFromStart()
 	ev := &events{}
 	done := make(chan struct{})
 	go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()
@@ -166,8 +166,8 @@ func TestIdleWakeIsSpacedFromTheBacklogWake(t *testing.T) {
 	}
 	r.oldTask() // waiting mail that has waited long enough for the idle wake
 	r.settle(time.Second).want(1)
-	r.settle(r.e.holding().IdleWake()).want(1) // the backoff after one wake is double the idle wake
-	r.settle(r.e.holding().IdleWake()).want(2)
+	r.settle(r.e.Delivery().IdleWake()).want(1) // the backoff after one wake is double the idle wake
+	r.settle(r.e.Delivery().IdleWake()).want(2)
 	if strings.Contains(r.wakes[1], "waiting, the oldest") {
 		t.Fatalf("the second wake is the idle one: %q", r.wakes[1])
 	}
@@ -211,7 +211,7 @@ func TestBacklogHonoursTheProvenHooklessStop(t *testing.T) {
 	r := newBacklogRig(t, 3, 0)
 	r.addN(5, kind.Result, 0)
 	r.now = r.now.Add(delivery.WakeCooldown + time.Second)
-	r.e.holding().WakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, delivery.HooklessProven)
+	r.e.Delivery().WakeBacklog(func(string, map[string]string) error { r.wakes = append(r.wakes, "x"); return nil }, r.h, delivery.HooklessProven)
 	r.want(0)
 }
 

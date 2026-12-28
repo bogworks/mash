@@ -166,8 +166,8 @@ func TestFullLoadPassedByAOneMessageLoad(t *testing.T) {
 	f.purge(t, "b")
 	held := newHeldAt(t)
 	hook := held.pass
-	rereadHook.Store(&hook)
-	t.Cleanup(func() { rereadHook.Store(nil) })
+	rereadFn.Store(&hook)
+	t.Cleanup(func() { rereadFn.Store(nil) })
 	full := held.start(t, func() error { return a.loadDirectory(ctx) })
 	pollOneNew(t, f, a, "c")
 	held.release()
@@ -203,8 +203,8 @@ func TestFullLoadPassedEveryTimeGivesUp(t *testing.T) {
 		a.loadStarted++ // as a one-message load that began now and was installed
 		a.loadInstalled = a.loadStarted
 	}
-	rereadHook.Store(&hook)
-	t.Cleanup(func() { rereadHook.Store(nil) })
+	rereadFn.Store(&hook)
+	t.Cleanup(func() { rereadFn.Store(nil) })
 	if err := a.loadDirectory(ctx); !errors.Is(err, errDirectoryMoved) {
 		t.Errorf("%v, want errDirectoryMoved", err)
 	}

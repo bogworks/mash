@@ -364,8 +364,8 @@ func TestAnswerWholeLostWithTheConnection(t *testing.T) {
 			anew(t, q.a.nc, was)
 		})
 	}
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	q.proxy.swallow("LOSTPART")
 	err := q.a.Reply(q.id, "LOSTPART", true)
 	q.wantUnconfirmed(t, "")
@@ -464,8 +464,8 @@ func TestAnswerErrorEndLostSendsNoEmptyEnd(t *testing.T) {
 			anew(t, q.a.nc, was)
 		}
 	}
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	q.proxy.swallow("Nats-Service-Error")
 	err := q.a.Reply(q.id, "second", true)
 	if err == nil || err.Error() != noConfirmedEnd {
@@ -570,8 +570,8 @@ func TestAnswerTimeoutDuringTheFlush(t *testing.T) {
 	t.Cleanup(func() { answerFlushLimit = oldF })
 	q := ask(t)
 	hook := func() { time.Sleep(PromptTimeout) }
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	if err := q.a.Reply(q.id, "in time", true); err != nil {
 		t.Error(err)
 	}
@@ -601,8 +601,8 @@ func TestAnswerPromptErrorEndLostSendsNoEmptyEnd(t *testing.T) {
 			q.proxy.mu.Unlock()
 		})
 	}
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	q.proxy.swallow("LOSTPART")
 	if err := q.prompted(t, 20*time.Second, "LOSTPART"); err == nil {
 		t.Error("AnswerPrompt said nothing")

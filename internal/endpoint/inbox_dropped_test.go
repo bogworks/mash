@@ -220,7 +220,7 @@ func TestReadInboxAndWakeCountOlderDroppedMailOnce(t *testing.T) {
 	if r.State.Total != 251 || r.State.Waiting != 251 || r.NewUrgent != 1 || r.Partial {
 		t.Fatalf("total %d, waiting %d, urgent %d, partial %v: want 251, 251, 1, false", r.State.Total, r.State.Waiting, r.NewUrgent, r.Partial)
 	}
-	rd, ok := a.holding().WaitingNow(time.Now())
+	rd, ok := a.Delivery().WaitingNow(time.Now())
 	if !ok || rd.Waiting != r.State.Waiting || !rd.Dropped[2] {
 		t.Fatalf("wake reading %+v (ok %v), inbox count %d", rd, ok, r.State.Waiting)
 	}
@@ -321,7 +321,7 @@ func TestBacklogWakeDecidesOnTheInboxCountAndRecountsAfterAMinute(t *testing.T) 
 	var meta map[string]string
 	check := func(d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.holding().WakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, delivery.HooklessNone)
+		ep.Delivery().WakeBacklog(func(text string, m map[string]string) error { line, meta = text, m; return nil }, r.h, delivery.HooklessNone)
 	}
 	check(delivery.WakeCooldown) // starts the read in the background: this tick is skipped
 	if line != "" || !ep.delivery.WakeNoAt.IsZero() {
@@ -397,7 +397,7 @@ func connectedRig(t *testing.T, count, held int) (*backlogRig, func(deliver Deli
 	r.e = ep
 	return r, func(deliver Deliverer, d time.Duration) {
 		r.now = r.now.Add(d)
-		ep.holding().WakeBacklog(deliver, r.h, delivery.HooklessNone)
+		ep.Delivery().WakeBacklog(deliver, r.h, delivery.HooklessNone)
 	}
 }
 

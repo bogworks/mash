@@ -13,14 +13,14 @@ func TestTakeNameAfterAChangeOfKey(t *testing.T) {
 	f := newFixture(t, "a")
 	e := f.client(t, "a")
 	creds, user := f.e.Mint(t, taddr("a"))
-	afterLeaseHook = func() {
+	afterLeaseFn = func() {
 		if _, err := f.adm.SetUser(context.Background(), taddr("a"), f.e.Account, f.users["a"], user); err != nil {
 			t.Error(err)
 		}
 	}
-	t.Cleanup(func() { afterLeaseHook = nil })
+	t.Cleanup(func() { afterLeaseFn = nil })
 	err := e.TakeName(context.Background())
-	afterLeaseHook = nil
+	afterLeaseFn = nil
 	if !errors.Is(err, ErrCredsMismatch) || !errors.Is(err, natsauth.ErrOtherUser) {
 		t.Fatalf("TakeName with another key in the record: %v, want ErrCredsMismatch and ErrOtherUser", err)
 	}

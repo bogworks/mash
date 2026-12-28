@@ -91,12 +91,30 @@ type Held struct {
 	Seen       seenMarks          // the deliver loop's seen set: a dropped message is forgotten there, so its redelivery is shown
 }
 
+// NewHeld is an empty Held for a deliver loop: its spool lock waits follow ctx, and a dropped message is forgotten in
+// seen.
+func NewHeld(ctx context.Context, seen seenMarks) *Held {
+	return &Held{Ctx: ctx, Msgs: map[spool.Ref]Pending{}, At: map[spool.Ref]time.Time{}, Rung: map[spool.Ref]bool{}, Fails: map[spool.Ref]int{}, Seen: seen}
+}
+
+// Redelivered reports whether p is another delivery of a message held. If it is, the held message takes p's handle and
+// wire size, so the eventual ack and keep-alives use the newest delivery.
+func (h *Held) Redelivered(p Pending) bool {
+	hp, ok := h.Msgs[refOf(p.Mail)]
+	if !ok {
+		return false
+	}
+	hp.Msg, hp.Wire = p.Msg, p.Wire
+	h.Msgs[refOf(p.Mail)] = hp
+	return true
+}
+
 // SpoolTries is how many times a message is spooled before the channel delivers it instead.
 const SpoolTries = 3
 
 // HoldsWithoutSpool leaves batch in the inbox, unacked, and reports true when there is no spool and no channel.
 func (d Holding) HoldsWithoutSpool(batch []Pending) bool {
-	if !d.NoChannel || d.Spool != nil {
+	if !d.noChannel || d.Spool != nil {
 		return false
 	}
 	hold(batch)
@@ -176,7 +194,7 @@ func (d Holding) SpoolBatch(show []Pending, h *Held, seen seenMarks) []Pending {
 		}
 		seen.Mark(p)
 	}
-	if len(fallback) > 0 && (d.NoChannel || (d.FromStart && !d.Spool.HookedSince(d.Since)) || d.Hl.State(time.Time{}) != HooklessNone) {
+	if len(fallback) > 0 && (d.noChannel || (d.FromStart && !d.Spool.HookedSince(d.Since)) || d.Hl.State(time.Time{}) != HooklessNone) {
 		// The channel would ack what no hook has shown; before a hook, Claude drops channel events too. And when the
 		// last HooklessWakes wakes started no turn, a wake is not landing, so a channel write is not proof of delivery
 		// (issue #40): hold it, unacked, until a hook or the read tool shows it.

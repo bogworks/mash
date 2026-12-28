@@ -50,7 +50,7 @@ func (f *fixture) runSpooledWith(t *testing.T, name string, deliver Deliverer, l
 		ep.log = log.New(logw, "", 0)
 	}
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-	if err := ep.SetSpool(sp, ""); err != nil {
+	if err := ep.Delivery().SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -87,12 +87,12 @@ func TestAckKeepsTheTombstoneUntilConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &ackFake{fail: true}
-	e.holding().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
+	e.Delivery().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
 	if !sp.IsDrained(spool.Ref{Seq: 7}) {
 		t.Fatalf("tombstone removed though the ack was not confirmed (acks=%d doubles=%d)", m.acks, m.doubles)
 	}
 	m.fail = false
-	e.holding().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
+	e.Delivery().Ack(delivery.Pending{Mail: render.Mail{Seq: 7}, Msg: m})
 	if sp.IsDrained(spool.Ref{Seq: 7}) {
 		t.Fatal("tombstone kept after a confirmed ack")
 	}
@@ -350,7 +350,7 @@ func TestHookUnwritableSpoolFallsBackToTheChannel(t *testing.T) {
 	if n := strings.Count(lb.String(), "spool #"); n != 1 {
 		t.Fatalf("%d spool-failure lines, want 1:\n%s", n, lb.String())
 	}
-	if l, ok := a.SpoolFaultLine(); ok { // MASH_SPOOL_REQUIRED is off: the failure is routed around, with no status line
+	if l, ok := a.Delivery().SpoolFaultLine(); ok { // MASH_SPOOL_REQUIRED is off: the failure is routed around, with no status line
 		t.Fatalf("status line %q with the setting off", l)
 	}
 }

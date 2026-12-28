@@ -68,7 +68,7 @@ func TestSpoolWriteFailureRetriesThenFallsBackOrHolds(t *testing.T) {
 		t.Run(fmt.Sprint("noChannel=", noChannel), func(t *testing.T) {
 			e, sp := gEndpoint(t)
 			if noChannel {
-				e.NoChannel()
+				e.Delivery().NoChannel()
 			}
 			blockFile(t, sp, "5.json")
 			var log []string
@@ -77,7 +77,7 @@ func TestSpoolWriteFailureRetriesThenFallsBackOrHolds(t *testing.T) {
 			h.Seen = seen
 			p := dispPending(5, &log)
 			redeliver := func() {
-				if show := e.holding().AckShownBefore(e.dedupe([]delivery.Pending{p}, seen, h)); len(show) > 0 {
+				if show := e.Delivery().AckShownBefore(e.dedupe([]delivery.Pending{p}, seen, h)); len(show) > 0 {
 					e.spoolBatch(deliver, show, h, seen)
 				}
 			}
@@ -128,11 +128,11 @@ func TestFailedWakeIsRetried(t *testing.T) {
 		}
 		return nil
 	}
-	e.holding().SettleHeld(deliver, h)
+	e.Delivery().SettleHeld(deliver, h)
 	if calls != 1 || len(h.Rung) != 0 || h.Wakes != 0 || !h.WakeAt.IsZero() || !e.delivery.LastWake.IsZero() {
 		t.Fatalf("after the failed wake: calls %d, rung %v, wakes %d", calls, h.Rung, h.Wakes)
 	}
-	e.holding().SettleHeld(deliver, h)
+	e.Delivery().SettleHeld(deliver, h)
 	if calls != 2 || !h.Rung[spool.Ref{Seq: 5}] || h.Wakes != 1 || e.delivery.LastWake.IsZero() {
 		t.Fatalf("after the retry: calls %d, rung %v, wakes %d", calls, h.Rung, h.Wakes)
 	}
@@ -154,7 +154,7 @@ func TestDropHeldKeepsWhatItCannotTakeFromTheSpool(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	h.Ctx = ctx
-	e.holding().DropHeld(h)
+	e.Delivery().DropHeld(h)
 	unlock()
 	if len(log) != 0 || len(h.Msgs) != 1 {
 		t.Fatalf("spool locked: dispositions %q, held %d", log, len(h.Msgs))
@@ -165,7 +165,7 @@ func TestDropHeldKeepsWhatItCannotTakeFromTheSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	blockFile(t, sp, "5.json")
-	e.holding().DropHeld(h)
+	e.Delivery().DropHeld(h)
 	if len(log) != 0 || len(h.Msgs) != 1 || gSeen(seen) != 1 {
 		t.Fatalf("file in the way: dispositions %q, held %d, seen %d", log, len(h.Msgs), gSeen(seen))
 	}
@@ -185,7 +185,7 @@ func TestReleaseOnQuitNaksBatchQueueThenHeld(t *testing.T) {
 			queue <- dispPending(7, &log)
 			queue <- dispPending(8, &log)
 			e.leaseGone.Store(lost)
-			e.holding().ReleaseOnQuit(h, []delivery.Pending{dispPending(6, &log)}, queue)
+			e.Delivery().ReleaseOnQuit(h, []delivery.Pending{dispPending(6, &log)}, queue)
 			var want []string
 			held, queued := 1, 2
 			if lost {

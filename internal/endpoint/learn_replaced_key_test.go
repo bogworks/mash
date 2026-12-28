@@ -147,8 +147,8 @@ func TestReloadSenderReplacedKeyClearsLastSeen(t *testing.T) {
 // Stored mail: after the record's key was replaced, mail signed by the old key does not name the endpoint.
 func TestClassifyReplacedKeyDoesNotNameTheEndpoint(t *testing.T) {
 	h := func(string) error { return errors.New("no such record") } // the one-time reload of the sender finds nothing
-	fetchRecordHook.Store(&h)
-	t.Cleanup(func() { fetchRecordHook.Store(nil) })
+	fetchRecordFn.Store(&h)
+	t.Cleanup(func() { fetchRecordFn.Store(nil) })
 	k1, k2 := newFormIdentity(t), newFormIdentity(t)
 	e := keyEndpoint(nil)
 	e.learn(map[string]recordResult{lrName: {rec: lrRecord(k1.User)}})

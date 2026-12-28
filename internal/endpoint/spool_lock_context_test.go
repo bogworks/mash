@@ -26,7 +26,7 @@ func TestSetSpoolContextLockWaitFollowsContext(t *testing.T) {
 	defer cancel()
 	e := &Endpoint{}
 	start := time.Now()
-	if err := e.SetSpoolContext(ctx, s, "owner"); !errors.Is(err, context.DeadlineExceeded) {
+	if err := e.Delivery().SetSpoolContext(ctx, s, "owner"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("SetSpoolContext = %v, want deadline exceeded", err)
 	}
 	if d := time.Since(start); d > 2*time.Second {

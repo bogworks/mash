@@ -198,8 +198,8 @@ func (q *asked) next(d time.Duration) string {
 func TestRefusalThenCloseEndsWithTheEmptyMessage(t *testing.T) {
 	q := ask(t)
 	hook := func() { time.Sleep(300 * time.Millisecond) }
-	answerSentHook.Store(&hook)
-	t.Cleanup(func() { answerSentHook.Store(nil) })
+	answerSentFn.Store(&hook)
+	t.Cleanup(func() { answerSentFn.Store(nil) })
 	q.a.RefusePrompt(q.id, "not today")
 	q.a.Close()
 	want := []string{"503 not today", "end"}
