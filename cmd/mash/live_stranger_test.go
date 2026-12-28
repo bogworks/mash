@@ -37,8 +37,10 @@ import (
 //     DISABLE_AUTOUPDATER=1.
 //   - The child's environment is built from scratch (lsEnv): PATH, TERM, LANG and what the scenario sets. Nothing from
 //     the caller's MASH_*, ANTHROPIC_*, CLAUDE_* or key-like variables is copied.
-//   - No key is ever in the child's environment (the model can run `env`). Authentication is a credentials file copied
-//     from the path in MASH_LIVE_CLAUDE_CREDS to <config dir>/.credentials.json at 0600 and removed in t.Cleanup.
+//   - Authentication is a credentials file copied from the path in MASH_LIVE_CLAUDE_CREDS to
+//     <config dir>/.credentials.json at 0600 and removed in t.Cleanup, or a token from a file (token mode, below). Only
+//     token mode puts a secret in the child's environment, because Claude Code reads the token from there; it is never on
+//     a command line, and it is scrubbed from the test's output and the receipt.
 //     The mash identity (MASH_ENDPOINT, MASH_SERVER, MASH_SPOOL_FROM_START) and MASH_CREDS, a path to the scratch
 //     endpoint's creds file (not key material), are in the child's environment so they reach serve and the hooks:
 //     Claude Code hands its environment to both. Whether it does, in every setup, is part of what these runs show.
@@ -58,6 +60,10 @@ import (
 // `claude plugin uninstall mash@mash` and `claude plugin marketplace remove mash` (failures are logged, not fatal); nothing
 // else in the directory is written or deleted, and its path is scrubbed from the receipt. The directory must have a
 // single consumer while the run lasts, and the tests must not run with -parallel (a second scenario in it is a t.Fatal).
+//
+// Token mode: with MASH_LIVE_CLAUDE_TOKEN_FILE set to a file that holds a token from `claude setup-token`, every scenario
+// has its own empty config directory and Claude Code signs in with the token (CLAUDE_CODE_OAUTH_TOKEN). Nothing is copied.
+// Set only one of the three.
 //
 // Manual add-ons (not scripted, listed in the receipt): a VS Code extension session and a desktop-app session
 // (`ps -o pid,ppid,comm` chains for serve and a hook; whether the hook drained), and the hook's CLAUDE_CODE_SESSION_ID
@@ -240,10 +246,10 @@ func (r *lsRecorder) flush(t *testing.T) {
 	r.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Stranger-matrix live tier: %s, mash\n", time.Now().UTC().Format("2006-01-02"))
-	fmt.Fprintf(&b, "mash commit under test: %s. mash was built from this checkout (`go build ./cmd/mash`) and put first on the\n", facts["commit"])
-	fmt.Fprintf(&b, "child's PATH. Claude Code: %s, resolved to %s (sha256 %s), unchanged across the run. Model haiku, at most\n", facts["claude_version"], facts["claude_path"], facts["claude_sha"])
+	fmt.Fprintf(&b, "mash commit under test: %s. mash was built from this checkout (`go build ./cmd/mash`) and named in the\n", facts["commit"])
+	fmt.Fprintf(&b, "child's MASH_BIN and PATH. Claude Code: %s, resolved to %s (sha256 %s), unchanged across the run. Model haiku, at most\n", facts["claude_version"], facts["claude_path"], facts["claude_sha"])
 	fmt.Fprintf(&b, "%s turns and 5 minutes per scenario, Bash limited to `sleep`. Each scenario had its own temp HOME and config\n", lsMaxTurns)
-	b.WriteString("directory, a child environment built from scratch, and credentials copied in from a file and deleted afterwards.\n")
+	b.WriteString("directory, a child environment built from scratch, and a login that is not recorded here.\n")
 	b.WriteString("Only timeline.log (the harness clock) and this file are kept; raw streams and transcripts are never written.\n\n")
 	b.WriteString("| Scenario | Check | Result | Detail |\n|---|---|---|---|\n")
 	seen := map[string]bool{}
@@ -309,7 +315,8 @@ type lsScenario struct {
 	work    string
 	mashDir string
 	repo    string
-	inPlace bool // the config dir is the operator's own (MASH_LIVE_CLAUDE_CONFIG_DIR)
+	inPlace bool   // the config dir is the operator's own (MASH_LIVE_CLAUDE_CONFIG_DIR)
+	token   string // token mode: the token from MASH_LIVE_CLAUDE_TOKEN_FILE, else ""
 }
 
 // lsMCPFailureKey is the MCP server name Claude Code caches a failed connect under.
@@ -379,6 +386,26 @@ func lsRepoRoot(t *testing.T) string {
 // lsCfgInUse guards the in-place config dir: one scenario at a time.
 var lsCfgInUse atomic.Bool
 
+// liveToken is the token in the file MASH_LIVE_CLAUDE_TOKEN_FILE names, registered as a secret to scrub, or "" when the
+// variable is unset.
+func liveToken(t *testing.T) string {
+	t.Helper()
+	p := os.Getenv("MASH_LIVE_CLAUDE_TOKEN_FILE")
+	if p == "" {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read MASH_LIVE_CLAUDE_TOKEN_FILE: %v", err)
+	}
+	tok := strings.TrimSpace(string(b))
+	if len(tok) < 12 || strings.ContainsAny(tok, " \t\r\n") {
+		t.Fatal("MASH_LIVE_CLAUDE_TOKEN_FILE must hold one token and nothing else")
+	}
+	ls.addSecret(tok)
+	return tok
+}
+
 // lsStart gates and sets up one scenario: skips unless opted in with credentials (or an in-place config dir), records and guards the installed
 // Claude Code, and builds the isolated HOME, config dir, credentials copy and working directory.
 func lsStart(t *testing.T, id string, cfgEnv bool) *lsScenario {
@@ -388,8 +415,12 @@ func lsStart(t *testing.T, id string, cfgEnv bool) *lsScenario {
 	}
 	inPlace := os.Getenv("MASH_LIVE_CLAUDE_CONFIG_DIR")
 	credsSrc := os.Getenv("MASH_LIVE_CLAUDE_CREDS")
-	if inPlace == "" && credsSrc == "" {
-		t.Skip("set MASH_LIVE_CLAUDE_CREDS to the path of a Claude Code .credentials.json to authenticate the isolated config")
+	token := liveToken(t)
+	if token != "" && (inPlace != "" || credsSrc != "") {
+		t.Fatal("set only one of MASH_LIVE_CLAUDE_TOKEN_FILE, MASH_LIVE_CLAUDE_CONFIG_DIR and MASH_LIVE_CLAUDE_CREDS")
+	}
+	if inPlace == "" && credsSrc == "" && token == "" {
+		t.Skip("set MASH_LIVE_CLAUDE_TOKEN_FILE, MASH_LIVE_CLAUDE_CONFIG_DIR or MASH_LIVE_CLAUDE_CREDS to sign Claude Code in")
 	}
 	claude, err := exec.LookPath("claude")
 	if err != nil {
@@ -409,7 +440,7 @@ func lsStart(t *testing.T, id string, cfgEnv bool) *lsScenario {
 			t.Fatalf("MASH_LIVE_CLAUDE_CONFIG_DIR is already in use by another scenario (no -parallel; one consumer only)")
 		}
 		t.Cleanup(func() { lsCfgInUse.Store(false) })
-	} else {
+	} else if credsSrc != "" {
 		ls.addSecret(credsSrc)
 		ls.addFileSecrets(credsSrc)
 	}
@@ -418,7 +449,7 @@ func lsStart(t *testing.T, id string, cfgEnv bool) *lsScenario {
 	if inPlace != "" {
 		cfgEnv = true // a bare launch (L3) would use HOME/.claude, which has no login
 	}
-	sc := &lsScenario{t: t, id: id, claude: claude, cfgEnv: cfgEnv, repo: lsRepoRoot(t), inPlace: inPlace != ""}
+	sc := &lsScenario{t: t, id: id, claude: claude, cfgEnv: cfgEnv, repo: lsRepoRoot(t), inPlace: inPlace != "", token: token}
 	// before and after the whole run: the first scenario sets the baseline, every scenario's end compares to it
 	now, err := lsIdentify(claude)
 	if err != nil {
@@ -477,12 +508,14 @@ func lsStart(t *testing.T, id string, cfgEnv bool) *lsScenario {
 	if inPlace == "" {
 		credsDst := filepath.Join(sc.cfg, ".credentials.json")
 		t.Cleanup(func() { os.Remove(credsDst); os.RemoveAll(sc.root) })
-		b, err := os.ReadFile(credsSrc)
-		if err != nil {
-			t.Fatalf("read MASH_LIVE_CLAUDE_CREDS: %v", err)
-		}
-		if err := os.WriteFile(credsDst, b, 0o600); err != nil {
-			t.Fatal(err)
+		if credsSrc != "" {
+			b, err := os.ReadFile(credsSrc)
+			if err != nil {
+				t.Fatalf("read MASH_LIVE_CLAUDE_CREDS: %v", err)
+			}
+			if err := os.WriteFile(credsDst, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	} else {
 		t.Cleanup(func() { os.RemoveAll(sc.root) }) // the temp root only, never the config dir
@@ -544,13 +577,15 @@ func (sc *lsScenario) env(path string, minimal bool, extra map[string]string) ma
 	return e
 }
 
-// identity is the mash env of endpoint name in w for a child: the identity and a creds PATH, never key material.
+// identity is the mash env of endpoint name in w for a child: the identity and a creds PATH, never key material. MASH_BIN
+// names this checkout's build: the plugin is pinned to a release, which its launcher would otherwise download and run.
 func (sc *lsScenario) identity(w *world, name string, extra map[string]string) map[string]string {
 	src := w.env[name]
 	ls.addFileSecrets(src["MASH_CREDS"])
 	ls.addSecret(src["MASH_CREDS"], src["MASH_SERVER"], endpointPart(src, 0), filepath.Dir(src["MASH_CREDS"]))
 	out := map[string]string{"MASH_ENDPOINT": endpointPart(src, 0) + "." + testGroup + "." + name, "MASH_SERVER": src["MASH_SERVER"],
 		"MASH_CREDS": src["MASH_CREDS"], "MASH_SPOOL_FROM_START": "1", "XDG_STATE_HOME": sc.state,
+		"MASH_BIN":                              filepath.Join(sc.mashDir, "mash"),
 		"MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION": "1"} // REQ-014: these tests are not about TLS; the override is explicit
 	for k, v := range extra {
 		out[k] = v
@@ -569,15 +604,14 @@ func lsList(m map[string]string) []string {
 	return out
 }
 
-// command runs `claude args...` with exactly env: through `env -i` (so nothing is inherited, as an IDE's launch) with
-// the absolute claude path.
+// command runs `claude args...` by its absolute path with exactly env (nothing is inherited, as an IDE's launch) and, in
+// token mode, the token. The environment is never on a command line, where any user of the machine could read it.
 func (sc *lsScenario) command(ctx context.Context, env map[string]string, args ...string) *exec.Cmd {
-	envBin, err := exec.LookPath("env")
-	if err != nil {
-		envBin = "/usr/bin/env"
+	cmd := exec.CommandContext(ctx, sc.claude, args...)
+	cmd.Env = lsList(env)
+	if sc.token != "" {
+		cmd.Env = append(cmd.Env, "CLAUDE_CODE_OAUTH_TOKEN="+sc.token)
 	}
-	argv := append(append([]string{"-i"}, lsList(env)...), sc.claude)
-	cmd := exec.CommandContext(ctx, envBin, append(argv, args...)...)
 	cmd.Dir = sc.work
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // serve and hooks go too
@@ -893,9 +927,11 @@ func TestLiveStrangerL3MinimalEnvironment(t *testing.T) {
 	base := sc.env("/usr/bin:/bin", true, nil) // exactly: env -i HOME=<tmp> PATH=/usr/bin:/bin (plus DISABLE_AUTOUPDATER)
 	sc.installPlugin(base)
 
-	// Part 1: no mash anywhere on PATH. A missing mash must be visible, and nothing may hang.
+	// Part 1: no mash anywhere on PATH, and the plugin cannot download its pinned release (the release
+	// folder does not exist), so this person has no mash. That must be visible, and nothing may hang.
+	noMash := sc.env("/usr/bin:/bin", true, map[string]string{"MASH_RELEASE_BASE": "file://" + filepath.Join(sc.root, "no-release")})
 	prompt1 := "Run the shell command `sleep 1`, then reply with the single word done."
-	st := sc.run(base, nil, prompt1, nil)
+	st := sc.run(noMash, nil, prompt1, nil)
 	ls.check(t, id, "no mash on PATH: nothing hangs (finished inside the cap, a result produced)", !st.timedOut && st.runErr == nil && st.results == 1, "elapsed %s err %v results %d", st.elapsed.Round(time.Second), st.runErr, st.results)
 	ls.info(t, id, "no mash on PATH: MCP server state (init message)", "%s", strings.Join(st.mcp, ", "))
 	logb, _ := os.ReadFile(filepath.Join(sc.home, ".local", "state", "mash", "hook.log"))
@@ -903,9 +939,7 @@ func TestLiveStrangerL3MinimalEnvironment(t *testing.T) {
 	ls.check(t, id, "no mash on PATH: hook.log says so", strings.Contains(hl, "is not installed") || strings.Contains(hl, "not found"), "hook.log (%d bytes): %s", len(logb), firstLines(hl, 3))
 
 	ls.info(t, id, "a failed plugin MCP server is cached per config dir", "%s", "a failed plugin MCP server is cached per config dir for ~15 min")
-	if sc.inPlace {
-		clearMashMCPFailureCache(t, sc.cfg)
-	}
+	clearMashMCPFailureCache(t, sc.cfg) // part 2 uses the same config dir
 
 	// Part 2: mash reachable, MASH_HOOK_TRACE=1 (the hook prints its pid chain, both session ids and the rule).
 	m := lsMarker("L3")

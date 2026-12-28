@@ -387,6 +387,10 @@ runs `claude plugin uninstall mash@mash` and `claude plugin marketplace remove m
 directory's path is scrubbed from the receipt. It must have a single consumer for the whole run, and the tests must not
 run with `-parallel`.
 
+Or set `MASH_LIVE_CLAUDE_TOKEN_FILE` to a file that holds a token from `claude setup-token`. Then nothing is copied and
+no signed-in directory is needed: each scenario gets an empty config directory of its own. The token reaches Claude Code
+in its environment only. It is not on a command line, and it is scrubbed from the test's output and the receipt.
+
 ## Writing the release notes
 
 A release's notes are its change-log section, and the release page carries the same text. They follow these ten

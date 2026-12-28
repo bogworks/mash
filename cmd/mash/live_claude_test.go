@@ -15,7 +15,8 @@ import (
 // Live (opt-in, MASH_LIVE_CLAUDE=1; it spends one short Claude turn): a real Claude Code is the MCP client of a real
 // `mash serve` on a scratch endpoint of a private NATS server, and the endpoint's lease must come to carry mcp_seen,
 // which only an answered ping writes. This is the receipt that Claude Code answers server-initiated pings. The
-// installed Claude Code is used as found (no version is pinned).
+// installed Claude Code is used as found (no version is pinned), with the caller's login or, when
+// MASH_LIVE_CLAUDE_TOKEN_FILE is set, the token in that file (see live_stranger_test.go).
 func TestLiveClaudeAnswersServePings(t *testing.T) {
 	if os.Getenv("MASH_LIVE_CLAUDE") != "1" {
 		t.Skip("set MASH_LIVE_CLAUDE=1 to run against the installed Claude Code")
@@ -48,6 +49,9 @@ func TestLiveClaudeAnswersServePings(t *testing.T) {
 			env = append(env, kv)
 		}
 	}
+	if tok := liveToken(t); tok != "" {
+		env = append(env, "CLAUDE_CODE_OAUTH_TOKEN="+tok)
+	}
 	cmd.Env = env
 	// Its own process group, ended whole: CommandContext kills only claude, and its `mash serve` child would be left
 	// running with parent 1 (#2163).
@@ -67,9 +71,9 @@ func TestLiveClaudeAnswersServePings(t *testing.T) {
 	for seen == "" {
 		select {
 		case err := <-done:
-			t.Fatalf("claude exited (%v) before the lease carried mcp_seen:\n%s", err, out.String())
+			t.Fatalf("claude exited (%v) before the lease carried mcp_seen:\n%s", err, ls.scrub(out.String(), 2000))
 		case <-tick.C:
-			if en, err := kv.Get(context.Background(), "scratch"); err == nil {
+			if en, err := kv.Get(context.Background(), tAddr("scratch").Flat()); err == nil {
 				var v map[string]any
 				_ = json.Unmarshal(en.Value(), &v)
 				seen, _ = v["mcp_seen"].(string)
