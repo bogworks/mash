@@ -448,7 +448,7 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []
 		kept keptEntries
 	}
 	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (newest, error) {
-		if !nkeys.IsValidPublicUserKey(k) { // the administrator records keys only
+		if !store.UserKey(k) { // the administrator records keys only
 			return newest{storedmsg.StoredEntry{Err: errNoSigned}, keptEntries{}}, nil
 		}
 		e, _, kept, err := a.newestSigned(ctx, k)
