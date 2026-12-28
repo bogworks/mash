@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,4 +75,43 @@ func TestIssueRecordNamesThatAreNoUserKeyOfMashAreSkipped(t *testing.T) {
 			t.Errorf("shown as %d bytes", len(got))
 		}
 	})
+}
+
+// mash issues to no such key, as in 0.6.6: create and reissue refuse it as any other value that is no user public key,
+// before anything is signed or stored.
+func TestEndpointIssuesToNoKeyMashCannotHaveMade(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	setFakeAcked(t, 3)
+	out := t.TempDir()
+	have, fresh := ad("have"), ad("fresh")
+	_, oldFile, _ := epKey(t, out, "old")
+	if _, se, code := h.run("endpoint", "create", have.String(), "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
+		t.Fatalf("create: %d %q", code, se)
+	}
+	given := filepath.Join(out, "given.pub")
+	write := func(value string) {
+		if err := os.WriteFile(given, []byte(value+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ verb, addr string }{{"create", fresh.String()}, {"reissue", have.String()}} {
+		run := func() (string, int) {
+			_, se, code := h.run("endpoint", c.verb, c.addr, "--out", filepath.Join(out, c.verb+".join"), "--public-key", given)
+			return se, code
+		}
+		write("UABC")
+		wantErr, wantStatus := run()
+		if wantStatus == 0 || !strings.Contains(wantErr, "does not hold a NATS user public") {
+			t.Fatalf("%s of a value that is no key: %d %q", c.verb, wantStatus, wantErr)
+		}
+		write(otherName(t))
+		before := epSnapshot(t, h, out, h.dir)
+		if se, code := run(); code != wantStatus || se != wantErr {
+			t.Errorf("%s: %d %.200q, want %d %q", c.verb, code, se, wantStatus, wantErr)
+		}
+		if after := epSnapshot(t, h, out, h.dir); after != before {
+			t.Errorf("%s stored or wrote something", c.verb)
+		}
+	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // joinCAFile is the name the join file's certificate authority gets in the configuration folder, and what config.json's
@@ -141,7 +142,7 @@ func readSeed(path string) ([]byte, nkeys.KeyPair, error) {
 		return nil, nil, cliframe.Failf("%s does not hold a user seed", config.Clean(path))
 	}
 	pub, err := kp.PublicKey()
-	if err != nil || !nkeys.IsValidPublicUserKey(pub) {
+	if err != nil || !store.UserKey(pub) {
 		clear(seed)
 		return nil, nil, cliframe.Failf("%s does not hold a user seed", config.Clean(path))
 	}
@@ -163,7 +164,7 @@ func credsText(j joinfile.File, req cmds.JoinRequest) ([]byte, error) {
 		pub, _ := kp.PublicKey()
 		// the JWT's name is the endpoint it was issued for: it must be the address the join file says
 		c, err := jwt.DecodeUserClaims(token)
-		if err != nil || c.Subject != pub {
+		if err != nil || c.Subject != pub || !store.UserKey(pub) {
 			return nil, notJoinFile(req.File)
 		}
 		if c.Name != j.Address {

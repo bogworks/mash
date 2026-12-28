@@ -30,6 +30,7 @@ import (
 	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 const endpointCreateUsage = `Usage: mashctl endpoint create <address> [--out PATH] [--public-key PATH]
@@ -390,7 +391,7 @@ func epReadPublicKey(path string) (string, *epRefusal) {
 		return "", &epRefusal{"public_key_unreadable", fmt.Sprintf("cannot read the public key file %s: %v", echo.Path(path), errors.Unwrap(err))}
 	}
 	k := strings.TrimSpace(string(b))
-	if !nkeys.IsValidPublicUserKey(k) {
+	if !store.UserKey(k) {
 		return "", &epRefusal{enroll.CodePublicKeyInvalid, fmt.Sprintf("%s does not hold a NATS user public key (U, then 55 base32 characters); make one with: mash key create --out NAME.seed", path)}
 	}
 	return k, nil

@@ -348,3 +348,24 @@ func TestSignScopedUser(t *testing.T) {
 		t.Error("an account key was accepted as the user key")
 	}
 }
+
+// mash issues to no such key, as in 0.6.6.
+func TestSignsNoKeyMashCannotHaveMade(t *testing.T) {
+	keys := newFakeKeys(t)
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := kp.PublicKey()
+	_, account, _ := keys.Account()
+	if _, _, err := SignUser(keys, testAddr, pub); err == nil {
+		t.Error("SignUser signed it")
+	}
+	if _, err := SignScopedUser(keys.acct, account, testAddr.String(), pub); err == nil {
+		t.Error("SignScopedUser signed it")
+	}
+	seed, _ := kp.Seed()
+	if _, err := Mint(keys, testAddr, seed); err == nil {
+		t.Error("Mint signed it")
+	}
+}
