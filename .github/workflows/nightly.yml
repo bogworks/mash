@@ -1,6 +1,7 @@
 name: nightly
 # Nightly on main, or dispatched on a release/* branch (ADR 0325); the eph leg never runs per change: test (linux, eph), the ephemeral one-job runner pilot (ADR 0123), moved off the per-change path. It gates nothing:
 # not in pr-check, not in release.RequiredChecks, not in .mergify.yml. It keeps the pilot's comparison with rh-linux at once a day.
+# policy-e2e (ADR 0326) runs the policy end-to-end suite after it, on main only; it gates nothing either.
 # No fallback and no hosted label: with no such runner online the run waits. docs/ci-table.md is the one table.
 on:
   schedule:
@@ -22,3 +23,37 @@ jobs:
       - uses: ./.github/actions/go-test
         with:
           forbidden-words: ${{ vars.MASH_FORBIDDEN_WORDS }}
+  policy-e2e:
+    name: test (policy e2e)
+    # After test-eph, whatever its result: !cancelled() keeps a failed test-eph from skipping the suite.
+    needs: test-eph
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    timeout-minutes: 100
+    runs-on: [self-hosted, rh-linux-eph]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The upgrade test starts from a published release; E2E_OLD_VERSION's default in run.sh names the same one.
+      - name: The released mash and mashctl the upgrade test starts from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          old="$RUNNER_TEMP/old"
+          mkdir "$old"
+          gh release download v0.6.6 --repo "$GITHUB_REPOSITORY" --dir "$old" --pattern mash-linux-amd64 --pattern mashctl-linux-amd64
+          cd "$old"
+          sha256sum --check --strict <<'SUMS'
+          127b35aa4c664d491b6735f2b1a667ab0c131561feef68c05a1e81e4ee7fcb2d  mash-linux-amd64
+          a79c11595c739d3a17c68b41ddf8f4e094b8a05317fbd4fa68259641b864d897  mashctl-linux-amd64
+          SUMS
+          mv mash-linux-amd64 mash
+          mv mashctl-linux-amd64 mashctl
+          chmod 755 mash mashctl
+      # E2E_TIMEOUT: the tests' own limit, above run.sh's default of 75m and below the job's 100 minutes, which also
+      # cover the download and the build.
+      - name: The policy end-to-end suite
+        run: E2E_TIMEOUT=85m E2E_WORK="$RUNNER_TEMP/e2e" E2E_OLD_BIN="$RUNNER_TEMP/old" scripts/policye2e/run.sh all

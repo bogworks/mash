@@ -152,7 +152,7 @@ func (d *deployment) expectVersions(ctx context.Context, t *testing.T, ver strin
 	}
 }
 
-// AT-008: an upgrade from the released v0.6.4 (no policy code) to the policy build changes nothing until a policy is
+// AT-008: an upgrade from the released v0.6.6 (no policy code) to the policy build changes nothing until a policy is
 // applied; then the migration and a policy work. E2E_OLD_BIN holds the released mash and mashctl.
 func TestE2EUpgradeFromRelease(t *testing.T) {
 	record(t)

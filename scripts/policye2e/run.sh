@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
-# They are never run in CI: every Go file that runs them carries the build tag e2e (run_sh_test.go, which checks this
-# script with stubs, does not).
+# Every Go file that runs them carries the build tag e2e (run_sh_test.go, which checks this script with stubs, does
+# not): CI vets them on every change and runs them nightly on main only (.github/workflows/nightly.yml, ADR 0326).
 #
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
@@ -26,11 +26,11 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
-#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl, of which the run makes its own copies;
+#   E2E_OLD_BIN        the directory holding the released v0.6.6 mash and mashctl, of which the run makes its own copies;
 #                      nothing else in it is used; the AT-008 upgrade test
 #                      (TestE2EUpgradeFromRelease) FAILS a full run (E2E_RUN empty
 #                      or selecting it) when it is empty, and skips only when E2E_RUN selects other tests
-#   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
+#   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.6); the old build must
 #                      report it and the build under test must not
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all); one with both '|' and '/' is refused
 #   E2E_TIMEOUT        the time limit of the tests, a go test -timeout value (default 75m, and 4h with E2E_CREATE_450=1)

@@ -1,7 +1,8 @@
 //go:build e2e
 
 // Package policye2e holds the end-to-end tests of the 0.6.0 security policy (contracts/0.6.0-security-policy-e2e-addendum.md).
-// It is behind the build tag e2e and is never built or run by CI. The tests drive real nats-server, mash and mashctl
+// It is behind the build tag e2e: lint.yml vets it on every change
+// and nightly.yml runs it on main (ADR 0326). The tests drive real nats-server, mash and mashctl
 // binaries and real endpoints; see run.sh for how to run them.
 package policye2e
 
@@ -27,8 +28,8 @@ import (
 type settings struct {
 	Bin         string // E2E_BIN: the directory with mash, mashctl, policymigrate, nats-server and nats
 	Work        string // E2E_WORK: where each deployment keeps its files (new directories only)
-	OldBin      string // E2E_OLD_BIN: the directory with the released v0.6.4 mash and mashctl (AT-008 fails a full run when empty)
-	OldVersion  string // E2E_OLD_VERSION: the version the released build reports (default v0.6.4)
+	OldBin      string // E2E_OLD_BIN: the directory with the released v0.6.6 mash and mashctl (AT-008 fails a full run when empty)
+	OldVersion  string // E2E_OLD_VERSION: the version the released build reports (default v0.6.6)
 	Run         string // E2E_RUN: the go test -run pattern ("" is the full suite)
 	SetupScript string // E2E_SETUP_SCRIPT: scripts/mash-local-nats-setup.sh
 	EndpointSSH string // E2E_ENDPOINT_SSH: user@host of the endpoint host (mash-b); empty runs the endpoints on this host
@@ -55,7 +56,7 @@ func loadSettings() settings {
 	s := settings{
 		Bin:         env("E2E_BIN", filepath.Join(w, "bin")),
 		OldBin:      os.Getenv("E2E_OLD_BIN"),
-		OldVersion:  env("E2E_OLD_VERSION", "v0.6.4"),
+		OldVersion:  env("E2E_OLD_VERSION", "v0.6.6"),
 		Run:         os.Getenv("E2E_RUN"),
 		Work:        w,
 		Stamp:       stamp,
