@@ -23,13 +23,17 @@ import (
 // it reads no environment variable. This test reads the core's sources, tests apart, whatever their build tags:
 //
 //   - they import neither the files a hook reads nor the agent host;
-//   - they call nothing of the standard library that reads the environment;
-//   - they use nothing declared in delivery's claude_*.go files;
+//   - they call nothing of the standard library or of x/sys/unix that reads the environment;
+//   - they use nothing declared in delivery's claude_*.go files (a method declared there is judged by its type, in
+//     TestCoreHoldsDeliveryStateAsOpaque, as another type's method may have the same name);
 //   - every identifier and every string literal (struct tags too) with a word of those notions (coreAgentWord) is one of
 //     coreNames, listed one by one with why it stays (ADR 0315). A listed name that is gone fails the test.
 //
 // Comments and file names are not judged: they are prose about what the core does, not names a program depends on.
 // What the core imports may read the environment: this judges the core's own code.
+//
+// It guards against accident, not against someone working around it. It does not look for names spelled with Go escapes
+// in literals, for what a cgo-only file selects, for types derived from delivery's types, or for a dot-import of delivery.
 
 // coreForbiddenImports are the packages of this module that are about one agent's session.
 var coreForbiddenImports = []string{
@@ -42,10 +46,11 @@ var coreForbiddenImports = []string{
 // looked at; what it finds is allowed only by name, in coreNames.
 var coreAgentWord = regexp.MustCompile(`(?i)claude|anthropic|hook|wake|waking|session|spool|launch|channel|transcript|posttool|userprompt|settings\.(local\.)?json`)
 
-// coreEnvReads are the standard library's ways to read the environment, by import path.
+// coreEnvReads are the ways of the standard library and of x/sys/unix to read the environment, by import path.
 var coreEnvReads = map[string][]string{
-	"os":      {"Getenv", "LookupEnv", "Environ", "ExpandEnv", "UserHomeDir", "UserConfigDir", "UserCacheDir", "TempDir"},
-	"syscall": {"Getenv", "Environ"},
+	"os":                    {"Getenv", "LookupEnv", "Environ", "ExpandEnv", "UserHomeDir", "UserConfigDir", "UserCacheDir", "TempDir"},
+	"syscall":               {"Getenv", "Environ"},
+	"golang.org/x/sys/unix": {"Getenv", "Environ"},
 }
 
 const (
@@ -239,9 +244,37 @@ func TestCoreKnowsNothingOfClaudeCode(t *testing.T) {
 // through their methods (ADR 0315). delivery.Pending is not one of them: it is the core's own mail value too.
 var deliveryState = map[string]bool{"DeliveryState": true, "Held": true, "Holding": true, "SpoolBind": true}
 
+// claudeMethods are the methods delivery's claude_*.go files declare, each as "Type.Method".
+func claudeMethods(t *testing.T) map[string]bool {
+	t.Helper()
+	methods := map[string]bool{}
+	for _, f := range goSources(t, token.NewFileSet(), "../delivery", "claude_*.go") {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil {
+				continue
+			}
+			recv := fn.Recv.List[0].Type
+			if p, ok := recv.(*ast.StarExpr); ok {
+				recv = p.X
+			}
+			switch x := recv.(type) { // a generic type's parameters are not part of its name
+			case *ast.IndexExpr:
+				recv = x.X
+			case *ast.IndexListExpr:
+				recv = x.X
+			}
+			methods[recv.(*ast.Ident).Name+"."+fn.Name.Name] = true
+		}
+	}
+	return methods
+}
+
 // The core's sources, tests apart, are type-checked as built for each system mash runs on: none selects a field of
 // delivery's state, and none writes a composite literal of it, but the Holding that hands delivery the state and the core.
+// None selects a method that delivery's claude_*.go files declare.
 func TestCoreHoldsDeliveryStateAsOpaque(t *testing.T) {
+	claudeOnly := claudeMethods(t)
 	for _, goos := range []string{"linux", "darwin"} {
 		t.Run(goos, func(t *testing.T) {
 			env := append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
@@ -289,7 +322,16 @@ func TestCoreHoldsDeliveryStateAsOpaque(t *testing.T) {
 				return n.Obj().Name()
 			}
 			for x, sel := range info.Selections {
-				if sel.Kind() != types.FieldVal {
+				if sel.Kind() != types.FieldVal { // a method, called or taken as a value
+					fn := sel.Obj().(*types.Func)
+					recv := fn.Type().(*types.Signature).Recv().Type()
+					if p, ok := recv.(*types.Pointer); ok {
+						recv = p.Elem()
+					}
+					n, ok := types.Unalias(recv).(*types.Named)
+					if ok && fn.Pkg() != nil && fn.Pkg().Path() == "github.com/bogworks/mash/internal/delivery" && claudeOnly[n.Obj().Name()+"."+fn.Name()] { // error.Error has no package
+						t.Errorf("%s: the core uses delivery.%s.%s, which is Claude Code's alone", fset.Position(x.Pos()), n.Obj().Name(), fn.Name())
+					}
 					continue
 				}
 				typ := sel.Recv()

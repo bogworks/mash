@@ -42,6 +42,7 @@ The core, `internal/endpoint`, still holds:
 * **The status note about waiting mail** (`status_notes.go`): it reads the wake settings, `wake_count` and `wake_age`,
   to say when more mail or older mail waits than the person allows.
 * **The record of the session state**: the core's lease and run loops say when delivery's record is written and cleared.
+* **Stopping the wake**: `Close` calls delivery's `StopWake`, which cancels the wake's background reads.
 * **The session that holds the name** (`SessionIdent`, `ParentSession`, the launch token): the caller passes the session
   identifier and the token in, and the lease stores them so a later serve of the same session can take it over
   ([ADR 0092](0092-a-new-serve-of-the-same-session-takes-over-the-endpoint-lease.md)). `ParentSession` asks the
@@ -77,8 +78,9 @@ words that stay are those of the parts above.
 their build tags:
 
 * they import neither `internal/spool`, `internal/claudesettings` nor `internal/host`;
-* they call nothing of `os` or `syscall` that reads the environment;
-* they use nothing that a `claude_*.go` file of `internal/delivery` declares;
+* they call nothing of `os`, `syscall` or `golang.org/x/sys/unix` that reads the environment;
+* they use nothing that a `claude_*.go` file of `internal/delivery` declares (its methods are judged by their type, in
+  `TestCoreHoldsDeliveryStateAsOpaque`);
 * every identifier and string literal with a word about an agent's session is listed in the test by name, with its
   reason. There is no exception by pattern, and a listed name that is gone fails the test.
 
