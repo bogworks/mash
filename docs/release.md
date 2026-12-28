@@ -243,7 +243,7 @@ and the verify instructions; (13) no internal words. The release check judges ni
 
 ## Patch release lines
 
-A patch release line is a branch `release/X.Y`, for a fix to a released version when `main` holds work that is not ready to ship. Otherwise release from `main` as above. The line starts at the last released tag of X.Y and is protected like `main`; its merge queue and rulesets are in [branch-protection.md](branch-protection.md#patch-release-lines).
+A patch release line is a branch `release/X.Y`, for a fix to a released version when `main` holds work that is not ready to ship. Otherwise release from `main` as above. The line starts at the last released tag of X.Y (or, when a release candidate on `main` that is not yet released needs a fix, at that candidate) and is protected like `main`; its merge queue and rulesets are in [branch-protection.md](branch-protection.md#patch-release-lines).
 
 The gate refuses a version that is not strictly above the latest published release (see [Publishing: one command](#publishing-one-command)). So a line can release only while no higher version is published.
 

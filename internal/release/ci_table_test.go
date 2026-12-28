@@ -56,8 +56,8 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 	case file == "release.yml" && cond == "${{ github.event_name == 'push' }}":
 		delete(base, "main")
 		base = map[string]bool{"tag": base["tag"]} // a tag push only, not the dispatch dry run
-	case file == "nightly.yml" && cond == "${{ github.ref == 'refs/heads/main' }}":
-		// the nightly job: schedule or dispatch on main only; the event set stays {nightly}
+	case file == "nightly.yml" && cond == "${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}":
+		// the nightly job: schedule on main, dispatch on main or release/* (ADR 0325); the event set stays {nightly}
 	default:
 		t.Fatalf("%s/%s has an if this table test does not understand: %q (extend eventsOf and docs/ci-table.md)", file, jobName, j.If)
 	}
