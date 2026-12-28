@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
@@ -142,7 +141,7 @@ func (c issuedCap) mayHaveDropped(kept keptEntries) bool {
 }
 
 func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given bool) error {
-	if !nkeys.IsValidPublicUserKey(r.PublicKey) {
+	if !store.UserKey(r.PublicKey) {
 		return fmt.Errorf("mash: issue record: %q is not a user public key", r.PublicKey)
 	}
 	if r.Kind == "" {
@@ -205,7 +204,7 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given
 // key's history (NoRoomError). A key the record does not hold returns ErrNotRecorded. It is called after a revocation
 // succeeded; the revocation does not depend on it.
 func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time) error {
-	if !nkeys.IsValidPublicUserKey(publicKey) {
+	if !store.UserKey(publicKey) {
 		return fmt.Errorf("mash: issue record: %q is not a user public key", publicKey)
 	}
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
