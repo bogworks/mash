@@ -249,14 +249,18 @@ func fakeStreamBytes(t *testing.T, bytes, max uint64, err error) *atomic.Int32 {
 }
 
 // crowdedAfterADrain crowds the backlog, lets it wake once, then drains one: a shrinking crowded backlog right after a
-// drain. It returns the events and the drain time. It waits for the endpoint's own held count, not just the spool's: the
-// endpoint registers a mail as held after the spool Put, so a sixth mail registered after the drain would count as growth
-// and wake the backlog at once without reading the stream.
-func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
+// drain. It returns the events, how many wakes came before the drain, and the drain time. It waits for the endpoint's own
+// held count, not just the spool's: the endpoint registers a mail as held after the spool Put, so a sixth mail registered
+// after the drain would count as growth and wake the backlog at once without reading the stream. The sixth is held before
+// its settle pass is over, and a drain in that pass counts as growth too, so it also waits for that pass.
+func crowdedAfterADrain(t *testing.T) (ev *events, before int, at time.Time) {
 	t.Helper()
 	old := delivery.SpoolWakeCount
 	delivery.SpoolWakeCount = 5
 	t.Cleanup(func() { delivery.SpoolWakeCount = old })
+	var passes atomic.Int64
+	delivery.TestSettleSeam = func() { passes.Add(1) }
+	t.Cleanup(func() { delivery.TestSettleSeam = nil }) // registered before the endpoint's, so it runs after the endpoint stops
 	ep, ev, sp, b := boundFixtureE(t, 20*time.Second)
 	for i := 0; i < 6; i++ {
 		sendFYI(t, b, "fyi")
@@ -269,16 +273,19 @@ func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
 	})
 	waitHeld(t, ep, 6)
 	ev.waitFor(t, 1, 10*time.Second)
+	begun := passes.Load()
+	until(t, "the pass with the sixth mail over", func() bool { return passes.Load() >= begun+2 })
+	before = len(ev.all()) // a slow runner can wake at the fifth and again at the sixth
 	at = drainAt(t, sp, 1)
 	until(t, "5 held", func() bool { return len(waiting(t, sp)) == 5 })
-	return ev, at
+	return ev, before, at
 }
 
 // A stream already near its byte limit (retained history) wakes a shrinking crowded backlog at once after a drain.
 func TestCrowdedBacklogOnAFullStreamWakesAtOnceAfterADrain(t *testing.T) {
 	calls := fakeStreamBytes(t, 90, 100, nil)
-	ev, at := crowdedAfterADrain(t)
-	ev.waitFor(t, 2, 10*time.Second)
+	ev, before, at := crowdedAfterADrain(t)
+	ev.waitFor(t, before+1, 10*time.Second)
 	if since := time.Since(at); since >= 10*time.Second {
 		t.Fatalf("woke %v after the drain, want far less than the idle wake", since)
 	}
@@ -290,8 +297,8 @@ func TestCrowdedBacklogOnAFullStreamWakesAtOnceAfterADrain(t *testing.T) {
 // An unreadable stream is no headroom: the wake is at once.
 func TestCrowdedBacklogWithAnUnreadableStreamWakesAtOnce(t *testing.T) {
 	fakeStreamBytes(t, 0, 0, errors.New("no info"))
-	ev, _ := crowdedAfterADrain(t)
-	ev.waitFor(t, 2, 10*time.Second)
+	ev, before, _ := crowdedAfterADrain(t)
+	ev.waitFor(t, before+1, 10*time.Second)
 }
 
 // The reading is cached: many settles in one window read the stream once.
