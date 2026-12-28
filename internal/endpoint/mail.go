@@ -463,8 +463,21 @@ func (e *Endpoint) dupWindow() time.Duration {
 	return store.InboxDuplicateWindow
 }
 
-// consume starts the inbox consumer and its delivery worker. The consumer's
-// callback only classifies and queues; one worker goroutine gathers messages
+// checksAtOnce is how many messages of the serve loop have their stored copy read at the same time (checkDelivered).
+// One after the other, each read costs a round trip to the server.
+const checksAtOnce = 16
+
+// checkAhead is a delivered message and the read of its stored copy, started before its turn to be judged.
+type checkAhead struct {
+	m    jetstream.Msg
+	done chan struct{} // closed when mail and err are set; nil when no read was started
+	mail bool
+	err  error
+}
+
+// consume starts the inbox consumer, its judge and its delivery worker. The consumer's
+// callback only starts the read of the stored copy and lines the message up; one goroutine judges the messages in the
+// order of delivery, each once its read has ended, and queues the mail; one worker goroutine gathers messages
 // until SettleMS pass with no new one, pushes them as one event, then acks
 // them (a failed write naks them for redelivery). Being the only writer, the
 // worker keeps stream order and makes de-duplication exact. The returned
@@ -505,8 +518,14 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	workerDone := make(chan struct{})
 	go e.deliverLoop(deliver, queue, quit, workerDone, map[string]func() (uint64, bool){"": e.consumerAckFloor(cons)})
 
-	handler := func(m jetstream.Msg) {
-		p, checked, ok := e.judge(ctx, m)
+	judgeOne := func(a *checkAhead) {
+		p, checked, ok := e.judgeWith(ctx, a.m, func(seq uint64) (bool, error) {
+			if a.done == nil {
+				return e.checkDelivered(ctx, a.m, seq)
+			}
+			<-a.done
+			return a.mail, a.err
+		})
 		if checked {
 			defer e.waking.received(refOf(p.Mail))
 		}
@@ -519,24 +538,82 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 		case <-quit:
 		}
 	}
+	// The message being judged and those lined up are at most checksAtOnce: the callback waits for room.
+	ahead := make(chan *checkAhead, checksAtOnce-1)
+	handler := func(m jetstream.Msg) {
+		a := &checkAhead{m: m}
+		meta, err := m.Metadata()
+		if err == nil && !e.leaseGone.Load() { // without the lease nothing is read: the judge nak's the message at once
+			a.done = make(chan struct{})
+		}
+		select {
+		case ahead <- a:
+		case <-quit:
+			return
+		}
+		if a.done == nil {
+			return
+		}
+		go func() {
+			defer close(a.done)
+			if e.beforeCheck != nil {
+				if a.err = e.beforeCheck(ctx, meta.Sequence.Stream); a.err != nil {
+					return
+				}
+			}
+			a.mail, a.err = e.checkDelivered(ctx, m, meta.Sequence.Stream)
+		}()
+	}
 	cc, err := pullInbox(e.nc, stream, store.Consumer, pullExpires, pullHeartbeat, handler, e.log.Printf)
 	if err != nil {
 		close(quit)
 		<-workerDone
 		return nil, fmt.Errorf("mash: consume: %w", err)
 	}
+	var stopped atomic.Bool // what is lined up is then left, as what the pull loop has not handed over is
+	judged := make(chan struct{})
+	go func() {
+		defer close(judged)
+		for {
+			var a *checkAhead
+			select {
+			case a = <-ahead:
+			case <-cc.Closed(): // no more comes
+				select {
+				case a = <-ahead:
+				default:
+					return
+				}
+			}
+			if stopped.Load() {
+				continue
+			}
+			judgeOne(a)
+			// A judge that did not wait for the read (mail refused before) waits here, so that no more than checksAtOnce
+			// run. Without the lease nothing is waited for.
+			if a.done != nil && !e.leaseGone.Load() {
+				<-a.done
+			}
+		}
+	}()
 	return func() {
 		// A serve that has lost its lease drains instead of stopping: Stop discards what the client already pulled into its
 		// buffer, and mail discarded unacked is not redelivered to the new holder until the consumer's AckWait (30 s). Drain
-		// hands each buffered message to the handler, which nak's it (the lease is gone) so the new holder gets it at once.
+		// hands each buffered message to the handler, and the judge nak's it (the lease is gone) so the new holder gets it
+		// at once.
 		if e.leaseGone.Load() {
 			cc.Drain()
 		} else {
+			stopped.Store(true)
 			cc.Stop()
 		}
-		select {
-		case <-cc.Closed():
-		case <-time.After(5 * time.Second):
+		late, cancel := context.WithTimeout(context.Background(), 5*time.Second) // for the callback and the judge together
+		defer cancel()
+		for _, done := range []<-chan struct{}{cc.Closed(), judged} {
+			select {
+			case <-done:
+			case <-late.Done():
+			}
 		}
 		close(quit)
 		<-workerDone
@@ -547,6 +624,11 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 // message is disposed of here (refused, a credential, malformed, nak'd). checked is true when it was judged: its number
 // is then in p, also when ok is false.
 func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p delivery.Pending, checked, ok bool) {
+	return e.judgeWith(ctx, m, func(seq uint64) (bool, error) { return e.checkDelivered(ctx, m, seq) })
+}
+
+// judgeWith is judge with check giving what checkDelivered says of m.
+func (e *Endpoint) judgeWith(ctx context.Context, m jetstream.Msg, check func(seq uint64) (bool, error)) (p delivery.Pending, checked, ok bool) {
 	meta, err := m.Metadata()
 	if err != nil {
 		e.log.Printf("message without metadata: %v", err)
@@ -576,7 +658,7 @@ func (e *Endpoint) judge(ctx context.Context, m jetstream.Msg) (p delivery.Pendi
 		_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
 		return p, false, false
 	}
-	mail, err := e.checkDelivered(ctx, m, ref.Seq)
+	mail, err := check(ref.Seq)
 	if err != nil {
 		// Not known, so neither delivered nor refused: tried again.
 		// Silent only when called off: a Receiver's try has a deadline, and one that runs out is told of.
