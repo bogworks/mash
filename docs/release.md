@@ -151,6 +151,11 @@ The numbered steps are what the command does in each state, and the manual path 
    file at X, never the working tree, and refuses unless each named file exists at X and contains the phrase as a
    plain, case-sensitive substring; `<why>` names the requirement and may not be empty. A malformed line is refused
    by number. With no such file there is nothing to check.
+   From 0.7.0, also check that the notes name every exported name of the Go package added or changed since the last
+   release. The release job checks this only after the tag is pushed, so run it here, with the previous release's tag:
+   ```sh
+   go run ./scripts/changelog check-api docs/release-notes/X.Y.Z.md --prev vA.B.C
+   ```
    Merge it and take its merge commit as X.
 3. **Gate, before tagging:** `scripts/release-check <X> <version>` (for example `… 3f2a… 0.5.6`). It fetches main from
    the release repository (never a configured origin), checks X is an ancestor, reads X's check runs through `gh`
