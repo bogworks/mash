@@ -8,11 +8,18 @@ package main
 // no Claude Code in the machine, so going back to the previous plugin is not checked.
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/release"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/scripts/upgradeproof/inventory"
 )
 
@@ -22,6 +29,9 @@ func canGoBack(prev, version string) bool { return !crossesSwitchOn(prev, versio
 // heldMailWait is how long after a restart the step waits for mail the ended session still held. The server delivers it
 // again only when the inbox consumer's ack wait (30 s) has run out; the rest is margin.
 const heldMailWait = 90 * time.Second
+
+// arrivalWait is how long the run waits for a sent message to be shown.
+const arrivalWait = 30 * time.Second
 
 // stepBack is the going-back step: Alice goes back first and works next to Bob on the candidate, then Bob and the
 // administrator go back.
@@ -41,9 +51,8 @@ func (r *runner) stepBack(s *stepCtx) {
 		if !r.mailEntry(s, m.from, m.to, m.token, "shown by the candidate before going back "+m.token, "back", inventory.Delivered) {
 			return
 		}
-		time.Sleep(3 * time.Second)
-		s.need(r.drain(m.to) == nil, m.to.name+"'s hook runs", "")
-		n := r.invOf(m.to.addr).Tally.Shown(inventory.ID{Seq: seqOf(r, m.to.addr, m.token), Sender: m.from.addr, Nonce: m.token})
+		s.need(r.drainUntilShown(m.to, m.from, arrivalWait, m.token) == nil, m.to.name+"'s hook runs", "")
+		n := r.shownTimes(m.to, m.from, m.token)
 		s.ok(n == 1, m.to.name+" was shown "+m.token+" once before going back", "shown %d times", n)
 	}
 	// How the candidate lists Alice's mail, for herself and for the administrator.
@@ -57,30 +66,42 @@ func (r *runner) stepBack(s *stepCtx) {
 		return
 	}
 
+	// The candidate's listings against what the upgrade steps expect, the refusal reasons included: the listings made
+	// after going back are compared with these.
+	for _, l := range []struct {
+		name string
+		rows []inventory.Row
+	}{{"mash inbox", ownBefore}, {"mashctl endpoint inbox", admBefore}} {
+		probs := inventory.Same(r.before, rowsUpTo(l.rows, maxSeq(r.before)), r.invOf(alice.addr).Entries, release.RequiresProofs(r.cfg.prev))
+		s.ok(len(probs) == 0, l.name+": on the candidate the same messages are listed as before the upgrade, the refused ones refused with their reasons",
+			"%d problems", len(probs))
+		for _, p := range probs {
+			s.note("%s", p)
+		}
+	}
+
 	// goBack sends the waiting mail of one side: one message while the candidate session is open (it holds it, not
 	// shown), one while no session is open.
 	goBack := func(p, from *persona, open, closed string) bool {
 		if !r.mailEntry(s, from, p, open, "waiting in the candidate session when going back "+open, "back", inventory.Pending) {
 			return false
 		}
-		time.Sleep(3 * time.Second)
+		err := r.awaitHeld(p, seqOf(r, p.addr, open), heldMailWait)
+		if !s.need(err == nil, p.name+"'s candidate session holds "+open+": delivered to it and not acknowledged", "%v", err) {
+			return false
+		}
 		if !r.reinstallPrevious(s, p, func() {
 			r.mailEntry(s, from, p, closed, "sent while no session was open "+closed, "back", inventory.Pending)
 		}) {
 			return false
 		}
 		// The held message comes back only after the ack wait, so the hook is run until it has been shown.
-		held := inventory.ID{Seq: seqOf(r, p.addr, open), Sender: from.addr, Nonce: open}
 		start := time.Now()
-		err := r.drain(p)
-		for err == nil && r.invOf(p.addr).Tally.Shown(held) == 0 && time.Since(start) < heldMailWait {
-			time.Sleep(3 * time.Second)
-			err = r.drain(p)
-		}
+		err = r.drainUntilShown(p, from, heldMailWait, open, closed)
 		s.ok(err == nil, p.name+"'s hook of "+r.cfg.prev+" runs", "%v", err)
 		s.note("%s: the hook was run for %s after the new session had started and scanned, waiting for %s", p.name, time.Since(start).Round(time.Second), open)
 		for _, token := range []string{open, closed} {
-			n := r.invOf(p.addr).Tally.Shown(inventory.ID{Seq: seqOf(r, p.addr, token), Sender: from.addr, Nonce: token})
+			n := r.shownTimes(p, from, token)
 			s.ok(n == 1, p.name+": waiting mail "+token+" arrives exactly once after going back", "shown %d times", n)
 		}
 		return true
@@ -91,6 +112,18 @@ func (r *runner) stepBack(s *stepCtx) {
 	}
 	s.note("mixed pair: alice is back on %s, bob is on %s", r.cfg.prev, r.cfg.version)
 	r.mixed(s, alice, bob, "back-mixed", "h")
+	// Judged now: once Bob goes back, the previous release could deliver what the candidate did not.
+	mixedShown := true
+	for _, m := range []struct {
+		token    string
+		from, to *persona
+	}{{"h01", alice, bob}, {"h02", bob, alice}} {
+		n := r.shownTimes(m.to, m.from, m.token)
+		mixedShown = s.ok(n == 1, m.to.name+" was shown "+m.token+" once in the mixed pair", "shown %d times", n) && mixedShown
+	}
+	if !mixedShown {
+		return
+	}
 	if !goBack(bob, alice, "k03", "k04") {
 		return
 	}
@@ -110,13 +143,7 @@ func (r *runner) stepBack(s *stepCtx) {
 	s.note("in the listing checks below, \"before the upgrade\" means on the candidate and \"after\" means gone back")
 	entries := r.invOf(alice.addr).Entries
 	same := func(name string, before, after []inventory.Row) {
-		limit := maxSeq(before)
-		var kept []inventory.Row
-		for _, row := range after {
-			if row.Seq <= limit {
-				kept = append(kept, row)
-			}
-		}
+		kept := rowsUpTo(after, maxSeq(before))
 		probs := inventory.Same(before, kept, entries, release.RequiresProofs(r.cfg.prev))
 		s.ok(len(probs) == 0, name+": the same messages are listed, the refused ones still refused with their reasons",
 			"%d refused of %d, %d before; %d problems", refusedRows(kept), len(kept), refusedRows(before), len(probs))
@@ -141,6 +168,63 @@ func (r *runner) stepBack(s *stepCtx) {
 			s.note("%s: %s", p.name, pr)
 		}
 		r.evid["inventory-"+p.name+"-after-back.json"] = iv.Entries
+	}
+}
+
+// rowsUpTo is the rows numbered limit or lower.
+func rowsUpTo(rows []inventory.Row, limit uint64) []inventory.Row {
+	var kept []inventory.Row
+	for _, row := range rows {
+		if row.Seq <= limit {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
+// awaitHeld waits until the server shows message seq of p's inbox delivered and not acknowledged, and everything before
+// it acknowledged: the open session holds it. An earlier message can stay unacknowledged until the server has delivered
+// it again, so wait must be longer than the ack wait. It asks with p's own credentials.
+func (r *runner) awaitHeld(p *persona, seq uint64, wait time.Duration) error {
+	addr, err := sap.NewAddress(owner, group, p.name)
+	if err != nil {
+		return err
+	}
+	servers, err := serversOf(p.cfg)
+	if err != nil {
+		return err
+	}
+	nc, err := nats.Connect(servers, nats.UserCredentials(filepath.Join(p.cfg, p.addr+".creds")), nats.RootCAs(filepath.Join(p.cfg, "ca.pem")),
+		nats.CustomInboxPrefix(addr.InboxPrefix()), nats.Timeout(15*time.Second), nats.Name("at011 consumer check"))
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	cons, err := js.Consumer(ctx, addr.InboxStream(), store.Consumer)
+	if err != nil {
+		return err
+	}
+	seen := "nothing was read"
+	for {
+		ci, err := cons.Info(ctx)
+		if err == nil {
+			seen = fmt.Sprintf("delivered up to %d, acknowledged up to %d, %d unacknowledged", ci.Delivered.Stream, ci.AckFloor.Stream, ci.NumAckPending)
+			if ci.Delivered.Stream == seq && ci.AckFloor.Stream == seq-1 && ci.NumAckPending == 1 {
+				r.log.printf("  inbox consumer of %s: %s", p.addr, seen)
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("message %d is not held after %s: %s", seq, wait, seen)
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 }
 
@@ -172,14 +256,10 @@ func (r *runner) installPrevious(s *stepCtx, p *persona) bool {
 		return false
 	}
 	all := true
-	for _, n := range release.Programs {
+	for _, n := range release.UpgradePrograms {
 		want, listed := sumsLine(r.prevSums, n+"-"+r.goos+"-"+r.goarch)
-		if !listed {
-			s.note("%s: %s has no %s; the candidate's stays installed", p.name, r.oldTag(), n)
-			continue
-		}
 		got, _ := fileSHA(p.bin(n))
-		all = s.ok(got == want, p.name+": installed "+n+" is the published "+r.oldTag()+" build", "installed %s, published %s", got, want) && all
+		all = s.ok(listed && got == want, p.name+": installed "+n+" is the published "+r.oldTag()+" build", "installed %s, published %s", got, want) && all
 	}
 	return all
 }

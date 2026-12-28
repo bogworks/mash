@@ -277,6 +277,30 @@ func (r *runner) drain(p *persona) error {
 	return fmt.Errorf("the hook of %s still showed mail after 12 runs", p.name)
 }
 
+// shownTimes is how many times p's hook showed the message with token that from sent.
+func (r *runner) shownTimes(p, from *persona, token string) int {
+	return r.invOf(p.addr).Tally.Shown(inventory.ID{Seq: seqOf(r, p.addr, token), Sender: from.addr, Nonce: token})
+}
+
+// drainUntilShown drains p's hook until it has shown every one of the tokens that from sent, or wait has passed. The
+// error is the hook's; the caller judges what was shown.
+func (r *runner) drainUntilShown(p, from *persona, wait time.Duration, tokens ...string) error {
+	deadline := time.Now().Add(wait)
+	for {
+		if err := r.drain(p); err != nil {
+			return err
+		}
+		missing := false
+		for _, t := range tokens {
+			missing = missing || r.shownTimes(p, from, t) == 0
+		}
+		if !missing || time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 func (r *runner) invOf(addr string) *invSet {
 	if r.inv[addr] == nil {
 		r.inv[addr] = &invSet{Tally: inventory.NewTally()}

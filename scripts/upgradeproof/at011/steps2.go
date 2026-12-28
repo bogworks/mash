@@ -110,12 +110,10 @@ func (r *runner) step4(s *stepCtx) {
 // mixed does one round of mail, who and prompt between two personas, a on one version and b on the other.
 func (r *runner) mixed(s *stepCtx, a, b *persona, phase, pre string) {
 	if r.mailEntry(s, a, b, pre+"01", "from "+a.name+" to "+b.name+" "+pre+"01", phase, inventory.Pending) {
-		time.Sleep(3 * time.Second)
-		s.need(r.drain(b) == nil, b.name+"'s hook runs", "")
+		s.need(r.drainUntilShown(b, a, arrivalWait, pre+"01") == nil, b.name+"'s hook runs", "")
 	}
 	if r.mailEntry(s, b, a, pre+"02", "from "+b.name+" to "+a.name+" "+pre+"02", phase, inventory.Pending) {
-		time.Sleep(3 * time.Second)
-		s.need(r.drain(a) == nil, a.name+"'s hook runs", "")
+		s.need(r.drainUntilShown(a, b, arrivalWait, pre+"02") == nil, a.name+"'s hook runs", "")
 	}
 	for _, p := range []*persona{a, b} {
 		res := r.mash(p, "who", "--json")
