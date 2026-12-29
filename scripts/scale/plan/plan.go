@@ -119,7 +119,7 @@ func (p *Plan) flow() {
 	all, hot := p.Profile.FlowMails, p.Profile.HotMails
 	toMailbox, other := 0, 0
 	for i := range all {
-		at := spread(i, all, 0, FlowFor-30*time.Second)
+		at := spread(i, all, 0, FlowFor-90*time.Second) // the last mail has its wake time left
 		if (i+1)*hot/all > i*hot/all {
 			from := p.spreadOut[1+toMailbox%fewSenders]
 			toMailbox++

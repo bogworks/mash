@@ -8,6 +8,9 @@ R2-home-and-tmp internal/config/config.go 1
 R2-home-and-tmp scripts/releasecheck/publish.go 1
 R2-home-and-tmp scripts/releasecheck/sums.go 1
 
+# the scale test (a developer tool in this repo) names the nats-server module path to build it from go.mod; no installed mash has this code
+R3-foreign-org-url scripts/scale/main.go 1
+
 # test-only proof runner that downloads pinned upstream tools (gh, nats-server, natscli) into a throwaway guest, each checked against its release checksums; no installed mash reaches these URLs
 R3-foreign-org-url scripts/upgradeproof/at011/fetch.go 3
 
