@@ -572,7 +572,7 @@ jobs:
 	}
 }
 
-// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset, queue-draft-runs and the changes, test, pr-check and full-tier jobs), and no other job in
+// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset, queue-draft-runs and the changes, test, pr-check and full-tier jobs) and the checks that only read the tree (ADR 0305), and no other job in
 // any workflow, so a heavy test job can never occupy a gate runner.
 func TestGateJobsUseGateRunners(t *testing.T) {
 	want := map[string]bool{
@@ -586,6 +586,7 @@ func TestGateJobsUseGateRunners(t *testing.T) {
 		"ci.yml/full-tier":                      true,
 		"ci.yml/test":                           true,
 		"lint.yml/changes":                      true,
+		"lint.yml/changelog-notes":              true,
 		"security.yml/changes":                  true,
 	}
 	files, err := filepath.Glob("../../.github/workflows/*.yml")
@@ -633,10 +634,10 @@ func TestGateJobsUseGateRunners(t *testing.T) {
 // built from the base revision, which a merge group names in a field of its own: without it the combined commit would build the checker.
 func TestGateCheckersComeFromTheBaseRevision(t *testing.T) {
 	const base = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}"
-	for _, jn := range []string{"docs-lint", "adr-numbers"} {
-		j, ok := load(t, "ci.yml").Jobs[jn]
+	for jn, file := range map[string]string{"docs-lint": "ci.yml", "adr-numbers": "ci.yml", "changelog-notes": "lint.yml"} {
+		j, ok := load(t, file).Jobs[jn]
 		if !ok {
-			t.Errorf("ci.yml has no job %s", jn)
+			t.Errorf("%s has no job %s", file, jn)
 			continue
 		}
 		refs := map[string]string{}
@@ -662,6 +663,9 @@ func TestGateCheckersComeFromTheBaseRevision(t *testing.T) {
 			for _, line := range strings.Split(st.Run, "\n") {
 				if strings.Contains(line, "go build") && !strings.Contains(line, "(cd base && go build ") {
 					t.Errorf("%s: builds outside base: %s", jn, line)
+				}
+				if strings.Contains(line, "bash ") && strings.TrimSpace(line) != "(cd base && bash scripts/ci-changelog-notes)" {
+					t.Errorf("%s: runs the script outside base: %s", jn, line)
 				}
 			}
 		}
