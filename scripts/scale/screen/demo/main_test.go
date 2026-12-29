@@ -40,7 +40,7 @@ func ledger(t *testing.T) string {
 			Kind: record.Task, Seq: n}})
 	}
 	send := func(at, n int) {
-		add(at, record.Event{Sent: &record.Attempt{Mark: record.Mark(n), From: one, To: two, Accepted: true,
+		add(at, record.Event{Sent: &record.Attempt{Mark: record.Mark(n), From: one, To: two, Outcome: record.Accepted,
 			BodySHA256: sum}})
 	}
 	arrive := func(at, n int) {
@@ -211,9 +211,9 @@ func passing(t *testing.T, lost string) string {
 		seq[[2]string{f, g}]++
 		add(-60, record.Event{Planned: &record.Send{Mark: mark, From: f, To: g, Phase: ph, Kind: kind,
 			Seq: seq[[2]string{f, g}], ExpectRefused: arrive < 0}})
-		a := record.Attempt{Mark: mark, From: f, To: g, Accepted: arrive >= 0, BodySHA256: record.BodySHA256(mark)}
-		if !a.Accepted {
-			a.Error = "no server"
+		a := record.Attempt{Mark: mark, From: f, To: g, Outcome: record.Accepted, BodySHA256: record.BodySHA256(mark)}
+		if arrive < 0 {
+			a.Outcome, a.Error = record.Refused, "no server"
 		}
 		add(sent, record.Event{Sent: &a})
 		if arrive >= 0 && mark != lost {
@@ -400,7 +400,7 @@ func whole(t *testing.T, drop func(seconds int, e record.Event) bool) string {
 			Kind: record.Task, Seq: n + 1}})
 	}
 	mail := func(sent, arrived, n int) {
-		add(sent, record.Event{Sent: &record.Attempt{Mark: record.Mark(n), From: one, To: two, Accepted: true,
+		add(sent, record.Event{Sent: &record.Attempt{Mark: record.Mark(n), From: one, To: two, Outcome: record.Accepted,
 			BodySHA256: sum}})
 		add(arrived, record.Event{Arrival: &record.Arrival{Receiver: two, Sender: one, Mark: record.Mark(n),
 			BodySHA256: sum, Order: n, How: record.ByHook, Kind: record.Task}})
