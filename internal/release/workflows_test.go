@@ -151,13 +151,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			}
 			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
 			// nightly twin (ADR 0123: same timeout) may take 75, and so may test (changed), whose choice can be the full suite; every
-			// other job keeps 60, except the nightly policy end-to-end suite, whose tests alone take about an hour: 100 (ADR 0326).
+			// other job keeps 60, except the nightly policy end-to-end suite, whose tests alone take over an hour: 130 (ADR 0329).
 			limit := 60
 			if (name == "ci.yml" && (jn == "test" || jn == "test-changed")) || (name == "nightly.yml" && jn == "test-eph") {
 				limit = 75
 			}
 			if name == "nightly.yml" && jn == "policy-e2e" {
-				limit = 100
+				limit = 130
 			}
 			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
