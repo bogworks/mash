@@ -179,7 +179,7 @@ const goCacheCall = "if [ -f scripts/ci-go-caches ]; then scripts/ci-go-caches %
 // platform CI tests, macOS included, and the script avoids GNU-only find options for that reason.
 var goCacheJobs = map[string]string{
 	"ci.yml/conformance":       "check",
-	"ci.yml/test-changed":      "race",
+	"ci.yml/test-changed":      "check",
 	"lint.yml/lint":            "check",
 	"security.yml/govulncheck": "check",
 }
@@ -228,10 +228,10 @@ func TestWorkflows_goCacheStepsCallCIGoCaches(t *testing.T) {
 	}
 }
 
-// The Linux test jobs (test, test-policy, test-eph) run their steps through the local action .github/actions/go-test, so the
+// The Linux test jobs (test-part, test-policy, test-eph) run their steps through the local action .github/actions/go-test, so the
 // race warm-up step lives in that action: the action runs ci-go-caches race, exactly as pinned, before its setup-go step,
 // and each job checks out first (a local action is read from the checkout) and calls the action with exactly the inputs
-// below: ci.yml's two jobs name one part each, and the nightly job names none, so it runs both. Only the untagged part reads the
+// below: ci.yml's two jobs name one part each (test-part also its shard), and the nightly job names none, so it runs both. Only the untagged part reads the
 // forbidden words. Neither step has an if or a continue-on-error: with one, the job would pass without the tests.
 func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	t.Parallel()
@@ -264,7 +264,7 @@ func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	}
 	words := "${{ vars.MASH_FORBIDDEN_WORDS }}"
 	for jn, want := range map[string]map[string]any{
-		"ci.yml/test":          {"part": "untagged", "forbidden-words": words},
+		"ci.yml/test-part":     {"part": "untagged", "shard": "${{ matrix.shard }}/2", "forbidden-words": words},
 		"ci.yml/test-policy":   {"part": "policy"},
 		"nightly.yml/test-eph": {"forbidden-words": words},
 	} {
@@ -312,15 +312,22 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n[ \"go $*\" != \"$GO_FAIL\" ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// run runs the steps of one part up to the first that fails, with the command fail failing, and returns its go vet and
-	// test commands, in order.
-	run := func(part, fail string) ([]string, error) {
+	if got := a.Inputs["shard"].Default; got != "" {
+		t.Errorf("shard defaults to %q, want empty (the nightly job runs everything)", got)
+	}
+	// run runs the steps of one part and shard up to the first that fails, with the command fail failing, and returns its go
+	// vet and test commands, in order.
+	run := func(part, shard, fail string) ([]string, error) {
 		log := filepath.Join(t.TempDir(), "log")
 		for _, st := range a.Runs.Steps {
 			switch st.If {
 			case "":
 			case "${{ inputs.part != 'policy' }}":
 				if part == "policy" {
+					continue
+				}
+			case "${{ inputs.part != 'policy' && (inputs.shard == '' || startsWith(inputs.shard, '1/')) }}":
+				if part == "policy" || shard != "" && !strings.HasPrefix(shard, "1/") {
 					continue
 				}
 			case "${{ inputs.part != 'untagged' }}":
@@ -343,6 +350,12 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", st.Run)
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log, "GO_FAIL="+fail)
+			if v, ok := st.Env["SHARD"]; ok {
+				if v != "${{ inputs.shard }}" {
+					t.Errorf("step %q: SHARD = %q", st.Name, v)
+				}
+				cmd.Env = append(cmd.Env, "SHARD="+shard)
+			}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("step %q: %w\n%s", st.Name, err, out)
 			}
@@ -359,21 +372,29 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		}
 		return out, nil
 	}
-	suite := func(part string) []string {
-		got, err := run(part, "")
+	suite := func(part, shard string) []string {
+		got, err := run(part, shard, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
-	untagged, policy, all := suite("untagged"), suite("policy"), suite("all")
+	untagged, policy, all := suite("untagged", ""), suite("policy", ""), suite("all", "")
+	const test = "go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -split ./cmd/mash/ -parts "
+	// The first shard vets too, the others only test.
+	if got, want := suite("untagged", "1/2"), []string{"go vet ./...", test + "8 -timeout 30m -shard 1/2 ./..."}; !slices.Equal(got, want) {
+		t.Errorf("shard 1/2 runs %q, want %q", got, want)
+	}
+	if got, want := suite("untagged", "2/2"), []string{test + "8 -timeout 30m -shard 2/2 ./..."}; !slices.Equal(got, want) {
+		t.Errorf("shard 2/2 runs %q, want %q", got, want)
+	}
 	for _, tc := range []struct {
 		part      string
 		got, want []string
 	}{
 		{"untagged", untagged, []string{
 			"go vet ./...",
-			"go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 30m ./...",
+			test + "4 -timeout 30m ./...",
 		}},
 		{"policy", policy, []string{
 			"go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/",
@@ -384,7 +405,7 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 			t.Errorf("part %s runs\n%s\nwant\n%s", tc.part, strings.Join(tc.got, "\n"), strings.Join(tc.want, "\n"))
 		}
 		for _, fail := range append(tc.want, "go mod verify") {
-			if _, err := run(tc.part, fail); err == nil {
+			if _, err := run(tc.part, "", fail); err == nil {
 				t.Errorf("part %s passes although %q failed", tc.part, fail)
 			}
 		}
@@ -393,7 +414,7 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		t.Errorf("the parts run %q, all runs %q", both, all)
 	}
 	// A value that names no part drops nothing.
-	if got := suite("polcy"); !slices.Equal(got, all) {
+	if got := suite("polcy", ""); !slices.Equal(got, all) {
 		t.Errorf("an unknown part runs %q, want everything: %q", got, all)
 	}
 }

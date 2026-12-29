@@ -1,41 +1,24 @@
-// Command ci-test-changed runs the tests a change can affect: the push job of
-// ci.yml, test (changed) (ADR 0274). The merge queue runs the full suite; this
-// is the early answer, not the gate.
+// Command ci-test-changed runs the tests a change is most likely to break: the push job of ci.yml, test (changed)
+// (ADR 0274), after it built and vetted the whole tree. The merge queue runs the full suite; this is the early answer,
+// not the gate.
 //
 //	ci-test-changed [-n] <base revision>
 //
-// It runs in the root of a checkout and compares HEAD with <base revision>. It
-// prints one line for each package it chose and why, then runs their tests
-// with the race detector (-n: it prints the commands and runs nothing).
-// cmd/mashctl and internal/endpoint run through scripts/ci-test-parts of the
-// checkout, in four processes each (ADR 0285).
+// It runs in the root of a checkout and compares HEAD with <base revision>. It prints what it chose and why, then runs
+// the tests without the race detector (-n: it prints the commands and runs nothing).
 //
-// Exit status: 0 the tests passed (or there are none to run), 1 a test failed,
-// 3 the change needs the full suite, which the caller runs. Every doubt is a 3.
+// Exit status: 0 the tests passed (or there are none to run), 1 a test failed or the choice itself failed, 2 usage.
 //
-// The rule, for each changed path:
+// The rule:
 //
-//   - go.mod, go.sum, .github/ and this command: the full suite.
-//   - A Go file, a file a package embeds, or a data file inside a package's
-//     folder under cmd/ or internal/ or under testdata/ at the root: that package, and every package whose
-//     build or tests import it, directly or not, with or without the policy
-//     tag. For a Go file that is no test, also the packages whose tests name
-//     its folder, as a test that builds a command does.
-//   - A Markdown file, or a file under one of knownTops: the packages whose
-//     tests name the path or a folder above it.
-//   - Anything else: the full suite.
-//
-// A Go file at the root or under cmd/, example/, internal/ or scripts/ that is
-// no test also runs treeTests, which read the whole tree and so import nothing of what they check
-// (ADR 0291).
-//
-// cmd/mashctl runs without the tests slowTests matches, except those defined in
-// a test file the change touches. The policy build is tested only when a
-// file only that build compiles changed, or internal/policycheck or
-// internal/features did.
-//
-// CI builds this one file from the base revision, so it uses the standard
-// library only and must stay the only non-test file of its package.
+//   - Chosen are the packages a changed path is part of (a Go file, an embedded file, a data file inside a package's
+//     folder under cmd/ or internal/ or under testdata/ at the root), and the packages whose tests name a changed file
+//     that is no Go file, or a folder above it. The packages that import a chosen one are not.
+//   - In a long package (longPackages) only the tests, examples and fuzz targets defined in changed test files run.
+//   - When a file only the policy build compiles, or internal/policycheck or internal/features, changed: the chosen of
+//     those two packages also with the policy tag, and in cmd/mashctl the tests of the changed test files that only the
+//     policy build compiles.
+//   - For a path no rule knows (go.mod, go.sum, a file of a package that is gone) nothing runs, and a line says so.
 package main
 
 import (
@@ -59,40 +42,16 @@ import (
 	"strings"
 )
 
-const (
-	self     = "scripts/ci-test-changed/"
-	mashctl  = "cmd/mashctl"
-	endpoint = "internal/endpoint"
-	// slowTests are the tests of cmd/mashctl a push skips. It is a list of
-	// what to skip, so a new test runs unless its name matches.
-	slowTests = `^(TestEndpoint|TestStrict|TestConformance$)`
-)
+const mashctl = "cmd/mashctl"
 
 var (
-	slow = regexp.MustCompile(slowTests)
-	// knownTops are the folders whose files are read by the tests that name
-	// them, and compiled into nothing.
-	knownTops = []string{"spec/", "docs/", "plugin/", "skills/", "contracts/", "scripts/", ".claude-plugin/", "changelog.d/", "ci/"}
-	// policyPackages are the ones the full suite tests with the policy tag
-	// (.github/actions/go-test).
-	policyPackages = []string{mashctl, "internal/policycheck", "internal/features"}
-	// treeTests are the tests that read the source files of the whole tree. A
-	// new one is added here; main_test.go checks that each is there.
-	// TestWhatTheDoorOffers reads no source: it runs with the door's other test.
-	treeTests = []treeTest{
-		{"cmd/mash", "TestNoForeignToolInSource"},
-		{"internal/ctlkeys", "TestAccountWritersAreListed"},
-		{endpoint, "TestS5AT010_ImportBansAndConstructionCount"},
-		{"internal/mashdoor", "TestWhoImportsTheDoor"},
-		{"internal/mashdoor", "TestWhatTheDoorOffers"},
-		{"internal/natsfixture", "TestNoReleaseCodeImportsFixture"},
-		{"internal/portable", "TestPortableCode"},
-		{"internal/release", "TestAT018NoZoneTokensOutsideTheAllowList"},
-	}
+	// longPackages are the folders of the packages whose full tests take too long for a push.
+	longPackages = []string{".", "cmd/mash", mashctl, "internal/endpoint", "scripts/releasecheck"}
+	// policyPackages are tested whole with the policy tag when the change touches the policy build.
+	policyPackages = []string{"internal/features", "internal/policycheck"}
+	// testName is the name of a test, an example or a fuzz target.
+	testName = regexp.MustCompile(`^(Test|Example|Fuzz)($|[^a-z])`)
 )
-
-// treeTest is one test and the folder of its package.
-type treeTest struct{ pkg, test string }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -106,18 +65,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	p, err := choose(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintf(stdout, "the full suite: %v\n", err)
-		return 3
+		fmt.Fprintf(stderr, "ci-test-changed: cannot choose the tests: %v\n", err)
+		return 1
 	}
 	for _, l := range p.lines {
 		fmt.Fprintln(stdout, l)
 	}
-	if p.full != "" {
-		fmt.Fprintf(stdout, "the full suite: %s\n", p.full)
-		return 3
-	}
 	if len(p.commands) == 0 {
-		fmt.Fprintln(stdout, "no package to test")
+		fmt.Fprintln(stdout, "no test to run")
 	}
 	code := 0
 	for _, c := range p.commands {
@@ -135,10 +90,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// plan is what a change needs: the full suite and why, or the commands to run.
+// plan is what a change needs: the lines that say why, and the commands to run.
 type plan struct {
-	full     string
-	lines    []string // one per chosen package, and per path that chose none
+	lines    []string
 	commands [][]string
 }
 
@@ -153,14 +107,6 @@ func choose(base string) (plan, error) {
 			paths = append(paths, p)
 		}
 	}
-	if len(paths) == 0 {
-		return plan{full: "no path changed"}, nil
-	}
-	for _, p := range paths {
-		if p == "go.mod" || p == "go.sum" || strings.HasPrefix(p, ".github/") || strings.HasPrefix(p, self) {
-			return plan{full: p + " changed"}, nil
-		}
-	}
 	pkgs, err := list()
 	if err != nil {
 		return plan{}, err
@@ -169,62 +115,29 @@ func choose(base string) (plan, error) {
 	var pl plan
 	changed := map[string][]string{} // package -> its changed files
 	read := map[string]bool{}        // paths a test may read by name -> whether a package is chosen for it
-	folders := map[string]bool{}     // folders of the changed Go files that are no tests
 	for _, p := range paths {
-		owners, byName, ok := classify(p, pkgs)
-		if !ok {
-			return plan{full: p + ": no rule for this path"}, nil
-		}
+		owners, byName := classify(p, pkgs)
 		for _, o := range owners {
 			changed[o] = append(changed[o], p)
 		}
 		if byName {
 			read[p] = len(owners) > 0
-		} else if !strings.HasSuffix(p, "_test.go") {
-			folders[path.Dir(p)] = true
+		} else if len(owners) == 0 {
+			pl.lines = append(pl.lines, p+": no rule for this path, nothing runs for it")
 		}
 	}
 
 	why := map[string]string{}
-	var queue []string
-	for _, d := range sortedKeys(changed) {
-		why[d] = "changed: " + changed[d][0]
-		if n := len(changed[d]) - 1; n > 0 {
+	for d, files := range changed {
+		why[d] = "changed: " + files[0]
+		if n := len(files) - 1; n > 0 {
 			why[d] += fmt.Sprintf(" and %d more", n)
 		}
-		queue = append(queue, d)
 	}
-	for len(queue) > 0 {
-		d := queue[0]
-		queue = queue[1:]
-		for _, i := range sortedKeys(pkgs) {
-			if why[i] == "" && pkgs[i].imports[d] {
-				why[i] = "imports " + d
-				queue = append(queue, i)
-			}
-		}
-	}
-	// An import in a test reaches that package's tests and no further: whoever
-	// imports the package does not get its tests.
-	built := sortedKeys(why)
-	for _, i := range sortedKeys(pkgs) {
-		for _, d := range built {
-			if why[i] == "" && pkgs[i].testImports[d] {
-				why[i] = "its tests import " + d
-			}
-		}
-	}
-	if len(read)+len(folders) > 0 {
+	if len(read) > 0 {
 		names, err := namedPaths(pkgs)
 		if err != nil {
 			return plan{}, err
-		}
-		for _, f := range sortedKeys(folders) {
-			for d, n := range names {
-				if why[d] == "" && n[f] {
-					why[d] = "its tests name " + f
-				}
-			}
 		}
 		for _, p := range sortedKeys(read) {
 			found := read[p]
@@ -243,96 +156,78 @@ func choose(base string) (plan, error) {
 		}
 	}
 
-	policy := false
-	for _, p := range paths {
-		if strings.HasPrefix(p, "internal/policycheck/") || strings.HasPrefix(p, "internal/features/") || policyOnly(base, p) || policyOnly("HEAD", p) {
-			policy = true
-		}
+	policy := slices.ContainsFunc(paths, func(p string) bool {
+		return slices.Contains(policyPackages, path.Dir(p)) || policyOnly(base, p) || policyOnly("HEAD", p)
+	})
+	goTest := func(args ...string) []string {
+		return append([]string{"go", "test", "-count=1", "-timeout", "15m"}, args...)
 	}
-	var plain, tagged []string
+	only := func(d string, tests []string, args ...string) []string {
+		return goTest(append(args, "-run", "^("+strings.Join(tests, "|")+")$", folder(d))...)
+	}
+	var whole, tagged []string
+	var long [][]string
 	for _, d := range sortedKeys(why) {
-		note := ""
-		if d == mashctl {
-			note = " (without " + slowTests + ")"
-		}
-		pl.lines = append(pl.lines, d+": "+why[d]+note)
-		if d != mashctl && pkgs[d].plain {
-			plain = append(plain, "./"+d)
-		}
+		pl.lines = append(pl.lines, d+": "+why[d])
 		if policy && slices.Contains(policyPackages, d) {
-			pl.lines = append(pl.lines, d+", policy tag: the change touches the policy build"+note)
-			if d != mashctl {
-				tagged = append(tagged, "./"+d)
-			}
+			pl.lines = append(pl.lines, d+", policy tag: the change touches the policy build")
+			tagged = append(tagged, folder(d))
 		}
-	}
-	goTest := func(args ...string) {
-		pl.commands = append(pl.commands, append([]string{"go", "test", "-count=1", "-race", "-timeout", "30m"}, args...))
-	}
-	// inParts is goTest with the tests of one package of args in four processes.
-	inParts := func(split string, args ...string) {
-		pl.commands = append(pl.commands, append([]string{"go", "run", "./scripts/ci-test-parts", "-split", "./" + split, "-parts", "4", "-timeout", "30m"}, args...))
-	}
-	switch {
-	case slices.Contains(plain, "./"+endpoint):
-		inParts(endpoint, plain...)
-	case len(plain) > 0:
-		goTest(plain...)
-	}
-	if why[mashctl] != "" {
-		slowPlain, slowTagged, err := slowTestsIn(changed[mashctl], pkgs[mashctl])
+		p := pkgs[d]
+		if !slices.Contains(longPackages, d) {
+			if p.plain {
+				whole = append(whole, folder(d))
+			}
+			continue
+		}
+		plain, err := testsIn(changed[d], func(f string) bool { return p.plainTests[f] })
 		if err != nil {
 			return plan{}, err
 		}
-		inParts(mashctl, "-skip", slowTests, "./"+mashctl)
-		if len(slowPlain) > 0 {
-			pl.lines = append(pl.lines, mashctl+", also "+strings.Join(slowPlain, " ")+": in a changed test file")
-			goTest("-run", "^("+strings.Join(slowPlain, "|")+")$", "./"+mashctl)
-		}
-		if policy {
-			inParts(mashctl, "-tags", "policy", "-skip", slowTests, "./"+mashctl)
-			if len(slowTagged) > 0 {
-				pl.lines = append(pl.lines, mashctl+", policy tag, also "+strings.Join(slowTagged, " ")+": in a changed test file")
-				goTest("-tags", "policy", "-run", "^("+strings.Join(slowTagged, "|")+")$", "./"+mashctl)
+		var policyTests []string
+		if d == mashctl {
+			if policyTests, err = testsIn(changed[d], func(f string) bool { return p.policyTests[f] && !p.plainTests[f] }); err != nil {
+				return plan{}, err
 			}
 		}
+		if len(plain) > 0 {
+			pl.lines = append(pl.lines, d+", a long package: only "+strings.Join(plain, " ")+", of the changed test files")
+			long = append(long, only(d, plain))
+		}
+		if len(policyTests) > 0 {
+			pl.lines = append(pl.lines, d+", policy tag: only "+strings.Join(policyTests, " ")+", of the changed test files")
+			long = append(long, only(d, policyTests, "-tags", "policy"))
+		}
+		if len(plain)+len(policyTests) == 0 {
+			pl.lines = append(pl.lines, d+", a long package: no test in a changed test file, nothing runs there")
+		}
 	}
+	if len(whole) > 0 {
+		pl.commands = append(pl.commands, goTest(whole...))
+	}
+	pl.commands = append(pl.commands, long...)
 	if len(tagged) > 0 {
-		goTest(append([]string{"-tags", "policy"}, tagged...)...)
-	}
-	if slices.ContainsFunc(paths, treeSource) {
-		var names, dirs []string
-		for _, tt := range treeTests {
-			// A chosen package runs all its tests already.
-			if why[tt.pkg] == "" && pkgs[tt.pkg] != nil {
-				pl.lines = append(pl.lines, tt.pkg+", "+tt.test+": reads the whole tree")
-				names = append(names, tt.test)
-				if !slices.Contains(dirs, "./"+tt.pkg) {
-					dirs = append(dirs, "./"+tt.pkg)
-				}
-			}
-		}
-		if len(dirs) > 0 {
-			goTest(append([]string{"-run", "^(" + strings.Join(names, "|") + ")$"}, dirs...)...)
-		}
+		pl.commands = append(pl.commands, goTest(append([]string{"-tags", "policy"}, tagged...)...))
 	}
 	return pl, nil
 }
 
-// treeSource says whether treeTests read the changed path p.
-func treeSource(p string) bool {
-	return (path.Dir(p) == "." || slices.ContainsFunc([]string{"cmd/", "example/", "internal/", "scripts/"}, func(t string) bool { return strings.HasPrefix(p, t) })) &&
-		strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
+// folder is the go command's argument for the package in folder d.
+func folder(d string) string {
+	if d == "." {
+		return d
+	}
+	return "./" + d
 }
 
-// classify says which packages a changed path is part of, and whether tests
-// may read it by name. ok is false for a path the rule does not know.
-func classify(p string, pkgs map[string]*pkg) (owners []string, byName, ok bool) {
+// classify says which packages a changed path is part of, and whether tests may read it by name. Neither: no rule
+// knows the path.
+func classify(p string, pkgs map[string]*pkg) (owners []string, byName bool) {
 	rootData := strings.HasPrefix(p, "testdata/") // of the package at the root
 	inData := rootData || strings.Contains(p, "/testdata/")
 	code := strings.HasSuffix(p, ".go") && !inData
 	if code && pkgs[path.Dir(p)] != nil {
-		return []string{path.Dir(p)}, false, true
+		return []string{path.Dir(p)}, false
 	}
 	for _, d := range sortedKeys(pkgs) {
 		if pkgs[d].embeds[p] {
@@ -350,46 +245,29 @@ func classify(p string, pkgs map[string]*pkg) (owners []string, byName, ok bool)
 	if len(owners) == 0 && !code && rootData && pkgs["."] != nil {
 		owners = []string{"."}
 	}
-	switch {
-	case len(owners) > 0:
-		return owners, true, true
-	case code && !strings.HasPrefix(p, "docs/"):
-		return nil, false, false // its package is gone, or neither build compiles it
-	case markdown || slices.ContainsFunc(knownTops, func(t string) bool { return strings.HasPrefix(p, t) }):
-		return nil, true, true
-	}
-	return nil, false, false
+	// Many tests write a go.mod of their own, so the name alone does not say that they read the module's.
+	return owners, !code && p != "go.mod" && p != "go.sum"
 }
 
 // pkg is a package of the module, over the plain and the policy build.
 type pkg struct {
-	plain       bool            // the plain build has it
-	imports     map[string]bool // folders of the module's packages it imports
-	testImports map[string]bool // the same for its tests
+	plain       bool // the plain build has it
 	embeds      map[string]bool
 	tests       map[string]bool // test files either build compiles
 	plainTests  map[string]bool // test files the plain build compiles
 	policyTests map[string]bool // test files the policy build compiles
 }
 
-// list returns the module's packages by folder ("." for the root), as go test
-// -race sees them: -race for what only the race build compiles, -test for the
-// files a test embeds.
+// list returns the module's packages by folder ("." for the root), with -test for the files a test embeds.
 func list() (map[string]*pkg, error) {
 	mod, err := output("go", "list", "-m")
 	if err != nil {
 		return nil, err
 	}
 	module := strings.TrimSpace(string(mod))
-	folder := func(importPath string) (string, bool) {
-		if importPath == module {
-			return ".", true
-		}
-		return strings.CutPrefix(importPath, module+"/")
-	}
 	pkgs := map[string]*pkg{}
 	for _, tags := range []string{"", "policy"} {
-		out, err := output("go", "list", "-race", "-test", "-tags", tags, "-json=ImportPath,ForTest,Match,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
+		out, err := output("go", "list", "-test", "-tags", tags, "-json=ImportPath,ForTest,Match,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
 		if err != nil {
 			return nil, err
 		}
@@ -397,8 +275,7 @@ func list() (map[string]*pkg, error) {
 		for {
 			var l struct {
 				ImportPath, ForTest                         string
-				Match, Imports, TestImports, XTestImports   []string
-				TestGoFiles, XTestGoFiles                   []string
+				Match, TestGoFiles, XTestGoFiles            []string
 				EmbedFiles, TestEmbedFiles, XTestEmbedFiles []string
 			}
 			if err := dec.Decode(&l); errors.Is(err, io.EOF) {
@@ -409,26 +286,19 @@ func list() (map[string]*pkg, error) {
 			if l.ForTest != "" || len(l.Match) == 0 {
 				continue // what -test adds: packages rebuilt for a test, and the generated ones no pattern matched
 			}
-			d, ok := folder(l.ImportPath)
+			d, ok := ".", l.ImportPath == module
+			if !ok {
+				d, ok = strings.CutPrefix(l.ImportPath, module+"/")
+			}
 			if !ok {
 				return nil, fmt.Errorf("go list: %s is outside %s", l.ImportPath, module)
 			}
 			p := pkgs[d]
 			if p == nil {
-				p = &pkg{imports: map[string]bool{}, testImports: map[string]bool{}, embeds: map[string]bool{}, tests: map[string]bool{}, plainTests: map[string]bool{}, policyTests: map[string]bool{}}
+				p = &pkg{embeds: map[string]bool{}, tests: map[string]bool{}, plainTests: map[string]bool{}, policyTests: map[string]bool{}}
 				pkgs[d] = p
 			}
 			p.plain = p.plain || tags == ""
-			for _, i := range l.Imports {
-				if f, ok := folder(i); ok {
-					p.imports[f] = true
-				}
-			}
-			for _, i := range slices.Concat(l.TestImports, l.XTestImports) {
-				if f, ok := folder(i); ok {
-					p.testImports[f] = true
-				}
-			}
 			for _, f := range slices.Concat(l.EmbedFiles, l.TestEmbedFiles, l.XTestEmbedFiles) {
 				p.embeds[path.Join(d, f)] = true
 			}
@@ -457,7 +327,7 @@ func policyOnly(rev, p string) bool {
 	}
 	compiled := func(tags ...string) bool {
 		c := build.Default
-		c.BuildTags = append(tags, "race")
+		c.BuildTags = tags
 		c.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
 		ok, err := c.MatchFile(path.Dir(p), path.Base(p))
 		return ok && err == nil
@@ -465,33 +335,26 @@ func policyOnly(rev, p string) bool {
 	return compiled("policy") && !compiled()
 }
 
-// slowTestsIn returns the tests slowTests skips that the changed files of
-// cmd/mashctl define: those of the plain build and those of the policy build.
-func slowTestsIn(files []string, p *pkg) (plain, tagged []string, err error) {
+// testsIn returns the tests, examples and fuzz targets that those of files define which compiled accepts: a deleted
+// file, and one that is no test file, is none.
+func testsIn(files []string, compiled func(string) bool) ([]string, error) {
+	var names []string
 	for _, f := range files {
-		if !p.tests[f] {
-			continue // not a test file, deleted, or compiled by neither build
+		if !compiled(f) {
+			continue
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), f, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, d := range file.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || !slow.MatchString(fn.Name.Name) {
-				continue
-			}
-			if p.plainTests[f] {
-				plain = append(plain, fn.Name.Name)
-			}
-			if p.policyTests[f] {
-				tagged = append(tagged, fn.Name.Name)
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && testName.MatchString(fn.Name.Name) && fn.Name.Name != "TestMain" {
+				names = append(names, fn.Name.Name)
 			}
 		}
 	}
-	sort.Strings(plain)
-	sort.Strings(tagged)
-	return plain, tagged, nil
+	sort.Strings(names)
+	return names, nil
 }
 
 // named is the set of paths a package's tests name, from the root of the

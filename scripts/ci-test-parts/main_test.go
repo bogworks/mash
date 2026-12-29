@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -520,10 +521,70 @@ func TestRun_refusesArguments(t *testing.T) {
 		{[]string{"-split", "./slow", "-split", "", "-parts", "3", "-timeout", "5m", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-skip", "(", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-skip", "TestA/x", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "1", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "a/2", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "1/2/3", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "0/2", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "3/2", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-shard", "1/4", "./..."}, 2, "usage:"},
 	} {
 		var out bytes.Buffer
 		if rc := run(tc.args, &out, &out); rc != tc.rc || !strings.Contains(out.String(), tc.want) {
 			t.Errorf("%q: exit %d, want %d and an output with %q:\n%s", tc.args, rc, tc.rc, tc.want, out.String())
+		}
+	}
+}
+
+// The shares of the two shards are disjoint and together what the command runs without -shard, split tests and other
+// packages alike, and a shard runs only its share. With both packages split, shard 2 has no other package to test.
+func TestRun_shards(t *testing.T) {
+	log := newFixture(t, "")
+	names := func() (n []string) {
+		for _, r := range ran(t, log) {
+			n = append(n, r.Name)
+		}
+		return n
+	}
+	shard := func(args []string, s string) (string, []string) {
+		var out bytes.Buffer
+		w := &lockedWriter{w: &out}
+		if rc := run(append([]string{"-shard", s}, args...), w, w); rc != 0 {
+			t.Fatalf("shard %s: exit %d:\n%s", s, rc, out.String())
+		}
+		if first, _, _ := strings.Cut(out.String(), "\n"); first != "shard "+strings.Replace(s, "/", " of ", 1) {
+			t.Errorf("shard %s: the first line is %q", s, first)
+		}
+		return out.String(), names()
+	}
+	one := []string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-tags", "some", "./..."}
+	for _, args := range [][]string{one, splitTwo(t)} {
+		if rc := run(args, io.Discard, io.Discard); rc != 0 {
+			t.Fatalf("exit %d", rc)
+		}
+		all := names()
+		out1, got1 := shard(args, "1/2")
+		out2, got2 := shard(args, "2/2")
+		both := slices.Concat(got1, got2)
+		slices.Sort(both)
+		if len(got1) == 0 || len(got2) == 0 || !slices.Equal(both, all) {
+			t.Errorf("%q: the shards ran\n%q\nand\n%q\nwithout -shard\n%q", args, got1, got2, all)
+		}
+		for i, want := range []string{"1", "2", "1"} {
+			part := fmt.Sprintf("fixture/slow (part %d of 3, ", i+1)
+			if strings.Contains(out1, part) != (want == "1") || strings.Contains(out2, part) != (want == "2") {
+				t.Errorf("part %d belongs to shard %s:\n%s\n%s", i+1, want, out1, out2)
+			}
+		}
+	}
+	// Of the other packages, fixture/other is number 0 and fixture/raced number 1.
+	_, got1 := shard(one, "1/2")
+	_, got2 := shard(one, "2/2")
+	for _, tc := range []struct {
+		test         string
+		first, other []string
+	}{{"TestOther", got1, got2}, {"TestRaced", got2, got1}} {
+		if !slices.Contains(tc.first, tc.test) || slices.Contains(tc.other, tc.test) {
+			t.Errorf("%s ran in the wrong shard: %q and %q", tc.test, got1, got2)
 		}
 	}
 }

@@ -1,7 +1,7 @@
 // Command ci-test-parts is the go test step of .github/actions/go-test: go test -count=1 -race over the packages given,
 // with the tests of each slow package named by -split run in several processes side by side (ADR 0275, ADR 0285).
 //
-//	ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] <packages>
+//	ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>
 //
 // The packages other than the split ones run in one go test command, beside the parts. The test binary of each split
 // package is built once and run once per part, as go test runs it: in the package's directory, with the environment and
@@ -19,6 +19,10 @@
 // end within the timeout. The parts run with -test.v=test2json, as under go test -json: it marks the lines the testing
 // package prints, so a test that prints such a line itself does not count.
 //
+// -shard i/n runs one of n shares of the work, so that n jobs can do it side by side: part p of each split package (from 0)
+// belongs to shard p mod n (+1), and so does package k of the others, in go list order. Every shard builds the split
+// packages and checks the whole division.
+//
 // Exit 0: everything passed. Exit 1: a failure. Exit 2: usage.
 package main
 
@@ -34,6 +38,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -61,15 +66,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 0, "the timeout of one package, and of one part")
 	tags := fs.String("tags", "", "build tags")
 	skip := fs.String("skip", "", "leave out the tests this pattern matches, as go test -skip does; no slash")
+	shard := fs.String("shard", "", "i/n: run share i of n of the parts and of the other packages")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	i, of, shardOK := parseShard(*shard)
 	skipped, err := regexp.Compile(*skip)
-	if len(split) == 0 || slices.Contains(split, "") || *n < 1 || *timeout <= 0 || fs.NArg() == 0 || err != nil || strings.Contains(*skip, "/") {
-		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] <packages>")
+	if len(split) == 0 || slices.Contains(split, "") || *n < 1 || *timeout <= 0 || fs.NArg() == 0 || err != nil || strings.Contains(*skip, "/") || !shardOK || of > *n {
+		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>")
 		return 2
 	}
-	r := &runner{n: *n, timeout: *timeout, tags: *tags, out: &lockedWriter{w: stdout}, err: &lockedWriter{w: stderr}}
+	r := &runner{n: *n, shard: i, shards: of, timeout: *timeout, tags: *tags, out: &lockedWriter{w: stdout}, err: &lockedWriter{w: stderr}}
+	if *shard != "" {
+		fmt.Fprintf(r.out, "shard %d of %d\n", i, of)
+	}
 	if *skip != "" {
 		r.skip = skipped
 	}
@@ -80,12 +90,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// parseShard reads -shard. Empty is the one shard of one, which is everything.
+func parseShard(s string) (i, n int, ok bool) {
+	if s == "" {
+		return 1, 1, true
+	}
+	a, b, _ := strings.Cut(s, "/")
+	i, erri := strconv.Atoi(a)
+	n, errn := strconv.Atoi(b)
+	return i, n, erri == nil && errn == nil && i >= 1 && i <= n
+}
+
+// mine says whether this shard runs number k (from 0) of the parts of a split package, or of the other packages.
+func (r *runner) mine(k int) bool { return k%r.shards == r.shard-1 }
+
 type runner struct {
-	n        int
-	timeout  time.Duration
-	tags     string
-	skip     *regexp.Regexp // nil: nothing is left out
-	out, err io.Writer
+	n             int
+	shard, shards int
+	timeout       time.Duration
+	tags          string
+	skip          *regexp.Regexp // nil: nothing is left out
+	out, err      io.Writer
 }
 
 // splitPkg is a package whose tests run in parts: its test binary and the tests of each part.
@@ -117,21 +142,30 @@ func (r *runner) run(split, patterns []string) error {
 		}
 	}
 
+	var others []string
+	for k, path := range rest {
+		if r.mine(k) {
+			others = append(others, path)
+		}
+	}
 	errs := make([]error, len(pkgs)*r.n+1)
 	var wg sync.WaitGroup
-	if len(rest) > 0 {
+	if len(others) > 0 {
 		wg.Go(func() {
 			args := []string{"test", "-count=1", "-race", "-timeout", r.timeout.String(), "-tags", r.tags}
 			if r.skip != nil {
 				args = append(args, "-skip", r.skip.String())
 			}
-			if err := r.goCmd(append(args, rest...)...).Run(); err != nil {
+			if err := r.goCmd(append(args, others...)...).Run(); err != nil {
 				errs[len(errs)-1] = fmt.Errorf("go test of the other packages: %w", err)
 			}
 		})
 	}
 	for k, p := range pkgs {
 		for i, tests := range p.parts {
+			if !r.mine(i) {
+				continue
+			}
 			wg.Go(func() {
 				slot := k*r.n + i
 				name := fmt.Sprintf("%s (part %d of %d, %d tests)", p.path, i+1, len(p.parts), len(tests))

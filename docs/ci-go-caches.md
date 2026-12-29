@@ -15,8 +15,8 @@ Set `MASH_CI_WARM=1` in the runner's environment (its service environment or `.e
 
 | Kind | Jobs |
 |---|---|
-| `race` | `test (linux)`, `test (linux, policy)` and `test (changed)` in ci.yml, `test (linux, eph)` in nightly.yml |
-| `check` | `conformance` in ci.yml, `lint` in lint.yml, `govulncheck` in security.yml |
+| `race` | the two halves of `test (linux)`, and `test (linux, policy)`, in ci.yml, `test (linux, eph)` in nightly.yml |
+| `check` | `conformance` and `test (changed)` in ci.yml, `lint` in lint.yml, `govulncheck` in security.yml |
 
 The release jobs, `reproducible`, `adr-lint`, `publish-check`, `codeql` and `test (macos)` never call it.
 `test (macos)` uses the host's shared module cache (it leaves `GOPATH` and `GOMODCACHE` at the host's defaults and keeps only `GOCACHE` and `TMPDIR` job-local), and runs `go mod verify` after `actions/setup-go` so the shared cache is checked against `go.sum` on every run.
