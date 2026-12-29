@@ -31,7 +31,7 @@ end there is one line for each of the six checks, then the result:
 | `mail` | every mail of the run arrived once, at the right mailbox, each sender's in order |
 | `wake` | 10 idle sessions are woken by a task mail within 60 s, and not by an `fyi` |
 | `cut` | one machine loses its network for 3 minutes: the others still exchange mail, and `mash who` shows it offline within 90 s and online within 120 s of the return |
-| `stop` | the server is stopped for 3 minutes: sends are refused with an error, and all endpoints are back within 120 s without a restart |
+| `stop` | the server is stopped for 3 minutes: sends fail and say so, and all endpoints are back within 120 s without a restart |
 | `waiting` | 300 mails sent to an endpoint that is off all arrive when it comes on |
 | `who` | `mash who` matches what was running, at four moments |
 
