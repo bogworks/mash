@@ -107,8 +107,12 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) (took time.D
 			o.unmade.mail(a.Mark, "%s was called idle with mail still waiting", ep)
 		}
 	}
+	read, got := r.firstArrival(task)
 	woken := false
 	for _, at := range r.wakes[ep] {
+		if got && at.After(read.Add(answerSlack)) {
+			break // not what made the session read the task
+		}
 		if at.After(before) && !at.Before(sent.Add(-answerSlack)) && !at.After(sent.Add(wakeWithin)) {
 			woken, took = true, at.Sub(sent)
 			break
@@ -117,7 +121,6 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) (took time.D
 	if !woken {
 		o.absent(task.Mark, "%s not woken within %s of the task", ep, secs(wakeWithin))
 	}
-	read, got := r.firstArrival(task)
 	if !got {
 		return took // already said: missing
 	}
@@ -190,7 +193,7 @@ func (r *run) cut() *outcome {
 		case !down(s.From):
 			way := [2]int{r.machine[s.From], r.machine[s.To]}
 			tried[way] = true
-			if got && at.Before(to.at.Add(-edge)) {
+			if got && during(at) {
 				exchanged[way] = true
 			}
 		}
@@ -504,9 +507,12 @@ func (r *run) who() *outcome {
 	}
 	cut, restore := when(record.NetworkCut), when(record.NetworkRestore)
 	stop, start := when(record.ServerStop), when(record.ServerStart)
-	var lastSend time.Time
+	var lastMail time.Time // sent or handed over
 	if len(r.sent) > 0 {
-		lastSend = r.sent[len(r.sent)-1].at
+		lastMail = r.sent[len(r.sent)-1].at
+	}
+	if n := len(r.arrived); n > 0 && r.arrived[n-1].at.After(lastMail) {
+		lastMail = r.arrived[n-1].at
 	}
 	healed := func(at time.Time) bool {
 		return !slices.ContainsFunc(r.eps, func(e record.Endpoint) bool { return r.state(e.Address, at) != record.Online })
@@ -521,9 +527,12 @@ func (r *run) who() *outcome {
 			})
 		}},
 		{record.MachineCut, func(at time.Time) bool { return !cut.IsZero() && at.After(cut) && at.Before(restore) }},
-		{record.ServerBack, func(at time.Time) bool { return !stop.IsZero() && !start.IsZero() && at.After(start) }},
+		{record.ServerBack, func(at time.Time) bool {
+			next := r.nextFault(start)
+			return !stop.IsZero() && !start.IsZero() && at.After(start) && (next.IsZero() || at.Before(next))
+		}},
 		{record.End, func(at time.Time) bool {
-			return !cut.IsZero() && !stop.IsZero() && at.After(restore) && at.After(start) && !at.Before(lastSend) && healed(at)
+			return !cut.IsZero() && !stop.IsZero() && at.After(restore) && at.After(start) && !at.Before(lastMail) && healed(at)
 		}},
 	}
 	matched := 0

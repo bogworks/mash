@@ -339,6 +339,12 @@ type pair struct{ from, to string }
 
 // integrity looks for lines that do not fit each other, whatever the scenario.
 func (r *run) integrity() {
+	for i, s := range r.plan {
+		if s.Mark != record.Mark(i+1) {
+			r.broken.add("the planned mails are not numbered 1 to %d: lines are lost", len(r.plan))
+			break
+		}
+	}
 	seqs := map[pair][]record.Send{}
 	for _, s := range r.plan {
 		switch s.Phase {
