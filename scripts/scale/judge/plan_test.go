@@ -191,6 +191,50 @@ func TestRealPlan(t *testing.T) {
 		big.Endpoints = 500
 		expect(t, play(t, big), big, p, p, p, p, p, p)
 	})
+	t.Run("perfect, 5 machines", func(t *testing.T) {
+		five := standard
+		five.Machines = 5
+		events := play(t, five)
+		expect(t, events, five, p, p, p, p, p, p)
+		// Machine 1 hears nothing from the others until the cut is over.
+		on := map[string]int{}
+		for _, e := range record.Endpoints(five) {
+			on[e.Address] = e.Machine
+		}
+		cut := events[find(events, func(e record.Event) bool { return e.Fault != nil && e.Fault.Action == record.NetworkCut })]
+		for i, e := range events {
+			if a := e.Arrival; a != nil && on[a.Receiver] == 1 && on[a.Sender] != 1 && e.Time.After(cut.Time) && e.Time.Before(cut.Time.Add(plan.CutFor)) {
+				events[i].Time = cut.Time.Add(plan.CutFor + 5*time.Second)
+			}
+		}
+		checks := expect(t, renumber(events), five, p, p, f, p, p, p)
+		if !strings.Contains(checks[2].Detail, "arrived at machine 1 during the cut") {
+			t.Error(checks[2].Detail)
+		}
+		// Machine 1 sends nothing to the others, or is sent nothing by them, until the cut is over.
+		for want, moved := range map[string]func(from, to int) bool{
+			"no mail was sent from machine 1 to another": func(from, to int) bool { return from == 1 && to != 1 },
+			"no mail was sent to machine 1 from another": func(from, to int) bool { return from != 1 && to == 1 },
+		} {
+			events := play(t, five)
+			late := map[string]bool{}
+			for i, e := range events {
+				if e.Time.Before(cut.Time) || e.Time.After(cut.Time.Add(plan.CutFor)) {
+					continue
+				}
+				if s := e.Sent; s != nil && moved(on[s.From], on[s.To]) {
+					late[s.Mark] = true
+					events[i].Time = e.Time.Add(plan.CutFor)
+				} else if a := e.Arrival; a != nil && late[a.Mark] {
+					events[i].Time = e.Time.Add(plan.CutFor)
+				}
+			}
+			checks := expect(t, renumber(events), five, p, p, record.NotRun, p, p, p)
+			if !strings.Contains(checks[2].Detail, want) {
+				t.Error(checks[2].Detail)
+			}
+		}
+	})
 	// The first check counts the mail of all phases, so it fails too.
 	t.Run("one mail lost in the cut", func(t *testing.T) {
 		events := play(t, standard)

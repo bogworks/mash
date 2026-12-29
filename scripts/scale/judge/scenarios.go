@@ -198,23 +198,30 @@ func (r *run) cut() *outcome {
 			}
 		}
 	}
-	others := 0
+	// Not every two machines: with more than three, the plan sends round a ring of them.
+	sendsOut, hears := map[int]bool{}, map[int]bool{}
 	for a := 1; a <= r.p.Machines; a++ {
 		for b := 1; b <= r.p.Machines; b++ {
-			if a == b || a == from.Machine || b == from.Machine {
+			way := [2]int{a, b}
+			if a == b || !tried[way] {
 				continue
 			}
-			others++
-			switch way := [2]int{a, b}; {
-			case !tried[way]:
-				o.unmade.add("no mail was sent from machine %d to machine %d during the cut", a, b)
-			case !exchanged[way]:
+			sendsOut[a], hears[b] = true, true
+			if !exchanged[way] {
 				o.absent("", "no mail from machine %d arrived at machine %d during the cut", a, b)
 			}
 		}
 	}
-	if others == 0 {
-		o.unmade.add("no two machines were left to exchange mail")
+	for m := 1; m <= r.p.Machines; m++ {
+		if m == from.Machine {
+			continue
+		}
+		if !sendsOut[m] {
+			o.unmade.add("no mail was sent from machine %d to another during the cut", m)
+		}
+		if !hears[m] {
+			o.unmade.add("no mail was sent to machine %d from another during the cut", m)
+		}
 	}
 	if meanwhile == 0 {
 		o.unmade.add("no mail was sent to machine %d during the cut", from.Machine)
