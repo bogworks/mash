@@ -125,3 +125,7 @@ func (r *Rig) stream(ctx context.Context, stdin io.Reader, stdout io.Writer, arg
 	}
 	return nil
 }
+
+// RuntimeEnv is the environment the rig gives the runtime client, for a check
+// that must ask the same runtime the rig did.
+func RuntimeEnv() []string { return runtimeEnv(nil) }

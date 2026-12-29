@@ -182,7 +182,7 @@ func TestQueueJobsUseQueueRunners(t *testing.T) {
 		"ci.yml/pr-check":               gateLabels,
 		"lint.yml/changes":              gateLabels,
 		"lint.yml/lint":                 linuxLabels,
-		"lint.yml/changelog-notes":      linuxLabels,
+		"lint.yml/changelog-notes":      gateLabels,
 		"security.yml/govulncheck":      linuxLabels,
 		"security.yml/codeql":           linuxLabels,
 		"policy-tests.yml/policy-tests": linuxLabels,
