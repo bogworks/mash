@@ -785,7 +785,7 @@ func (e *Endpoint) deliverLoop(deliver Deliverer, queue <-chan delivery.Pending,
 			d.SettleHeld(deliver, h)
 			continue
 		case req := <-d.BindRequests():
-			d.ServeBind(req)
+			d.ServeBind(lctx, req)
 			continue
 		case p := <-queue:
 			batch = append(batch, p)

@@ -735,7 +735,7 @@ func (d Holding) ackDrained(p Pending) {
 // fire-and-forget ack would leave the message unacked with no tombstone, to be shown again.
 func (d Holding) Ack(p Pending) {
 	defer d.Core.Waking().Done(refOf(p.Mail)) // shown, whether or not the server confirms the ack
-	if !d.Core.MayAck() {
+	if !d.Core.MayAck(false) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), d.Core.AckTimeout())

@@ -23,6 +23,8 @@ type DeliveryState struct {
 	FromStart bool
 	// noChannel: the host takes no channel delivery, so mail is held, never channel-delivered (NoChannel).
 	noChannel bool
+	// untilBound: noChannel ends when a late BindSpool succeeds (NoChannelUntilBound).
+	untilBound bool
 	// Fault and faultOn: the spool failure report of fail-closed delivery (spoolrequired.go); spoolReq carries a late BindSpool to the deliver loop.
 	Fault    SpoolFault
 	FaultOn  bool
