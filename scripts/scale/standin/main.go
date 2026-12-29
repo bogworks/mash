@@ -5,11 +5,14 @@
 //
 //	{"op":"on"}                     start a session
 //	{"op":"off"}                    end it
-//	{"op":"send","to":"owner.group.name","mark":"m1","text":"...","kind":"task","urgent":false}
+//	{"op":"send","to":"owner.group.name","mark":"...","text":"...","kind":"task","urgent":false,"id":"..."}
+//	{"op":"prompt"}                 one turn of an idle session, as when its user types
 //	{"op":"quit"}                   end it and exit (as the end of input does)
 //
-// and writes its ledger, one JSON event per line, to --ledger or standard output. Between commands a session that is
-// on is idle, and a channel event from mash serve wakes it. A mark is one line and unique in the run.
+// The body of a send is "mark", with "text", if given, on the lines after it. "id" goes to the send tool.
+//
+// Standard output has one JSON line (Event) for what happens: on, off, idle (a turn ended), sent, arrived, wake and
+// error. Between commands a session that is on is idle, and a channel event from mash serve wakes it.
 package main
 
 import (
@@ -42,13 +45,13 @@ type command struct {
 	To     string `json:"to"`
 	Mark   string `json:"mark"`
 	Text   string `json:"text"`
+	ID     string `json:"id"`
 	Kind   string `json:"kind"`
 	Urgent bool   `json:"urgent"`
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) (err error) {
 	var c config
-	var ledgerPath string
 	fs := flag.NewFlagSet("standin", flag.ContinueOnError)
 	for _, f := range []struct {
 		p           *string
@@ -61,7 +64,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		{&c.Mash, "mash", "the mash binary under test"},
 		{&c.Plugin, "plugin", "the plugin directory"},
 		{&c.Home, "home", "a directory of the endpoint's own, used as HOME"},
-		{&ledgerPath, "ledger", "the file to append the ledger to (default standard output)"},
 	} {
 		fs.StringVar(f.p, f.name, "", f.usage)
 	}
@@ -91,16 +93,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 	defer logFile.Close()
-	out := stdout
-	if ledgerPath != "" {
-		f, err := os.OpenFile(ledgerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		out = f
-	}
-	led := &ledger{w: out, endpoint: c.Endpoint}
+	led := &ledger{out: stdout, endpoint: c.Endpoint}
 	log := &redactor{w: logFile}
 	s := newSession(c, pl, led, log)
 	drive(ctx, s, commands(stdin, led))
@@ -152,7 +145,9 @@ func drive(ctx context.Context, s *session, cmds <-chan command) {
 			case "off":
 				s.off()
 			case "send":
-				s.send(ctx, outgoing{To: c.To, Mark: c.Mark, Text: c.Text, Kind: c.Kind, Urgent: c.Urgent})
+				s.send(ctx, outgoing{To: c.To, Mark: c.Mark, Text: c.Text, Kind: c.Kind, ID: c.ID, Urgent: c.Urgent})
+			case "prompt":
+				s.prompt(ctx)
 			default:
 				s.led.fail(fmt.Errorf("unknown command %q", c.Op))
 			}

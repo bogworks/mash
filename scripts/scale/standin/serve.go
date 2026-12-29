@@ -24,7 +24,8 @@ const (
 // wake is one channel event, the thing that starts a turn in an idle session.
 type wake struct {
 	Text    string
-	Numbers []int // the meta's seqs; none for a notice that announces no mail
+	Numbers []int     // the meta's seqs; none for a notice that announces no mail
+	At      time.Time // when it came, which may be during a turn
 }
 
 type reply struct {
@@ -107,7 +108,7 @@ func (p *serveProc) line(l []byte) {
 	}
 	switch {
 	case m.Method == channelMethod:
-		w := wake{Text: m.Params.Content}
+		w := wake{Text: m.Params.Content, At: time.Now()}
 		seqs, _ := m.Params.Meta["seqs"].(string)
 		for _, s := range strings.Split(seqs, ",") {
 			if n, err := strconv.Atoi(s); err == nil {
