@@ -37,8 +37,8 @@ end there is one line for each of the six checks, then the result:
 
 The run writes three things to the root of the checkout, with the commit shortened to 7 characters in the names: the
 record `scale-<commit>.json`, the log `scale-<commit>.log`, and the directory `scale-<commit>.run` with every mail and
-event of the run. It removes its containers, whatever the result. To stop it early, press Ctrl-C once and wait for
-"Containers removed."
+event of the run. It removes its containers, whatever the result, and warns if it could not ("containers not removed").
+To stop it early, press Ctrl-C once and wait for the line that begins with `RESULT:`.
 
 Another run of the same commit writes over the record and the log. Move them away first if you still need them.
 
