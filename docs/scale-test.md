@@ -50,6 +50,9 @@ Another run of the same commit writes over the record and the log. Move them awa
 | `FAIL` | 1 | at least one check failed |
 | `COULD NOT DECIDE` | 5 | no check failed, but at least one could not be made (`NOT RUN`) |
 
+A run that was stopped with Ctrl-C ends with exit 3, whatever its result line says: it does not count, make a new one.
+Exit 2 means that the command was typed wrong and nothing was run. `scripts/scale-test --help` explains the screen.
+
 **After PASS:** keep the record and give it to the release check with `--scale scale-<commit>.json`. It counts for that
 commit and those binaries only: if the candidate changes, run the test again.
 
