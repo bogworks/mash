@@ -402,12 +402,6 @@ func TestExecAndFaults(t *testing.T) {
 
 func TestSilence(t *testing.T) {
 	cfg, f := testConfig(t)
-	r, err := Start(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = r.Close() }()
-	ctx := context.Background()
 	const others = `{"ifindex":1,"ifname":"lo"},{"ifindex":3,"ifname":"podman1"},{"ifindex":4,"ifname":"veth0","master":"podman1"}`
 	index, links, fail := "7\n", "["+others+`,{"ifindex":7,"ifname":"veth3","master":"podman1"}]`, ""
 	f.hook = func(args []string) (string, int, error, bool) {
@@ -415,6 +409,18 @@ func TestSilence(t *testing.T) {
 		return "it broke", 1, nil, fail != "" && strings.Contains(l, fail)
 	}
 	f.answers = map[string]*string{"/iflink": &index, "-json link show": &links}
+	// The rig samples in the background from its start, so what the runtime reads is changed under its lock.
+	change := func(p *string, to string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		*p = to
+	}
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	ctx := context.Background()
 	silent := func(want ...string) {
 		t.Helper()
 		if got := f.lines("unshare --rootless-netns ip link set", "network"); !slices.Equal(got, want) {
@@ -433,11 +439,11 @@ func TestSilence(t *testing.T) {
 	if err := r.SilenceNetwork(ctx, 3); err != nil {
 		t.Fatal(err)
 	}
-	fail = "master podman1"
+	change(&fail, "master podman1")
 	if r.RestoreNetwork(ctx, 3) == nil {
 		t.Error("a failed restore was not reported")
 	}
-	fail = ""
+	change(&fail, "")
 	if err := r.RestoreNetwork(ctx, 3); err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +461,7 @@ func TestSilence(t *testing.T) {
 		t.Error("silenced a machine that is not there")
 	}
 	for _, bad := range []string{"[" + others + "]", "[" + others + `,{"ifindex":7,"ifname":"veth3"}]`, "no list"} {
-		if links = bad; r.SilenceNetwork(ctx, 3) == nil {
+		if change(&links, bad); r.SilenceNetwork(ctx, 3) == nil {
 			t.Errorf("silenced with links %s", bad)
 		}
 	}
