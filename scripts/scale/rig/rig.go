@@ -102,18 +102,26 @@ func (c Config) withDefaults() (Config, error) {
 	return c, c.checkHosts()
 }
 
+// CheckPublish says what is wrong with a Config.Publish, so that a caller can refuse it before it builds anything.
+func CheckPublish(publish string) error {
+	host, port, err := net.SplitHostPort(publish)
+	if err != nil {
+		return errors.New("rig: Publish is not IP:PORT")
+	}
+	// The others dial it and the certificate names it, so it must be an address that means this host to them.
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+		return errors.New("rig: Publish needs an IP address that is not unspecified or loopback")
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return errors.New("rig: Publish needs a port from 1 to 65535")
+	}
+	return nil
+}
+
 func (c Config) checkHosts() error {
 	if c.Publish != "" {
-		host, port, err := net.SplitHostPort(c.Publish)
-		if err != nil {
-			return errors.New("rig: Publish is not IP:PORT")
-		}
-		// The others dial it and the certificate names it, so it must be an address that means this host to them.
-		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
-			return errors.New("rig: Publish needs an IP address that is not unspecified or loopback")
-		}
-		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-			return errors.New("rig: Publish needs a port from 1 to 65535")
+		if err := CheckPublish(c.Publish); err != nil {
+			return err
 		}
 	} else if len(c.Remote) > 0 {
 		return errors.New("rig: another host needs Publish")
@@ -161,6 +169,7 @@ type Rig struct {
 	state    State
 	silenced map[int]hostLink // by machine
 
+	links []record.Measurement // of the machines on other hosts; set while the rig starts and only read after
 	usage sampler
 }
 
@@ -347,6 +356,9 @@ func (r *Rig) start(ctx context.Context, programs map[string]string) error {
 		return err
 	}
 	if err := r.CheckReach(ctx); err != nil {
+		return err
+	}
+	if err := r.measureLinks(ctx); err != nil {
 		return err
 	}
 	r.startSampling()
