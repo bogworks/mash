@@ -473,6 +473,12 @@ func TestWrapper_relativePathsBecomeAbsolute(t *testing.T) {
 		{[]string{"--compat", "--candidate=cand", "--evidence=nodir/e.json", "0.5.10", "0.6.0"},
 			[]string{"--compat", "--candidate=" + abs("cand"), "--evidence=nodir/e.json", "0.5.10", "0.6.0"}},
 		{[]string{"--assets", "0.6.0", "abc"}, []string{"--assets", "0.6.0", "abc"}},
+		{[]string{"--scale", "rec/r.json", "abc", "0.7.1"}, []string{"--scale", abs("rec/r.json"), "abc", "0.7.1"}},
+		{[]string{"publish", "0.7.1", "abc", "--scale=out dir/r.json"}, []string{"publish", "0.7.1", "abc", "--scale=" + abs("out dir/r.json")}},
+		// a directory that does not exist is left for the gate to report
+		{[]string{"--scale", "nodir/r.json", "abc", "0.7.1"}, []string{"--scale", "nodir/r.json", "abc", "0.7.1"}},
+		{[]string{"--scale=nodir/r.json", "abc", "0.7.1"}, []string{"--scale=nodir/r.json", "abc", "0.7.1"}},
+		{[]string{"abc", "0.7.1", "--scale"}, []string{"abc", "0.7.1", "--scale"}},
 	} {
 		cmd := exec.Command("sh", append([]string{"-c", script, "wrapper"}, c.in...)...)
 		cmd.Dir = caller
