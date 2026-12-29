@@ -1,15 +1,20 @@
 // Command demo replays a ledger of the scale test on its screen, so that the screen can be shown without a run.
-// Nothing is started: all it shows comes from the ledger, and the commit and the file names it prints are made up.
+// Nothing is started or tested: all it shows comes from the ledger, and the commit and the log file it names are made
+// up. It writes no record. Ctrl-C cancels it. Exit codes: 0 pass, 1 fail, 2 wrong usage, 3 cancelled, 5 could not
+// decide.
 //
 //	go run ./scripts/scale/screen/demo [-speed N] [-every D] [-stop-at D] LEDGER [LEDGER ...]
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,13 +29,32 @@ import (
 )
 
 const (
-	usage     = "usage: demo [-speed N] [-every D] [-stop-at D] LEDGER [LEDGER ...]"
+	usage = "usage: demo [-speed N] [-every D] [-stop-at D] LEDGER [LEDGER ...]"
+	flags = `
+  -speed N    run seconds in one second, default 60; 0 = do not wait
+  -every D    run time between two updates of the screen, default 10s
+  -stop-at D  stop there, as if a machine had exited; default 0: do not stop
+
+`
 	commit    = "3f2a91c"
+	logFile   = "/home/alice/mash/scale-" + commit + ".log" // made up
+	about     = 35 * time.Minute
 	outageFor = 3 * time.Minute // the length of a cut and of a stop
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, term.IsTerminal(int(os.Stderr.Fd())), time.Sleep))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, term.IsTerminal(int(os.Stderr.Fd())), pause)
+	stop()
+	os.Exit(code)
+}
+
+// pause waits for d, or until ctx is done.
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
 }
 
 type options struct {
@@ -47,7 +71,7 @@ func parse(args []string) (o options, err error) {
 	f.DurationVar(&o.stopAt, "stop-at", 0, "stop the replay here; 0 = the whole ledger")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return o, errors.New(usage)
+			return o, err
 		}
 		return o, fmt.Errorf("%w; %s", err, usage)
 	}
@@ -58,12 +82,17 @@ func parse(args []string) (o options, err error) {
 	return o, nil
 }
 
-func run(args []string, stdout, stderr io.Writer, live bool, sleep func(time.Duration)) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, live bool,
+	sleep func(context.Context, time.Duration)) int {
 	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, "error: "+oneLine(err.Error()))
 		return 2
 	}
 	o, err := parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		_, _ = fmt.Fprint(stdout, usage+"\n"+flags+screen.Help)
+		return 0
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -107,18 +136,21 @@ func run(args []string, stdout, stderr io.Writer, live bool, sleep func(time.Dur
 	}
 
 	s := screen.New(stdout, stderr, live)
-	s.Start(commit+strings.Repeat("0", 40-len(commit)), p, 1)
-	replay(s, st, happened, start, end, o, sleep)
+	s.Start(commit+strings.Repeat("0", 40-len(commit)), p, 1, about)
+	replay(ctx, s, st, happened, start, end, o, sleep)
+	if ctx.Err() != nil {
+		s.EndRow()
+		_, _ = fmt.Fprintln(stderr, "error: cancelled")
+		return 3
+	}
 
 	report := judge.Judge(slices.Concat(planned, happened), p, finished)
 	sum := screen.Summary{
 		Lines: report.Lines, Checks: report.Checks, Result: record.Verdict(report.Checks), Elapsed: end,
-		RecordFile: "scale-" + commit + ".json", LogFile: "scale-" + commit + ".log", Removed: true,
+		LogFile: logFile, Removed: true, Demo: true,
 	}
 	if stopped {
-		sec := int(end / time.Second)
-		sum.Error = fmt.Sprintf("stopped at %02d:%02d", sec/60, sec%60)
-		sum.RecordFile = ""
+		sum.Stopped = screen.Stopped{Cause: "machine 2 exited", At: end}
 		if sum.Result == record.Passed {
 			sum.Result = record.CouldNotDecide
 		}
@@ -199,8 +231,8 @@ const (
 // state is what the replay has seen so far.
 type state struct {
 	p        record.Profile
-	phaseOf  map[string]record.Phase // by mark, from the plan
-	due      map[string]bool         // marks that the whole ledger accepts and shows arriving, and that have not yet
+	plan     map[string]record.Send // by mark
+	due      map[string]bool        // marks that the whole ledger accepts and shows arriving, and that have not yet
 	online   int
 	up       bool // all are online, by a Who since the last restore or server start
 	sends    int
@@ -212,10 +244,10 @@ type state struct {
 }
 
 func newState(p record.Profile, planned, happened []record.Event) *state {
-	st := &state{p: p, phaseOf: map[string]record.Phase{}, due: map[string]bool{}, accepted: map[string]bool{},
+	st := &state{p: p, plan: map[string]record.Send{}, due: map[string]bool{}, accepted: map[string]bool{},
 		arrived: map[string]bool{}}
 	for _, e := range planned {
-		st.phaseOf[e.Planned.Mark] = e.Planned.Phase
+		st.plan[e.Planned.Mark] = *e.Planned
 	}
 	arrives := map[string]bool{}
 	for _, e := range happened {
@@ -251,7 +283,7 @@ func (st *state) take(e record.Event) {
 		}
 		st.up = st.online == st.p.Endpoints
 	case e.Sent != nil:
-		if st.phaseOf[e.Sent.Mark] == record.E2E002 {
+		if st.plan[e.Sent.Mark].Phase == record.E2E002 {
 			st.to(waking)
 		}
 		if e.Sent.Accepted {
@@ -314,7 +346,7 @@ func (st *state) settle() {
 // waitsFor says that a mail of the phase is still to arrive. A mail that never does is not waited for.
 func (st *state) waitsFor(ph record.Phase) bool {
 	for mark := range st.due {
-		if st.phaseOf[mark] == ph {
+		if st.plan[mark].Phase == ph {
 			return true
 		}
 	}
@@ -329,6 +361,21 @@ func (st *state) waitsForAccepted() bool {
 		}
 	}
 	return false
+}
+
+// late is the accepted mails that have not arrived, in the order of their marks.
+func (st *state) late() (out []record.Send) {
+	for _, mark := range slices.Sorted(maps.Keys(st.accepted)) {
+		if m, ok := st.plan[mark]; ok && !st.arrived[mark] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// between says that a step is one in which no scenario is under way, so that all mail should be there.
+func (s step) between() bool {
+	return s == nextWake || s == nextCut || s == nextStop || s == nextOff || s == checking
 }
 
 // words is what the screen says of the step.
@@ -366,7 +413,7 @@ func (st *state) progress(start time.Time, at time.Duration) screen.Progress {
 	p := screen.Progress{Elapsed: at, Online: st.online, Accepted: st.sends, Arrived: len(st.arrived), Now: st.words()}
 	for mark := range st.accepted {
 		if !st.arrived[mark] {
-			p.Waiting++
+			p.OnTheWay++
 		}
 	}
 	if st.step == cutOff || st.step == serverStopped {
@@ -375,9 +422,9 @@ func (st *state) progress(start time.Time, at time.Duration) screen.Progress {
 	return p
 }
 
-// replay updates the screen at every step of -every and at every fault, up to end.
-func replay(s *screen.Screen, st *state, events []record.Event, start time.Time, end time.Duration, o options,
-	sleep func(time.Duration)) {
+// replay updates the screen at every step of -every and at every fault, up to end or until ctx is done.
+func replay(ctx context.Context, s *screen.Screen, st *state, events []record.Event, start time.Time, end time.Duration,
+	o options, sleep func(context.Context, time.Duration)) {
 	var rows []time.Duration
 	for at := o.every; at > 0 && at <= end; at += o.every {
 		rows = append(rows, at)
@@ -390,14 +437,23 @@ func replay(s *screen.Screen, st *state, events []record.Event, start time.Time,
 	slices.Sort(rows)
 	var last time.Duration
 	for _, at := range slices.Compact(rows) {
+		var late []record.Send
 		for len(events) > 0 && events[0].Time.Sub(start) <= at {
+			before := st.step
 			st.take(events[0])
 			events = events[1:]
+			if st.step != before && st.step.between() {
+				late = st.late()
+			}
 		}
 		if o.speed > 0 {
-			sleep(time.Duration(float64(at-last) / o.speed))
+			sleep(ctx, time.Duration(float64(at-last)/o.speed))
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		last = at
+		s.Overdue(at, late)
 		s.Progress(st.progress(start, at))
 	}
 }

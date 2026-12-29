@@ -6,7 +6,7 @@ import "fmt"
 // sessions or mails as named; m is a machine's number.
 
 // Starting is while the n mailboxes come up.
-func Starting(n int) string { return fmt.Sprintf("starting %d mailboxes", n) }
+func Starting(n int) string { return "starting " + count(n, "mailbox") }
 
 // MailAmong is while the first mail goes between all n mailboxes.
 func MailAmong(n int) string { return fmt.Sprintf("mail among all %d", n) }
