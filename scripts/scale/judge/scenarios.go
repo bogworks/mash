@@ -91,11 +91,12 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 		return // already said: never sent
 	}
 	sent, fyiSent := t[0].at, f[0].at
-	before, ok := r.idleBetween(ep, time.Time{}, sent, true)
-	if !ok {
+	_, last, ok := r.idleBetween(ep, time.Time{}, sent)
+	if !ok || !last.hookOn {
 		o.unmade.mail(task.Mark, "%s was not idle with hook delivery on before the task", ep)
 		return
 	}
+	before := last.at
 	for _, a := range r.sent {
 		s, planned := r.planned[a.Mark]
 		if !planned || s.To != ep || !a.Accepted || a.at.After(before) {
@@ -119,15 +120,15 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	if !got {
 		return // already said: missing
 	}
-	again, ok := r.idleBetween(ep, read, fyiSent, false)
-	if !ok {
-		o.unmade.mail(fyi.Mark, "%s was not idle again between reading the task and the fyi", ep)
+	again, last, ok := r.idleBetween(ep, read, fyiSent)
+	if !ok || !last.hookOn {
+		o.unmade.mail(fyi.Mark, "%s was not idle again with hook delivery on between reading the task and the fyi", ep)
 		return
 	}
 	quiet := fyiSent.Add(noWakeFor)
 	for _, at := range r.wakes[ep] {
 		// A wake from before the fyi was sent is not the fyi's.
-		if at.After(again) && !at.Before(fyiSent.Add(-answerSlack)) && !at.After(quiet) {
+		if at.After(again.at) && !at.Before(fyiSent.Add(-answerSlack)) && !at.After(quiet) {
 			o.wrong.mail(fyi.Mark, "%s woken by the fyi", ep)
 			break
 		}
@@ -138,17 +139,18 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	}
 }
 
-// idleBetween finds an idle of ep with the hook on, after from and not after to: the last one, or the first.
-func (r *run) idleBetween(ep string, from, to time.Time, last bool) (at time.Time, ok bool) {
+// idleBetween finds the first and the last time ep was seen idle after from and not after to.
+func (r *run) idleBetween(ep string, from, to time.Time) (first, last idle, ok bool) {
 	for _, i := range r.idles[ep] {
-		if i.hookOn && i.at.After(from) && !i.at.After(to) {
-			at, ok = i.at, true
-			if !last {
-				break
-			}
+		if !i.at.After(from) || i.at.After(to) {
+			continue
 		}
+		if !ok {
+			first = i
+		}
+		last, ok = i, true
 	}
-	return at, ok
+	return first, last, ok
 }
 
 // cut is E2E-003: one machine's network is cut and restored.
@@ -219,7 +221,7 @@ func (r *run) cut() *outcome {
 			cut = append(cut, e.Address)
 		}
 	}
-	// Offline: the cut machine's and no others. Online again: the cut machine's and all the others.
+	// Offline: the cut machine's and no others. Online again: all of them.
 	offline, bad := r.firstWho(from.at, offlineWithin, to.at, func(w who, ep string) bool {
 		want := r.state(ep, w.at)
 		return w.Listed[ep] == want && (!down(ep) || want == record.Offline)
@@ -231,13 +233,11 @@ func (r *run) cut() *outcome {
 	case offline.IsZero():
 		o.unmade.add("mash who was not asked near %s after the cut", secs(offlineWithin))
 	}
-	online, bad := r.firstWho(to.at, onlineWithin, r.nextFault(to.at), func(w who, ep string) bool {
-		return !down(ep) || w.Listed[ep] == record.Online
-	})
+	online, bad := r.firstWho(to.at, onlineWithin, r.nextFault(to.at), isOnline)
 	switch {
 	case bad != "":
-		o.absent("", "mash who did not show machine %d online within %s of the restore: %s",
-			from.Machine, secs(onlineWithin), bad)
+		o.absent("", "mash who did not show all %d online within %s of the restore of machine %d: %s",
+			len(r.eps), secs(onlineWithin), from.Machine, bad)
 	case online.IsZero():
 		o.unmade.add("mash who was not asked near %s after the restore", secs(onlineWithin))
 	}
@@ -245,6 +245,8 @@ func (r *run) cut() *outcome {
 		secs(offline.Sub(from.at)), offlineWithin.Seconds(), secs(online.Sub(to.at)), onlineWithin.Seconds())
 	return o
 }
+
+func isOnline(w who, ep string) bool { return w.Listed[ep] == record.Online }
 
 // within says whether at is inside an outage, clear of both its edges.
 func within(at time.Time, from, to fault) bool {
@@ -308,19 +310,38 @@ func (r *run) stop() *outcome {
 	}
 	tried := 0
 	for _, s := range r.plan {
-		a := r.attempts[s.Mark]
-		if s.Phase != record.E2E004 || len(a) == 0 || a[0].Accepted {
+		if s.Phase != record.E2E004 {
 			continue
 		}
-		if within(a[0].at, from, to) {
-			tried++
+		// After the start the sessions have some time to connect again; what is meant to be refused is sent before it.
+		until := to.at.Add(onlineWithin)
+		if s.ExpectRefused {
+			until = to.at.Add(edge)
 		}
-		// After the start the sessions have some time to connect again.
-		if a[0].at.Before(from.at.Add(-edge)) || a[0].at.After(to.at.Add(onlineWithin)) {
-			o.wrong.mail(s.Mark, "send from %s to %s refused while the server was not stopped", s.From, s.To)
+		tries := r.attempts[s.Mark]
+		for _, a := range tries {
+			if a.Accepted {
+				continue
+			}
+			if within(a.at, from, to) {
+				tried++
+			}
+			if a.at.Before(from.at.Add(-edge)) || a.at.After(until) {
+				o.wrong.mail(s.Mark, "send from %s to %s refused while the server was not stopped", s.From, s.To)
+			}
+			if a.Error == "" {
+				o.wrong.mail(s.Mark, "send from %s was refused without saying so", s.From)
+			}
 		}
-		if a[0].Error == "" {
-			o.wrong.mail(s.Mark, "send from %s was refused without saying so", s.From)
+		if len(tries) == 0 || tries[0].Accepted || s.ExpectRefused {
+			continue
+		}
+		switch a := tries[r.answer(s)]; {
+		case !a.Accepted:
+			o.absent(s.Mark, "send from %s to %s refused and never accepted", s.From, s.To)
+		case a.at.After(until):
+			o.wrong.mail(s.Mark, "send from %s to %s accepted later than %s after the server start",
+				s.From, s.To, secs(onlineWithin))
 		}
 	}
 	if tried == 0 {
@@ -348,7 +369,7 @@ func (r *run) stop() *outcome {
 	if after == 0 {
 		o.unmade.add("no new mail was sent after the server was started")
 	}
-	back, bad := r.firstWho(to.at, onlineWithin, r.nextFault(to.at), func(w who, ep string) bool { return w.Listed[ep] == record.Online })
+	back, bad := r.firstWho(to.at, onlineWithin, r.nextFault(to.at), isOnline)
 	switch {
 	case bad != "":
 		o.absent("", "not all %d online within %s of the server start: %s", len(r.eps), secs(onlineWithin), bad)
