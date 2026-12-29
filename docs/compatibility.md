@@ -33,6 +33,71 @@ Notes:
 - The automated tests run on the project's own machines: Linux amd64 and macOS arm64.
 - Version numbers above are those we saw, not promises that other versions fail.
 
+## Upgrading from 0.6.7 to 0.7.0
+
+No step for the administrator, and nothing to sign or reissue. From 0.6.6 or older, follow the sections below first.
+
+Do these steps on each machine that has endpoints, and on each machine where you run `mashctl`:
+
+1. Check what you run now. `mash version` says `mash v0.6.7`, and `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
+2. Install `mash`, `mashctl` and `mash-mail` 0.7.0 together. What the lines check, and what a failure means, is in [the steps from 0.6.4](#upgrading-from-064-to-065).
+
+   ```sh
+   BASE=https://github.com/bogworks/mash/releases/download/v0.7.0
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.7.0) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.7.0 --source-digest "$COMMIT" &&
+   grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
+   MASH_VERSION=v0.7.0 bash install.sh
+   ```
+
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
+
+3. Update the plugin in Claude Code: `claude plugin marketplace update mash`, then `claude plugin update mash@mash`. The plugin that runs the 0.7.0 program comes out shortly after the release.
+4. Restart each Claude Code session, and each `mash serve` you run yourself. An open session keeps running the old version, with its mail, until you restart it. Then ask a restarted session "which mash version is this?": it says `mash v0.7.0`. If it still says 0.6.7, you do not have the 0.7.0 plugin yet: do step 3 again later, and restart the session again.
+5. Check again: `mash version` says `mash v0.7.0`, and `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
+
+**If a program of yours is going to receive on an address where `mash serve` last ran on 0.6.6 or older**, start the 0.7.0 `mash serve` once on that address first, and stop it, before the program takes the name. Without this, `mash read` and `mash inbox` can show mail that your program refused. Where `mash serve` has run on 0.6.7, there is nothing to do.
+
+## Going back to 0.6.7
+
+Nothing to sign or reissue: the same credentials files serve.
+
+On each machine that has endpoints, and on each machine where you run `mashctl`:
+
+1. Stop a program of yours that holds an endpoint's name: one program holds a name at a time.
+2. Install `mash`, `mashctl` and `mash-mail` 0.6.7.
+
+   ```sh
+   BASE=https://github.com/bogworks/mash/releases/download/v0.6.7
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.7) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.7 --source-digest "$COMMIT" &&
+   grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
+   MASH_VERSION=v0.6.7 bash install.sh
+   ```
+
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
+
+3. Put the plugin back too. It runs its own `mash`, not the one you installed. Removing the marketplace uninstalls the plugin, so install it again:
+
+   ```sh
+   claude plugin marketplace remove mash
+   claude plugin marketplace add 'bogworks/mash#plugin-v0.6.7-pin.1'
+   claude plugin install mash@mash
+   ```
+
+4. Restart each Claude Code session, and each `mash serve` you run yourself.
+5. Check: `mash version` says `mash v0.6.7` and `mash doctor` ends with no problem. In each session ask "which mash version is this?": it says 0.6.7.
+
+The plugin stays on 0.6.7 until you move it. To upgrade again later, run `claude plugin marketplace remove mash`, `claude plugin marketplace add bogworks/mash` and `claude plugin install mash@mash`.
+
+Mail that a session had not yet shown when it ended arrives once, about half a minute after the new session starts. Mail already shown is not shown again.
+
+If you go on to 0.6.6, finish any `mashctl endpoint renew` first by running it again: the 0.6.6 `mashctl` has no `renew`.
+
 ## Upgrading from 0.6.6 to 0.6.7
 
 **From 0.6.6 there is nothing to convert.** **From 0.6.5 or earlier, first do the [0.6.6 upgrade](#upgrading-from-065-to-066):** the administrator signs the endpoint records once, or a newer session gets no mail.
@@ -73,8 +138,7 @@ Do these steps on each machine that has endpoints, and on each machine where you
 On the machine where you run `mashctl`, as the user you run it as:
 
 1. Finish any `endpoint create`, `reissue` or `delete` that was interrupted: run it again with the `mashctl` you have. The 0.6.6 `mashctl` finishes a `delete` that 0.6.5 left halfway only if it can still learn the endpoint's key, most often from its credentials file.
-2. Install 0.6.6 there, with the lines of step 2 below.
-3. Sign the records. With Go 1.27.5 or newer:
+2. Sign the records, before you install 0.6.6: signing needs no 0.6.6 `mashctl`. With Go 1.27.5 or newer:
 
    ```sh
    go run github.com/bogworks/mash/scripts/signrecords@v0.6.6
@@ -90,12 +154,13 @@ On the machine where you run `mashctl`, as the user you run it as:
 
    On a Mac add `-e GOOS=darwin -e GOARCH=arm64` before `-v`, and run `./signrecords/darwin_arm64/signrecords`. Nobody has run that on a Mac yet; if it fails there, install Go and use the first line.
 
-4. It ends with `Signed 3 now, 0 signed before.` and exit 0. If it lists endpoints it could not sign, or stops, see [signed records](operations.md#signed-records): most often it needs the credentials file of an endpoint whose session is not running.
+3. It ends with `Signed 3 now, 0 signed before.` and exit 0. If it lists endpoints it could not sign, or stops, see [signed records](operations.md#signed-records): most often it needs the credentials file of an endpoint whose session is not running.
+4. Now install 0.6.6 there, with the lines of step 2 below. Not earlier: until the records are signed, the 0.6.6 `mashctl` shows every record as damaged and `mashctl endpoint inbox` opens no mailbox, and the 0.6.6 `mash` and `mash-mail` say that the endpoint records are not signed yet.
 5. `mashctl doctor` ends with no problem.
 
 The signing command has 5 minutes. Over a slow connection that is enough for about 50 records at 250 ms per round trip (calculated, not measured). If the time runs out, run it again: it goes on where it stopped. `-timeout 30m` at the end of the line gives it longer.
 
-If you run `mashctl` on a second machine, install 0.6.6 there too, and run the same command there once: it records that machine's own administrator key. Do not use a 0.6.5 `mashctl` afterwards. It removes the signature of each record it writes; if that happened, sign again.
+If you run `mashctl` on a second machine, run the same command there once, then install 0.6.6 there too: the command records that machine's own administrator key. Do not use a 0.6.5 `mashctl` afterwards. It removes the signature of each record it writes; if that happened, sign again.
 
 Then do these steps on each machine that has endpoints:
 
