@@ -101,8 +101,9 @@ func TestReceiveCredentialBehindTheLimit(t *testing.T) {
 	g.wantUnconfirmed(4)
 }
 
-// gets has f told of each sequence that a direct read of the mailbox asks for.
-func (g *rig) gets(f func(seq uint64)) {
+// gets has f told of each sequence that a direct read of the mailbox asks for. The reads are seen on a connection of
+// their own, so f hears of one after it is done: caughtUp returns once f was told of all that were done before the call.
+func (g *rig) gets(f func(seq uint64)) (caughtUp func()) {
 	g.t.Helper()
 	tap := g.f.e.Conn(g.t, g.f.e.AdminCreds)
 	if _, err := tap.Subscribe("$JS.API.DIRECT.GET."+taddr("a").InboxStream(), func(m *nats.Msg) {
@@ -115,9 +116,23 @@ func (g *rig) gets(f func(seq uint64)) {
 	}); err != nil {
 		g.t.Fatal(err)
 	}
-	if err := tap.Flush(); err != nil {
-		g.t.Fatal(err)
+	caughtUp = func() {
+		g.t.Helper()
+		if err := tap.Flush(); err != nil {
+			g.t.Fatal(err)
+		}
+		told := make(chan struct{})
+		if err := tap.Barrier(func() { close(told) }); err != nil {
+			g.t.Fatal(err)
+		}
+		select {
+		case <-told:
+		case <-time.After(30 * time.Second):
+			g.t.Fatal("the reads done are not all told of")
+		}
 	}
+	caughtUp()
+	return caughtUp
 }
 
 // holdNoCreds is hold with a credentials file that is not there, so that a delivery cannot be swapped in. appear puts
@@ -148,7 +163,7 @@ func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
 	setVar(t, &credentialRetryDelay, time.Minute) // the server does not send it again in this test
 	g := newRig(t, 0)
 	var first, between atomic.Int32 // reads of the delivery, and of the mail between it and what arrived last
-	g.gets(func(seq uint64) {
+	caughtUp := g.gets(func(seq uint64) {
 		switch {
 		case seq == 1:
 			first.Add(1)
@@ -170,6 +185,7 @@ func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
 		defer p.r.mu.Unlock()
 		return p.r.looked == pullMessages+1 && !p.r.looking
 	}, p.log.String)
+	caughtUp()
 	first.Store(0)
 	between.Store(0) // each was read to be judged, and by the first look
 	untilWithin(t, 10*time.Second, "read again at several ticks",
@@ -182,6 +198,7 @@ func TestReceiveCredentialRetriedBehindUnreadMail(t *testing.T) {
 		defer p.r.mu.Unlock()
 		return len(p.r.renewals) == 0 && p.r.looked == pullMessages+1 && !p.r.looking
 	}, p.log.String)
+	caughtUp()
 	if n := between.Load(); n != 0 {
 		t.Fatalf("%d reads of the mail between", n)
 	}
@@ -195,7 +212,7 @@ func TestReceiveCredentialFoundByTheLookRetried(t *testing.T) {
 	g := newRig(t, 0)
 	const renewal, more = pullMessages + 1, 5
 	var reads, after atomic.Int32 // of the delivery, and of the mail after it
-	g.gets(func(seq uint64) {
+	caughtUp := g.gets(func(seq uint64) {
 		switch {
 		case seq == renewal:
 			reads.Add(1)
@@ -220,14 +237,16 @@ func TestReceiveCredentialFoundByTheLookRetried(t *testing.T) {
 			func() bool { return reads.Load() >= want }, p.log.String)
 	}
 	readAgain(2)
-	// The first look may have begun before the last mail was sent: wait for the one that read it, and for the counting.
+	// The first look may have begun before the last mail was sent: wait for the one that read it.
 	untilWithin(t, 10*time.Second, "a look to the end", func() bool {
 		p.r.mu.Lock()
 		defer p.r.mu.Unlock()
-		return p.r.looked == renewal+more && !p.r.looking && after.Load() >= more
+		return p.r.looked == renewal+more && !p.r.looking
 	}, p.log.String)
+	caughtUp()
 	after.Store(0)
 	readAgain(3)
+	caughtUp()
 	if n := after.Load(); n != 0 {
 		t.Fatalf("%d reads of the mail after the renewal", n)
 	}
