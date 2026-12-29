@@ -1,0 +1,15 @@
+#!/bin/sh
+# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] <commit>
+# The command is built first and run directly, so its exit code (0 pass, 1 fail, 4 could not decide) reaches the caller.
+# The record, the log and the run's directory are written to the repository root.
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+cd "$root"
+toolchain="$(sed -n 's/^const Toolchain = "\(.*\)"$/\1/p' internal/release/build.go)"
+[ -n "$toolchain" ] || { echo "scale-test: cannot read the toolchain from internal/release/build.go" >&2; exit 4; }
+GOWORK=off GOENV=off GOFLAGS= GOEXPERIMENT= GOTOOLCHAIN="$toolchain" CGO_ENABLED=0 go build -o "$tmp/scale" ./scripts/scale || { echo "scale-test: cannot build the test" >&2; exit 4; }
+# An interrupt goes to the command, which takes the containers down; this script waits for it.
+trap : INT TERM HUP
+"$tmp/scale" "$@"
