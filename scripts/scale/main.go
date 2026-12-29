@@ -60,9 +60,12 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	fs.IntVar(&p.Endpoints, "endpoints", p.Endpoints, "how many test mailboxes")
 	fs.IntVar(&p.Machines, "machines", p.Machines, "how many container machines")
 	cpus := fs.Float64("cpus", defaultCPUs, "the CPU cap of each container")
+	second := fs.String("second-host", "", "an ssh destination that runs one machine")
+	publish := fs.String("publish", "", "this host's ip:port for the server, for both hosts")
 	fs.Usage = func() {} // printed below, once
 	usage := func(w io.Writer) {
-		_, _ = fmt.Fprintln(w, "usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n] <commit>")
+		_, _ = fmt.Fprintln(w, "usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n]\n"+
+			"       [--second-host destination --publish ip:port] <commit>")
 		fs.SetOutput(w)
 		fs.PrintDefaults()
 	}
@@ -82,6 +85,11 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	// NaN fails every comparison, so it is refused by the first one.
 	if !(*cpus > 0) || math.IsInf(*cpus, 1) {
 		printError(stderr, fmt.Errorf("--cpus must be a number above 0, not %v", *cpus))
+		usage(stderr)
+		return 2
+	}
+	if err := checkSecondHost(*second, *publish, p.Machines); err != nil {
+		printError(stderr, err)
 		usage(stderr)
 		return 2
 	}
@@ -121,14 +129,59 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	_, _ = fmt.Fprintf(stderr, "Building the programs of %.7s.\n", commit)
-	built, cause := build(ctx, root, commit, tmp, log)
-	o := drive.Options{Commit: commit, Profile: p, Binaries: built.sums, Out: root, Stdout: stdout,
-		Stderr: stderr, Live: terminal(stderr)}
+	o := drive.Options{Commit: commit, Profile: p, Out: root, Stdout: stdout, Stderr: stderr, Live: terminal(stderr)}
+	// Connected before the build, so that a host that cannot be used is heard of at once.
+	var link *rig.Link
+	var cause error
+	if *second != "" {
+		o.Hosts = 2
+		if link, err = rig.Connect(ctx, *second, log); err != nil {
+			cause = drive.StoppedBy("no connection to the second host", err)
+		} else {
+			// Closed when drive.Run has returned, by which time the rig has removed what it made there.
+			defer func() { _ = link.Close() }()
+			o.Lost, o.Second = link.Lost(), link.Name
+		}
+	}
+	var built programs
 	if cause == nil {
-		o.Stage = drive.RigStage(built.rig(p, *cpus), built.plugin, log)
+		_, _ = fmt.Fprintf(stderr, "Building the programs of %.7s.\n", commit)
+		built, cause = build(ctx, root, commit, tmp, log)
+		o.Binaries = built.sums
+	}
+	if cause == nil {
+		cfg := built.rig(p, *cpus)
+		if link != nil {
+			cfg = onSecondHost(cfg, link, *publish)
+		}
+		o.Stage = drive.RigStage(cfg, built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// checkSecondHost says what is wrong with --second-host and --publish, of which both or neither are given.
+func checkSecondHost(second, publish string, machines int) error {
+	switch {
+	case second == "" && publish == "":
+		return nil
+	case second == "" || publish == "":
+		return errors.New("--second-host and --publish need each other")
+	case strings.HasPrefix(second, "-"):
+		return errors.New("--second-host needs an ssh destination")
+	case machines < 2:
+		return errors.New("--second-host needs --machines of 2 or more")
+	case rig.CheckPublish(publish) != nil:
+		return errors.New("--publish needs an IP address of this host and a port, as 192.0.2.10:4222")
+	}
+	return nil
+}
+
+// onSecondHost puts one machine on the linked host: the one before the last. The last is the machine whose network is
+// cut, which can be done on this host only.
+func onSecondHost(cfg rig.Config, link *rig.Link, publish string) rig.Config {
+	cfg.Publish = publish
+	cfg.Remote = []rig.RemoteHost{{Name: link.Name, Socket: link.Socket, Machines: []int{cfg.Profile.Machines - 1}}}
+	return cfg
 }
 
 // openLog opens a run's log, empty, and locks it until it is closed. The lock is what a run of the same names meets

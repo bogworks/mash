@@ -38,6 +38,14 @@ type result struct {
 // runFake makes one whole run on the fake mesh, on a clock that does not wait.
 func runFake(t *testing.T, m *mesh, o Options, cause error, interruptAfter time.Duration) result {
 	t.Helper()
+	return runFakeWith(t, m, o, cause, interruptAfter, nil)
+}
+
+// runFakeWith is runFake with a last change to the options made on the run's clock, where a channel that the run waits
+// on must be made.
+func runFakeWith(t *testing.T, m *mesh, o Options, cause error, interruptAfter time.Duration,
+	inside func(*Options)) result {
+	t.Helper()
 	var res result
 	o.Commit, o.Profile, o.Out = commit, m.profile, t.TempDir()
 	if o.Stage == nil {
@@ -54,6 +62,9 @@ func runFake(t *testing.T, m *mesh, o Options, cause error, interruptAfter time.
 		if interruptAfter > 0 {
 			timer := time.AfterFunc(interruptAfter, cancel)
 			defer timer.Stop()
+		}
+		if inside != nil {
+			inside(&o)
 		}
 		start := time.Now()
 		res.code = Run(ctx, o, &log, cause)
