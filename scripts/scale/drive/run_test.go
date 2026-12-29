@@ -577,6 +577,56 @@ func TestRunSecretIsNotAPass(t *testing.T) {
 	}
 }
 
+// onLine calls do when a line with words is written.
+type onLine struct {
+	words string
+	do    func()
+}
+
+func (w onLine) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), w.words) {
+		w.do()
+	}
+	return len(b), nil
+}
+
+// No record says PASS under its name before the scan has passed: not even when the record cannot be written again.
+func TestRunSecretAndNoRewriteLeavesNoPass(t *testing.T) {
+	m := newMesh(record.Standard())
+	out := filepath.Join(t.TempDir(), "out")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stage := func(ctx context.Context, dir string, fn func(context.Context, Env) error) (Outcome, error) {
+		o, err := m.stage()(ctx, dir, fn)
+		seed := []byte("SUA" + strings.Repeat("B", 55) + "\n")
+		return o, errors.Join(err, os.WriteFile(filepath.Join(dir, rig.ServerLogFile), seed, 0o600))
+	}
+	// The directory goes away once the secret is found, so nothing more can be written there.
+	moved := out + ".moved"
+	log := onLine{"do not pass on", func() {
+		if err := os.Rename(out, moved); err != nil {
+			t.Error(err)
+		}
+	}}
+	o := Options{Commit: commit, Profile: m.profile, Out: out, Stdout: io.Discard, Stderr: io.Discard, Stage: stage,
+		Binaries: map[string]string{"mash": strings.Repeat("a", 64), "mashctl": strings.Repeat("b", 64)}}
+	synctest.Test(t, func(t *testing.T) {
+		if code := Run(t.Context(), o, log, nil); code != 5 {
+			t.Errorf("code %d", code)
+		}
+		time.Sleep(time.Minute)
+	})
+	name, _, _ := Names(commit)
+	if _, err := os.Stat(moved); err != nil {
+		t.Fatalf("the secret was not found: %v", err)
+	}
+	rec, err := record.ReadFile(filepath.Join(moved, name))
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || rec.Result == record.Passed) {
+		t.Errorf("a record of %q is left: %v", rec.Result, err)
+	}
+}
+
 type fakeExec struct {
 	mu   chan struct{}
 	args []string

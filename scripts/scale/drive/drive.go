@@ -184,19 +184,25 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		}
 	}
 
+	// The record gets its name only after the scan: until then it may say PASS of a run that is not passed.
+	unscanned := recordPath + ".unscanned"
 	written := recordPath
-	if werr := record.WriteFile(recordPath, rec); werr != nil {
+	notWritten := func(werr error) {
 		note("the record was not written: " + werr.Error())
 		warnings = append(warnings, "warning: the record was not written, see the log.")
+		_ = os.Remove(unscanned)
 		written = ""
 		if result == record.Passed {
 			result = record.CouldNotDecide
 		}
 	}
+	if werr := record.WriteFile(unscanned, rec); werr != nil {
+		notWritten(werr)
+	}
 
 	// REQ-008: neither the files nor the output may hold a secret.
 	var files []string
-	for _, f := range []string{recordPath, logPath, ledger, filepath.Join(dir, rig.ServerLogFile)} {
+	for _, f := range []string{unscanned, logPath, ledger, filepath.Join(dir, rig.ServerLogFile)} {
 		if _, serr := os.Stat(f); f != "" && serr == nil {
 			files = append(files, f)
 		}
@@ -210,6 +216,9 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		warnings = append(warnings, "warning: the files could not be scanned for secrets, see the log.")
 	}
 	for _, l := range leaks {
+		if l.File == unscanned {
+			l.File = recordPath
+		}
 		msg := fmt.Sprintf("do not pass on %s: it holds a secret (%s)", filepath.Base(l.File), l.Kind)
 		note(msg)
 		warnings = append(warnings, "warning: "+msg)
@@ -218,9 +227,14 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	if (serr != nil || len(leaks) > 0) && result == record.Passed {
 		result, rec.Result = record.CouldNotDecide, record.CouldNotDecide
 		if written != "" {
-			if werr := record.WriteFile(recordPath, rec); werr != nil {
-				note("the record was not written: " + werr.Error())
+			if werr := record.WriteFile(unscanned, rec); werr != nil {
+				notWritten(werr)
 			}
+		}
+	}
+	if written != "" {
+		if werr := os.Rename(unscanned, recordPath); werr != nil {
+			notWritten(werr)
 		}
 	}
 

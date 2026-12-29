@@ -54,6 +54,47 @@ func TestNoStandInExits5(t *testing.T) {
 	}
 }
 
+// atBuild calls do when a run says it is building, which is when its log is open.
+type atBuild func()
+
+func (do atBuild) Write(b []byte) (int, error) {
+	if strings.HasPrefix(string(b), "Building ") {
+		do()
+	}
+	return len(b), nil
+}
+
+func TestSecondRunLeavesTheFirstAlone(t *testing.T) {
+	dir := repo(t)
+	const line = "a line of the first run\n"
+	var out bytes.Buffer
+	run(context.Background(), []string{"HEAD"}, dir, &out, atBuild(func() {
+		logs, err := filepath.Glob(filepath.Join(dir, "scale-*.log"))
+		if err != nil || len(logs) != 1 {
+			t.Fatalf("logs %v, %v", logs, err)
+		}
+		if err := os.WriteFile(logs[0], []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var errOut bytes.Buffer
+		if code := run(context.Background(), []string{"HEAD"}, dir, &out, &errOut); code != 5 {
+			t.Errorf("the second run: code %d: %s", code, errOut.String())
+		}
+		if got, err := os.ReadFile(logs[0]); err != nil || string(got) != line {
+			t.Errorf("the log of the first run is now %q, %v", got, err)
+		}
+		if records, err := filepath.Glob(filepath.Join(dir, "scale-*.json")); err != nil || len(records) != 0 {
+			t.Errorf("the second run wrote %v, %v", records, err)
+		}
+	}))
+	// The first run has ended: the next one replaces its files.
+	var errOut bytes.Buffer
+	run(context.Background(), []string{"HEAD"}, dir, &out, &errOut)
+	if !strings.Contains(errOut.String(), "Building ") {
+		t.Errorf("a later run did not start: %s", errOut.String())
+	}
+}
+
 func TestUsageAndBadCommit(t *testing.T) {
 	dir := repo(t)
 	for _, c := range []struct {

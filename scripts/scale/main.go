@@ -110,7 +110,7 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	defer cancel()
 
 	_, logName, _ := drive.Names(commit)
-	log, err := os.Create(filepath.Join(root, logName))
+	log, err := openLog(filepath.Join(root, logName))
 	if err != nil {
 		return broke(err)
 	}
@@ -129,6 +129,25 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		o.Stage = drive.RigStage(built.rig(p, *cpus), built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// openLog opens a run's log, empty, and locks it until it is closed. The lock is what a run of the same names meets
+// before it has changed anything, so it is taken before the file is emptied.
+func openLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		err = fmt.Errorf("another run may be using %s: locking it: %w", path, err)
+	} else {
+		err = f.Truncate(0)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // printError writes err as lines of at most columns characters.
