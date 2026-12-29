@@ -16,10 +16,19 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/testenv"
+	"github.com/bogworks/mash/scripts/scale/record"
 )
 
 // envTry turns on the try with real processes. It runs only in a container made for it.
 const envTry = "STANDIN_TRY"
+
+// How long the whole try, one command's answer and one arrival may take, and how long an fyi is watched.
+const (
+	tryWait     = 8 * time.Minute
+	answerWait  = time.Minute
+	arrivalWait = 3 * time.Minute
+	quietFor    = time.Minute
+)
 
 type proc struct {
 	name   string
@@ -77,7 +86,7 @@ func TestTry(t *testing.T) {
 	if os.Getenv(envTry) == "" {
 		t.Skip("set " + envTry + "=1 in a throwaway container")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), tryWait)
 	t.Cleanup(cancel) // first registered, so run last: after each stand-in has ended by itself
 	dir := t.TempDir()
 	mash := build(t, dir, "mash", "github.com/bogworks/mash/cmd/mash")
@@ -150,13 +159,13 @@ func TestTry(t *testing.T) {
 	a, b, c := ps[0], ps[1], ps[2]
 	send := func(from, to *proc, mark, text, kind string) {
 		from.say(t, command{Op: "send", To: to.name, Mark: mark, Text: text, Kind: kind})
-		e := from.wait(t, "sent "+mark, 1, time.Minute, func(e Event) bool { return e.Event == evSent && e.Mark == mark })[0]
+		e := from.wait(t, "sent "+mark, 1, answerWait, func(e Event) bool { return e.Event == evSent && e.Mark == mark })[0]
 		if e.OK == nil || !*e.OK {
 			t.Fatalf("send %s: %s", mark, e.Error)
 		}
 	}
 	check := func(from, to *proc, mark, text string) Event {
-		got := to.wait(t, "arrival of "+mark, 1, 3*time.Minute, arrivedMark(mark))[0]
+		got := to.wait(t, "arrival of "+mark, 1, arrivalWait, arrivedMark(mark))[0]
 		if got.From != from.name || got.Hash != bodyHash(outgoing{Mark: mark, Text: text}.body()) {
 			t.Errorf("%s: from %s hash %s", mark, got.From, got.Hash)
 		}
@@ -165,8 +174,8 @@ func TestTry(t *testing.T) {
 
 	a.say(t, command{Op: "on"})
 	b.say(t, command{Op: "on"})
-	a.wait(t, "idle", 1, time.Minute, is(evIdle))
-	b.wait(t, "idle", 1, time.Minute, is(evIdle))
+	a.wait(t, "idle", 1, answerWait, is(evIdle))
+	b.wait(t, "idle", 1, answerWait, is(evIdle))
 
 	// c is off while mail is sent to it, a large one among them, which the hook only lists.
 	long := strings.Repeat("a line of text that makes the batch large\n", 300) + "end"
@@ -182,18 +191,18 @@ func TestTry(t *testing.T) {
 	if len(b.find(is(evWake))) == 0 {
 		t.Error("the idle session was not woken")
 	}
-	b.wait(t, "idle again", 2, time.Minute, is(evIdle))
+	b.wait(t, "idle again", 2, answerWait, is(evIdle))
 	wakes := len(b.find(is(evWake)))
 	send(a, b, "f1", "for your information", "fyi")
-	time.Sleep(60 * time.Second)
+	time.Sleep(quietFor)
 	if n := len(b.find(is(evWake))); n != wakes || len(b.find(arrivedMark("f1"))) != 0 {
 		t.Errorf("fyi: %d wakes, arrived %v", n-wakes, b.find(arrivedMark("f1")))
 	}
-	send(b, a, "r1", "", "task") // b's own tool call shows it the fyi
-	if e := check(a, b, "f1", "for your information"); e.Kind != "fyi" {
+	// b's next turn shows it the fyi.
+	b.say(t, command{Op: "prompt"})
+	if e := check(a, b, "f1", "for your information"); e.Kind != record.FYI {
 		t.Errorf("f1 kind %q", e.Kind)
 	}
-	check(b, a, "r1", "")
 
 	c.say(t, command{Op: "on"})
 	check(a, c, "w1", "waiting")
@@ -201,7 +210,7 @@ func TestTry(t *testing.T) {
 	check(b, c, "w3", "")
 
 	c.say(t, command{Op: "off"})
-	c.wait(t, "off", 1, time.Minute, is(evOff))
+	c.wait(t, "off", 1, answerWait, is(evOff))
 	send(a, c, "w4", "", "task")
 	c.say(t, command{Op: "on"})
 	check(a, c, "w4", "")

@@ -17,12 +17,6 @@ type message struct {
 	Redelivered bool
 }
 
-// mark is the first line of the body: how a send of this program names its mail.
-func (m message) mark() string {
-	first, _, _ := strings.Cut(m.Body, "\n")
-	return first
-}
-
 var (
 	fullHead   = regexp.MustCompile(`^--- #(\d+) from (.+) \[([a-z-]+)\] at \S+$`)
 	digestLine = regexp.MustCompile(`^#(\d+)\tfrom `)
