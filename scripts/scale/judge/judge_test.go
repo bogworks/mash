@@ -756,6 +756,19 @@ func TestUnderWayInALaterPhase(t *testing.T) {
 	}
 }
 
+// The wake line says how long the slowest took, whichever session it was.
+func TestSlowestWake(t *testing.T) {
+	for i := 2; i <= 11; i += 9 {
+		ev := good()
+		ep := record.Endpoints(record.Standard())[i].Address
+		ev[find(ev, func(e record.Event) bool { return e.Wake != nil && e.Wake.Endpoint == ep })].Time = at(758)
+		want := "PASS     wake: 10 of 10 woken, slowest 48 s (limit 60); fyi woke 0 of 10"
+		if got := Judge(ev, record.Standard(), record.Phases()).Lines[1]; got != want {
+			t.Errorf("%s: %q", ep, got)
+		}
+	}
+}
+
 func check(events []record.Event, ph record.Phase) record.Check {
 	return judged(events, record.Standard())[slices.Index(record.Phases(), ph)]
 }
@@ -987,8 +1000,8 @@ func wantLines(t *testing.T, events []record.Event, want ...string) {
 
 func TestLines(t *testing.T) {
 	passed := []string{
-		"PASS     mail: 2450 of 2450 arrived once, at the right session, in order",
-		"PASS     wake: 10 of 10 idle woken (limit 60 s); 0 of 10 woken by fyi",
+		"PASS     mail: 2450 of 2450 arrived once, at the right mailbox, in order",
+		"PASS     wake: 10 of 10 woken, slowest 46 s (limit 60); fyi woke 0 of 10",
 		"PASS     cut 3:00: offline in 60 s (limit 90), online in 20 s (limit 120)",
 		"PASS     stop 3:10: sends refused; 100/100 online in 40 s (limit 120)",
 		"PASS     waiting: 300 of 300 arrived once, in order",

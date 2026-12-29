@@ -72,29 +72,30 @@ func (r *run) wake() *outcome {
 	if len(sessions) != r.p.WakeSessions {
 		o.unmade.add("%d sessions are planned to get mail, want %d", len(sessions), r.p.WakeSessions)
 	}
+	var slowest time.Duration
 	for _, ep := range sessions {
 		if len(tasks[ep]) != 1 || len(fyis[ep]) != 1 {
 			o.unmade.add("%s is not planned exactly one task and one fyi", ep)
 			continue
 		}
-		r.session(ep, tasks[ep][0], fyis[ep][0], o)
+		slowest = max(slowest, r.session(ep, tasks[ep][0], fyis[ep][0], o))
 	}
-	o.summary = fmt.Sprintf("wake: %d of %d idle woken (limit %s); 0 of %d woken by fyi",
-		len(sessions), r.p.WakeSessions, secs(wakeWithin), r.p.WakeSessions)
+	o.summary = fmt.Sprintf("wake: %d of %d woken, slowest %s (limit %.0f); fyi woke 0 of %d",
+		len(sessions), r.p.WakeSessions, secs(slowest), wakeWithin.Seconds(), r.p.WakeSessions)
 	return o
 }
 
-// session holds one idle session's wakes against its two mails.
-func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
+// session holds one idle session's wakes against its two mails, and says how long after the task it was woken.
+func (r *run) session(ep string, task, fyi record.Send, o *outcome) (took time.Duration) {
 	t, f := r.attempts[task.Mark], r.attempts[fyi.Mark]
 	if len(t) == 0 || len(f) == 0 {
-		return // already said: never sent
+		return took // already said: never sent
 	}
 	sent, fyiSent := t[0].at, f[0].at
 	_, last, ok := r.idleBetween(ep, time.Time{}, sent)
 	if !ok || !last.hookOn {
 		o.unmade.mail(task.Mark, "%s was not idle with hook delivery on before the task", ep)
-		return
+		return took
 	}
 	before := last.at
 	for _, a := range r.sent {
@@ -109,7 +110,7 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	woken := false
 	for _, at := range r.wakes[ep] {
 		if at.After(before) && !at.Before(sent.Add(-answerSlack)) && !at.After(sent.Add(wakeWithin)) {
-			woken = true
+			woken, took = true, at.Sub(sent)
 			break
 		}
 	}
@@ -118,12 +119,12 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	}
 	read, got := r.firstArrival(task)
 	if !got {
-		return // already said: missing
+		return took // already said: missing
 	}
 	again, last, ok := r.idleBetween(ep, read, fyiSent)
 	if !ok || !last.hookOn {
 		o.unmade.mail(fyi.Mark, "%s was not idle again with hook delivery on between reading the task and the fyi", ep)
-		return
+		return took
 	}
 	quiet := fyiSent.Add(noWakeFor)
 	for _, at := range r.wakes[ep] {
@@ -137,6 +138,7 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	if at, got := r.firstArrival(fyi); got && at.Before(quiet) {
 		o.unmade.mail(fyi.Mark, "%s was handed the fyi before %s without a wake were over", ep, secs(noWakeFor))
 	}
+	return took
 }
 
 // idleBetween finds the first and the last time ep was seen idle after from and not after to.
