@@ -160,13 +160,14 @@ const (
 	late
 	changed
 	refused
+	notRefused
 	notSent
 	notPlanned
 	faultKinds
 )
 
 var faultNames = [faultKinds]string{
-	"missing", "twice", "misdelivered", "out of order", "late", "changed", "refused", "not sent", "not planned",
+	"missing", "twice", "misdelivered", "out of order", "late", "changed", "refused", "not refused", "not sent", "not planned",
 }
 
 type faultyMail struct{ mark, to string }
@@ -340,6 +341,11 @@ type pair struct{ from, to string }
 func (r *run) integrity() {
 	seqs := map[pair][]record.Send{}
 	for _, s := range r.plan {
+		switch s.Phase {
+		case record.E2E001, record.E2E002, record.E2E003, record.E2E004, record.E2E005:
+		default:
+			r.broken.mail(s.Mark, "planned in %s, which sends no mail", s.Phase)
+		}
 		for _, a := range []string{s.From, s.To} {
 			if r.machine[a] == 0 {
 				r.broken.mail(s.Mark, "planned with %s, which is no endpoint of the profile", a)
@@ -365,7 +371,7 @@ func (r *run) integrity() {
 				if a[0].at.Before(last) {
 					r.broken.mail(s.Mark, "sent from %s to %s before an earlier one of the plan was answered", k.from, k.to)
 				}
-				last = a[0].at
+				last = a[len(a)-1].at
 			}
 		}
 	}
@@ -432,6 +438,22 @@ type mailCount struct {
 	planned, accepted, arrived int // planned leaves out the sends that are meant to be refused
 }
 
+// answer is the place among the tries of a planned mail of the one that counts, -1 if it was never sent. A send that is
+// refused in E2E-004 is tried again with the same mark until it is accepted, unless it is meant to be refused: what
+// counts is the first try accepted, or else the last. Every other mail is sent once.
+func (r *run) answer(s record.Send) int {
+	tries := r.attempts[s.Mark]
+	if len(tries) == 0 || s.Phase != record.E2E004 || s.ExpectRefused {
+		return min(len(tries), 1) - 1
+	}
+	if i := slices.IndexFunc(tries, isAccepted); i >= 0 {
+		return i
+	}
+	return len(tries) - 1
+}
+
+func isAccepted(a attempt) bool { return a.Accepted }
+
 // mails holds a phase's sends against its arrivals. A send may be refused only in E2E-004.
 func (r *run) mails(ph record.Phase, o *outcome) mailCount {
 	var n mailCount
@@ -457,9 +479,13 @@ func (r *run) mails(ph record.Phase, o *outcome) mailCount {
 		if len(tries) == 0 {
 			absent(notSent, "planned from %s to %s and never sent", s.From, s.To)
 		} else {
-			a = tries[0]
-			if len(tries) > 1 {
+			i := r.answer(s)
+			a = tries[i]
+			if i != len(tries)-1 {
 				o.unmade.mail(s.Mark, "send from %s to %s tried more than once", s.From, s.To)
+			}
+			if s.ExpectRefused && slices.ContainsFunc(tries, isAccepted) {
+				fault(notRefused, "send from %s to %s accepted, it was meant to be refused", s.From, s.To)
 			}
 			if a.Accepted {
 				n.accepted++
@@ -511,11 +537,11 @@ func (r *run) mails(ph record.Phase, o *outcome) mailCount {
 	return n
 }
 
-// accepted returns the planned mails of a phase whose one send the server accepted, with that send.
+// accepted returns the planned mails of a phase that the server accepted, with the try that it accepted.
 func (r *run) accepted(ph record.Phase) (sends []record.Send, tries []attempt) {
 	for _, s := range r.plan {
-		if a := r.attempts[s.Mark]; s.Phase == ph && len(a) > 0 && a[0].Accepted {
-			sends, tries = append(sends, s), append(tries, a[0])
+		if i := r.answer(s); s.Phase == ph && i >= 0 && r.attempts[s.Mark][i].Accepted {
+			sends, tries = append(sends, s), append(tries, r.attempts[s.Mark][i])
 		}
 	}
 	return sends, tries
