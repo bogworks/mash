@@ -164,6 +164,47 @@ func tries(t *testing.T, r result) (sent map[string][]record.Event, refused, aft
 	return sent, refused, after
 }
 
+// The mail accepted before the stop wakes nobody, so it is still unread when the server stops, and is read after the
+// start only because its receivers are prompted.
+func TestRunReadsWaitingMailAfterTheStart(t *testing.T) {
+	small := record.Standard()
+	small.Endpoints = 20 // each receiver waits for two
+	for _, profile := range []record.Profile{record.Standard(), small} {
+		r := runFake(t, newMesh(profile), Options{}, nil, 0)
+		if r.code != 0 || r.rec.Checks[3].Status != record.Pass {
+			t.Fatalf("%d endpoints: code %d:\n%s", profile.Endpoints, r.code, r.output)
+		}
+		_, _, dir := Names(commit)
+		events, err := record.Read(filepath.Join(r.dir, dir, "ledger-fake-1.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := plan.New(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arrived := map[string]time.Time{}
+		for _, e := range events {
+			if e.Arrival != nil {
+				arrived[e.Arrival.Mark] = e.Time
+			}
+		}
+		start, waiting := faultAt(t, r, record.ServerStart), 0
+		for _, s := range p.Sends {
+			if s.Phase != record.E2E004 || s.At >= plan.StopAt {
+				continue
+			}
+			waiting++
+			if at, ok := arrived[s.Mark]; !ok || !at.After(start) {
+				t.Errorf("%d endpoints: %s arrived %v, the server started %v", profile.Endpoints, s.Mark, at, start)
+			}
+		}
+		if waiting == 0 {
+			t.Error("no mail was sent before the stop")
+		}
+	}
+}
+
 func TestRunRetriesWhileServerComesBack(t *testing.T) {
 	small := record.Standard()
 	small.Endpoints = 20 // so that a sender has more than one mail to one receiver after the start

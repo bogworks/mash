@@ -270,7 +270,8 @@ func (r *run) serving(ctx context.Context) {
 
 // outage is E2E-004. The sends before the stop are laid from the phase's start, those meant to be refused from the
 // stop, and the rest from the start of the server, so that a slow stop or start moves them with it. The server is not
-// started while a send meant to be refused still waits for its answer.
+// started while a send meant to be refused still waits for its answer. The mail sent before the stop is fyi, which
+// wakes nobody: its receivers are prompted once the server is back, and that is when they read it.
 func (r *run) outage(ctx context.Context) error {
 	var before, during, after []plan.Send
 	for _, s := range r.sends(record.E2E004) {
@@ -316,6 +317,13 @@ func (r *run) outage(ctx context.Context) error {
 	r.watch(ctx, started, onlineLimit, time.Time{})
 	r.moment(ctx, record.ServerBack)
 	r.serving(ctx)
+	prompted := map[string]bool{}
+	for _, s := range before {
+		if !prompted[s.To] {
+			prompted[s.To] = true
+			r.sessions[s.To].s.Prompt()
+		}
+	}
 	<-sent
 	r.drain(ctx, r.sends(record.E2E004), drainWait, time.Time{})
 	r.serving(ctx)
