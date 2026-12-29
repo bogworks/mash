@@ -131,8 +131,8 @@ type Send struct {
 	Phase Phase  `json:"phase"`
 	Kind  Kind   `json:"kind"`
 	Seq   int    `json:"seq"` // 1, 2, 3... for each From to each To, across all phases, in the order of sending
-	// ExpectRefused marks a send made while the server is stopped: it must be refused, never arrives, and takes a Seq,
-	// so a receiver's numbers have gaps.
+	// ExpectRefused marks a send made while the server is stopped: it must not be accepted. It takes a Seq, so a
+	// receiver's numbers have gaps: it never arrives if it was refused, and may arrive once if its outcome is unknown.
 	ExpectRefused bool `json:"expect_refused,omitempty"`
 }
 

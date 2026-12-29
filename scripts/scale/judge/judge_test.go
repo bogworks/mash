@@ -45,9 +45,9 @@ func (l *ledger) mail(ph record.Phase, from, to int, kind record.Kind, sent, arr
 	l.seq[pair{f, t}]++
 	l.add(0, record.Event{Planned: &record.Send{Mark: mark, From: f, To: t, Phase: ph, Kind: kind, Seq: l.seq[pair{f, t}],
 		ExpectRefused: arrive < 0}})
-	a := record.Attempt{Mark: mark, From: f, To: t, Accepted: arrive >= 0, BodySHA256: body(mark)}
-	if !a.Accepted {
-		a.Error = "no server"
+	a := record.Attempt{Mark: mark, From: f, To: t, Outcome: record.Accepted, BodySHA256: body(mark)}
+	if arrive < 0 {
+		a.Outcome, a.Error = record.Refused, "no server"
 	}
 	l.add(sent, record.Event{Sent: &a})
 	if arrive >= 0 {
@@ -397,7 +397,7 @@ func TestSpoiledLedgers(t *testing.T) {
 			return append(ev, ev[find(ev, func(e record.Event) bool { return e.Sent != nil })])
 		}},
 		{"send refused", s1, record.Fail, "refused", func(ev []record.Event) []record.Event {
-			ev[find(ev, func(e record.Event) bool { return e.Sent != nil })].Sent.Accepted = false
+			ev[find(ev, func(e record.Event) bool { return e.Sent != nil })].Sent.Outcome = record.Refused
 			return ev
 		}},
 		{"sent out of the plan's order", s1, record.NotRun, "before an earlier one", func(ev []record.Event) []record.Event {
@@ -517,38 +517,38 @@ func TestSpoiledLedgers(t *testing.T) {
 			return ev
 		}},
 
-		{"no refused send", s4, record.NotRun, "no send was tried and refused", func(ev []record.Event) []record.Event {
+		{"no refused send", s4, record.NotRun, "no send was tried and failed", func(ev []record.Event) []record.Event {
 			var marks []string
 			for _, e := range ev {
-				if e.Sent != nil && !e.Sent.Accepted {
+				if e.Sent != nil && e.Sent.Outcome != record.Accepted {
 					marks = append(marks, e.Sent.Mark)
 				}
 			}
 			return drop(ev, func(e record.Event) bool {
-				return (e.Planned != nil && slices.Contains(marks, e.Planned.Mark)) || (e.Sent != nil && !e.Sent.Accepted)
+				return (e.Planned != nil && slices.Contains(marks, e.Planned.Mark)) || (e.Sent != nil && e.Sent.Outcome != record.Accepted)
 			})
 		}},
 		{"refused without saying", s4, record.Fail, "without saying so", func(ev []record.Event) []record.Event {
-			ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent.Error = ""
+			ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted })].Sent.Error = ""
 			return ev
 		}},
 		{"accepted while stopped", s4, record.Fail, "accepted while the server was stopped", func(ev []record.Event) []record.Event {
 			return faultAt(ev, record.ServerStop, 1400.5)
 		}},
 		{"planned lines lost", s4, record.NotRun, "are not numbered 1 to 2459", func(ev []record.Event) []record.Event {
-			m := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent.Mark
+			m := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted })].Sent.Mark
 			return drop(ev, func(e record.Event) bool {
 				return (e.Planned != nil && e.Planned.Mark == m) || (e.Sent != nil && e.Sent.Mark == m)
 			})
 		}},
 		{"meant to be refused, handed over", s4, record.Fail, "although the send was refused", func(ev []record.Event) []record.Event {
-			s := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent
+			s := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted })].Sent
 			return renumber(append(ev, record.Event{Time: at(1650), Arrival: &record.Arrival{Receiver: s.To, Sender: s.From,
 				Mark: s.Mark, BodySHA256: s.BodySHA256, How: record.ByHook, Kind: record.Task}}))
 		}},
 		{"meant to be refused, accepted after the start", s4, record.Fail, "accepted, it was meant to be refused", func(ev []record.Event) []record.Event {
-			i := find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })
-			ev[i].Time, ev[i].Sent.Accepted, ev[i].Sent.Error = at(1650), true, ""
+			i := find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted })
+			ev[i].Time, ev[i].Sent.Outcome, ev[i].Sent.Error = at(1650), record.Accepted, ""
 			s := ev[i].Sent
 			return renumber(append(ev, record.Event{Time: at(1651), Arrival: &record.Arrival{Receiver: s.To, Sender: s.From,
 				Mark: s.Mark, BodySHA256: s.BodySHA256, How: record.ByHook, Kind: record.Task}}))
@@ -592,7 +592,7 @@ func TestSpoiledLedgers(t *testing.T) {
 			m := record.Mark(2461)
 			return append(ev,
 				record.Event{Time: at(0), Planned: &record.Send{Mark: m, From: addr(3), To: addr(90), Phase: s6, Kind: record.Task, Seq: 1}},
-				record.Event{Time: at(2099), Sent: &record.Attempt{Mark: m, From: addr(3), To: addr(90), Accepted: true, BodySHA256: body(m)}})
+				record.Event{Time: at(2099), Sent: &record.Attempt{Mark: m, From: addr(3), To: addr(90), Outcome: record.Accepted, BodySHA256: body(m)}})
 		}},
 		{"listed wrongly", s6, record.Fail, addr(4) + " is listed offline, expected online", func(ev []record.Event) []record.Event {
 			whoAt(ev, 1750).Listed[addr(4)] = record.Offline
@@ -722,7 +722,7 @@ func TestRefusedWhileReconnecting(t *testing.T) {
 		m := markOf(ev, record.E2E004, func(s record.Send) bool { return s.From == from })
 		i := find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Mark == m })
 		no := *ev[i].Sent
-		no.Accepted, no.Error = false, "no server"
+		no.Outcome, no.Error = record.Refused, "no server"
 		if accepted > 0 {
 			ev[i].Time = at(accepted)
 			ev = arrivalAt(ev, m, accepted+1)
@@ -747,8 +747,8 @@ func TestRefusedWhileReconnecting(t *testing.T) {
 		{"accepted at the third try", tried(1660, 1650, 1655), record.Pass, ""},
 		{"accepted at the limit", tried(1740, 1650, 1655), record.Pass, ""},
 		{"accepted past the limit", tried(1740.001, 1650, 1655), record.Fail, "accepted later than 120 s after the server start"},
-		{"never accepted", tried(0, 1650, 1655), record.Fail, "refused and never accepted"},
-		{"refused past the limit", tried(0, 1650, 1740.001), record.Fail, "refused while the server was not stopped"},
+		{"never accepted", tried(0, 1650, 1655), record.Fail, "failed and was never accepted"},
+		{"refused past the limit", tried(0, 1650, 1740.001), record.Fail, "failed while the server was not stopped"},
 		{"one refusal does not say so", silent, record.Fail, "without saying so"},
 		{"tried again after it was accepted", again, record.NotRun, "tried more than once"},
 	} {
@@ -766,9 +766,77 @@ func TestRefusedWhileReconnecting(t *testing.T) {
 	}
 	// What is meant to be refused is tried once.
 	ev := good()
-	no := *ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent
+	no := *ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted })].Sent
 	if got := check(append(ev, record.Event{Time: at(1500), Sent: &no}), record.E2E004); got.Status != record.NotRun {
 		t.Errorf("meant to be refused, tried twice: %s %.300q", got.Status, got.Detail)
+	}
+}
+
+// A send that is told "may or may not have been delivered" while the server is stopped may arrive once or never.
+func TestUnknownOutcome(t *testing.T) {
+	const s4 = record.E2E004
+	// unknown gives a send, picked by its sender, an unknown outcome, and its mail these arrivals.
+	unknown := func(ev []record.Event, ph record.Phase, from int, arrivals ...float64) []record.Event {
+		address := record.Endpoints(record.Standard())[from].Address
+		m := markOf(ev, ph, func(s record.Send) bool { return s.From == address })
+		a := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Mark == m })].Sent
+		a.Outcome, a.Error = record.Unknown, "timed out; it may or may not have been delivered"
+		ev = drop(ev, arrivalOf(m))
+		for _, sec := range arrivals {
+			ev = append(ev, record.Event{Time: at(sec), Arrival: &record.Arrival{Receiver: a.To, Sender: a.From, Mark: m,
+				BodySHA256: a.BodySHA256, How: record.ByHook, Kind: record.Task}})
+		}
+		return renumber(ev)
+	}
+	all := good() // the ten sends meant to fail, from the endpoints 20 to 29
+	for i := range 10 {
+		if i%2 == 0 {
+			all = unknown(all, s4, 20+i, 1645)
+		} else {
+			all = unknown(all, s4, 20+i)
+		}
+	}
+	silent := unknown(good(), s4, 20)
+	silent[find(silent, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome == record.Unknown })].Sent.Error = ""
+	// The first send after the start, from the endpoint 40 at 1650, tried again at 1655 with this outcome.
+	again := func(second record.Outcome, arrivals ...float64) []record.Event {
+		ev := unknown(good(), s4, 40, arrivals...)
+		a := *ev[find(ev, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome == record.Unknown })].Sent
+		if a.Outcome = second; second == record.Accepted {
+			a.Error = ""
+		}
+		return append(ev, record.Event{Time: at(1655), Sent: &a})
+	}
+	refused := unknown(good(), s4, 40, 1651)
+	refused[find(refused, func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome == record.Unknown })].Sent.Outcome = record.Refused
+	for _, c := range []struct {
+		name   string
+		events []record.Event
+		check  int
+		want   record.Status
+		say    string
+		not    string
+	}{
+		{"some arrive, some never", all, 3, record.Pass, "stop 3:10: 10 sends failed and said so; all online", ""},
+		{"arrives twice", unknown(good(), s4, 20, 1645, 1646), 3, record.Fail, "handed more than once", ""},
+		{"does not say so", silent, 3, record.Fail, "failed without saying so", ""},
+		{"accepted at the second try", again(record.Accepted, 1656), 3, record.Pass, "", ""},
+		{"arrived from the first try, accepted at the second", again(record.Accepted, 1652), 3, record.Pass, "", ""},
+		{"both tries arrive", again(record.Accepted, 1652, 1656), 3, record.Fail, "handed more than once", ""},
+		{"accepted at the second try, never arrives", again(record.Accepted), 3, record.Fail, "missing to", ""},
+		{"refused at the second try, arrived from the first", again(record.Refused, 1652), 3, record.Fail,
+			"failed and was never accepted", "although the send was refused"},
+		{"refused, and arrives", refused, 3, record.Fail, "although the send was refused", ""},
+		{"with the server running", unknown(good(), record.E2E001, 5, 3), 0, record.Fail, "got no clear answer", "although"},
+	} {
+		got := Judge(c.events, record.Standard(), record.Phases())
+		d := got.Checks[c.check]
+		if d.Status != c.want || !strings.Contains(d.Detail, c.say) || (c.not != "" && strings.Contains(d.Detail, c.not)) {
+			t.Errorf("%s: %s %.300q", c.name, d.Status, d.Detail)
+		}
+		if c.want == record.Pass && !strings.HasPrefix(got.Lines[0], "PASS     mail: 2450 of 2450 ") {
+			t.Errorf("%s: %q", c.name, got.Lines[0])
+		}
 	}
 }
 
@@ -823,7 +891,7 @@ func TestWholeRunMailCheck(t *testing.T) {
 
 func TestEdges(t *testing.T) {
 	sentOf := func(ev []record.Event, what func(record.Event) bool) string { return ev[find(ev, what)].Sent.Mark }
-	refused := func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted }
+	refused := func(e record.Event) bool { return e.Sent != nil && e.Sent.Outcome != record.Accepted }
 	// An accepted send from the machine that is cut off, moved to the given time.
 	cutOff := func(sec float64) []record.Event {
 		ev := good()
@@ -853,7 +921,7 @@ func TestEdges(t *testing.T) {
 	for sec, wrong := range map[float64]bool{1424.999: true, 1425: false, 1625: false, 1625.001: true} {
 		ev := good()
 		got := check(sentAt(ev, sentOf(ev, refused), sec), record.E2E004)
-		if strings.Contains(got.Detail, "refused while the server was not stopped") != wrong ||
+		if strings.Contains(got.Detail, "failed while the server was not stopped") != wrong ||
 			(got.Status == record.Fail) != wrong {
 			t.Errorf("refused at %v: %s %.200q", sec, got.Status, got.Detail)
 		}
@@ -866,7 +934,7 @@ func TestEdges(t *testing.T) {
 			}
 		}
 		got := check(ev, record.E2E004)
-		if strings.Contains(got.Detail, "no send was tried and refused") == counts {
+		if strings.Contains(got.Detail, "no send was tried and failed") == counts {
 			t.Errorf("all refused at %v: %s %.200q", sec, got.Status, got.Detail)
 		}
 	}
@@ -1032,7 +1100,7 @@ func TestLines(t *testing.T) {
 		"PASS     mail: 2450 of 2450 arrived once, at the right mailbox, in order",
 		"PASS     wake: 10 of 10 woken, slowest 46 s (limit 60); fyi woke 0 of 10",
 		"PASS     cut 3:00: offline in 60 s (limit 90), online in 20 s (limit 120)",
-		"PASS     stop 3:10: sends refused; 100/100 online in 40 s (limit 120)",
+		"PASS     stop 3:10: 10 sends failed and said so; all online in 40 s (limit 120)",
 		"PASS     waiting: 300 of 300 arrived once, in order",
 		"PASS     who: matched what was running at 4 of 4 checks",
 	}
