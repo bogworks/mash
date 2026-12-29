@@ -19,7 +19,8 @@ from 0.7.0 to 0.7.1.
 
 You need Go 1.27.5 or later, and the `mash` command on your machine
 ([install](install.md)). The person who runs the server has `mashctl`, the
-administrator's command. They make the endpoints for Alice and Bob and send you
+administrator's command. Use `mash` and `mashctl` from the same release as the
+package. The administrator makes the endpoints for Alice and Bob and sends you
 their join files, which are as secret as passwords:
 
 ```sh
@@ -27,8 +28,8 @@ mashctl endpoint create team.dev.alice --out team.dev.alice.join
 mashctl endpoint create team.dev.bob --out team.dev.bob.join
 ```
 
-You install each once on the machine where the program runs, and add the package
-to your module:
+You install each once on the machine where the program runs, and add the package,
+which is in mash 0.7.0 and later, to your module:
 
 ```sh
 mash join team.dev.alice.join
@@ -36,7 +37,11 @@ mash join team.dev.bob.join
 go get github.com/bogworks/mash
 ```
 
-No server yet? Start with the [quick start](guide/quickstart.md).
+No server yet? Do steps 1 to 5 of [By hand](guide/by-hand.md). It makes
+`acme.demo.alice` and `acme.demo.bob`: use them where this page and its code have
+`team.dev.alice` and `team.dev.bob`. Its `mashctl endpoint create`, without
+`--out`, puts each credentials file where `mash` and your program read it, for the
+same user on that machine, so you need no `mash join`.
 
 ## A first program
 
@@ -82,6 +87,12 @@ MASH_ENDPOINT=team.dev.alice go run .
 `OptionsFromEnv` uses what the `mash` command uses: the files that `mash join`
 installed, and the `MASH_*` variables. You can also fill in `mash.Options`
 yourself; `Address`, `Servers` and `Credentials` are required.
+
+For two endpoints in one program, call `OptionsFromEnv` with `MASH_ENDPOINT` set
+to the first address. For the second, copy the options and set `Address` and
+`Credentials`, which for Bob is `team.dev.bob.creds` in the same folder. That
+folder rule holds only when neither `MASH_CREDS` nor `"creds"` in `config.json`
+names a file.
 
 A longer program, which saves its mail and answers prompts, is
 [the example](../example/main.go). In a checkout of mash,
