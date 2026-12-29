@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/signal"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,9 +42,9 @@ const ServerLogFile = "server.log"
 // Config says what to make. Profile, Dir and the four programs are needed.
 type Config struct {
 	Profile record.Profile // Endpoints and Machines are used
-	Dir     string         // on the host, for the recorded-id file and the server's log; made if needed
+	Dir     string         // on this host, for the recorded-id file and the server's log; made if needed
 
-	// The programs, each a static Linux binary (or a script the image can run) on the host.
+	// The programs, each a static Linux binary (or a script the image can run) on this host.
 	Mash, Mashctl, NATSServer, StandIn string
 
 	Image       string        // "": DefaultImage
@@ -51,7 +53,22 @@ type Config struct {
 	SampleEvery time.Duration // of memory and processor use; 0: 5s
 	Log         io.Writer     // what the rig is doing, one line a step; nil: nowhere
 	Runtime     Runner        // nil: runs podman
+
+	Remote []RemoteHost // the hosts other than this one; a machine none of them lists is on this one
+	// Publish is "IP:PORT" of this host at which the server is reached. When set, every machine and the server's own
+	// mashctl use it, not only those elsewhere, so that all go the same way. Needed when Remote is not empty.
+	Publish string
 }
+
+// RemoteHost is a host other than this one that has machines of the run.
+type RemoteHost struct {
+	Name     string // its label in the record and in messages
+	Socket   string // the absolute path, on this host, of a unix socket on which that host's podman answers
+	Machines []int  // the numbers of the machines on it
+}
+
+// socketPathMax is the longest path of a unix socket that the kernel takes.
+const socketPathMax = 107
 
 func (c Config) withDefaults() (Config, error) {
 	if c.Image == "" {
@@ -81,7 +98,49 @@ func (c Config) withDefaults() (Config, error) {
 	if c.Dir == "" {
 		return c, errors.New("rig: no directory")
 	}
-	return c, nil
+	c.Remote = slices.Clone(c.Remote)
+	return c, c.checkHosts()
+}
+
+func (c Config) checkHosts() error {
+	if c.Publish != "" {
+		host, port, err := net.SplitHostPort(c.Publish)
+		if err != nil {
+			return errors.New("rig: Publish is not IP:PORT")
+		}
+		// The others dial it and the certificate names it, so it must be an address that means this host to them.
+		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+			return errors.New("rig: Publish needs an IP address that is not unspecified or loopback")
+		}
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return errors.New("rig: Publish needs a port from 1 to 65535")
+		}
+	} else if len(c.Remote) > 0 {
+		return errors.New("rig: another host needs Publish")
+	}
+	names, sockets, listed := map[string]bool{}, map[string]bool{}, map[int]bool{}
+	for _, h := range c.Remote {
+		switch {
+		case h.Name == "":
+			return errors.New("rig: a host has no name")
+		case names[h.Name]:
+			return fmt.Errorf("rig: host %s is there twice", h.Name)
+		case !filepath.IsAbs(h.Socket) || len(h.Socket) > socketPathMax:
+			return fmt.Errorf("rig: host %s needs an absolute socket path of at most %d bytes", h.Name, socketPathMax)
+		case sockets[h.Socket]:
+			return fmt.Errorf("rig: host %s has the socket of another", h.Name)
+		case len(h.Machines) == 0:
+			return fmt.Errorf("rig: host %s has no machine", h.Name)
+		}
+		names[h.Name], sockets[h.Socket] = true, true
+		for _, m := range h.Machines {
+			if m < 1 || m > c.Profile.Machines || listed[m] {
+				return fmt.Errorf("rig: host %s: machine %d is out of range or listed twice", h.Name, m)
+			}
+			listed[m] = true
+		}
+	}
+	return nil
 }
 
 // Rig is one set of machines and their server.
@@ -91,8 +150,8 @@ type Rig struct {
 	env       []string
 	idFile    string
 	network   string
-	server    string   // container id
-	machines  []string // container ids, machine 1 first
+	server    container
+	machines  []container // machine 1 first
 	endpoints []record.Endpoint
 	sums      map[string]string
 	serverURL string
@@ -103,6 +162,22 @@ type Rig struct {
 	silenced map[int]hostLink // by machine
 
 	usage sampler
+}
+
+// container is one container and the host it is on. It is set while the rig starts and only read after.
+type container struct {
+	id   string
+	host RemoteHost // the zero value: this host
+}
+
+// hostOf is the host machine m is to be on.
+func (r *Rig) hostOf(m int) RemoteHost {
+	for _, h := range r.cfg.Remote {
+		if slices.Contains(h.Machines, m) {
+			return h
+		}
+	}
+	return RemoteHost{}
 }
 
 // Run starts a rig, calls fn and removes the rig, whatever fn did. SIGINT, SIGTERM and SIGHUP end fn's context; the
@@ -218,42 +293,50 @@ func (r *Rig) logf(format string, args ...any) {
 	fmt.Fprintf(r.cfg.Log, format+"\n", args...)
 }
 
-// runArgs is the command line that starts one container. It only sleeps; everything in it is started by exec, so that
-// stopping the server does not stop, and so remove, its container.
-func (r *Rig) runArgs(name string) []string {
-	return []string{"run", "--detach", "--rm", "--init", "--name", name, "--hostname", name[strings.LastIndex(name, "-")+1:],
+// runArgs is the command line that starts one container, with more options if given. It only sleeps; everything in it
+// is started by exec, so that stopping the server does not stop, and so remove, its container.
+func (r *Rig) runArgs(name string, more ...string) []string {
+	a := []string{"run", "--detach", "--rm", "--init", "--name", name, "--hostname", name[strings.LastIndex(name, "-")+1:],
 		"--network", r.network, "--label", labelKey + "=" + r.state.RunID,
 		"--memory=" + r.cfg.Memory, "--memory-swap=" + r.cfg.Memory, fmt.Sprintf("--cpus=%g", r.cfg.CPUs),
-		"--pids-limit=16384", // the default, 2048, is about what 33 endpoints' threads come to
-		r.cfg.Image, "sleep", "infinity"}
+		"--pids-limit=16384"} // the default, 2048, is about what 33 endpoints' threads come to
+	return append(append(a, more...), r.cfg.Image, "sleep", "infinity")
 }
 
 func (r *Rig) start(ctx context.Context, programs map[string]string) error {
 	base := "mash-scale-" + r.state.RunID
 	r.network = base + "-net"
 	r.logf("run %s: network %s", r.state.RunID, r.network)
-	if _, err := r.create(ctx, NetworkResource, r.network, "network", "create", "--label", labelKey+"="+r.state.RunID, r.network); err != nil {
-		return fmt.Errorf("the network was not made: %w", err)
+	for _, h := range append([]RemoteHost{{}}, r.cfg.Remote...) {
+		if _, err := r.create(ctx, h, NetworkResource, r.network, "network", "create", "--label", labelKey+"="+r.state.RunID, r.network); err != nil {
+			return fmt.Errorf("the network was not made: %w", err)
+		}
 	}
 
 	r.logf("starting the server and %d machines", r.cfg.Profile.Machines)
 	name := base + "-server"
-	id, err := r.create(ctx, ContainerResource, name, r.runArgs(name)...)
+	var publish []string
+	if r.cfg.Publish != "" {
+		publish = []string{"--publish", fmt.Sprintf("%s:%d/tcp", r.cfg.Publish, serverPort)}
+	}
+	id, err := r.create(ctx, RemoteHost{}, ContainerResource, name, r.runArgs(name, publish...)...)
 	if err != nil {
 		return fmt.Errorf("the server's container did not start: %w", err)
 	}
-	r.server = id
-	if err := r.copyPrograms(ctx, id, programs, "mashctl", "nats-server"); err != nil {
+	r.server = container{id: id}
+	if err := r.copyPrograms(ctx, r.server, programs, "mashctl", "nats-server"); err != nil {
 		return fmt.Errorf("the server's container: %w", err)
 	}
 	for m := 1; m <= r.cfg.Profile.Machines; m++ {
 		name := fmt.Sprintf("%s-m%d", base, m)
-		id, err := r.create(ctx, ContainerResource, name, r.runArgs(name)...)
+		on := r.hostOf(m)
+		id, err := r.create(ctx, on, ContainerResource, name, r.runArgs(name)...)
 		if err != nil {
 			return fmt.Errorf("machine %d did not start: %w", m, err)
 		}
-		r.machines = append(r.machines, id)
-		if err := r.copyPrograms(ctx, id, programs, "mash", "mashctl", "standin"); err != nil {
+		c := container{id: id, host: on}
+		r.machines = append(r.machines, c)
+		if err := r.copyPrograms(ctx, c, programs, "mash", "mashctl", "standin"); err != nil {
 			return fmt.Errorf("machine %d: %w", m, err)
 		}
 	}
@@ -271,29 +354,29 @@ func (r *Rig) start(ctx context.Context, programs map[string]string) error {
 }
 
 // execIn runs a command in a container with a fresh environment: `env -i` drops what the image and the runtime set.
-func (r *Rig) execIn(ctx context.Context, id string, env []string, args ...string) (string, error) {
-	a := append([]string{"exec", id, "env", "-i", "PATH=" + containerPath}, env...)
-	return r.podman(ctx, nil, append(a, args...)...)
+func (r *Rig) execIn(ctx context.Context, c container, env []string, args ...string) (string, error) {
+	a := append([]string{"exec", c.id, "env", "-i", "PATH=" + containerPath}, env...)
+	return r.podmanOn(ctx, c.host, nil, append(a, args...)...)
 }
 
 const containerPath = BinDir + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // copyPrograms copies the named programs into a container and checks that what arrived is what was hashed.
-func (r *Rig) copyPrograms(ctx context.Context, id string, programs map[string]string, names ...string) error {
-	if _, err := r.execIn(ctx, id, nil, "mkdir", "-p", BinDir, HomeDir, LedgerDir, joinDir, adminIn, joinOut, serverDir); err != nil {
+func (r *Rig) copyPrograms(ctx context.Context, c container, programs map[string]string, names ...string) error {
+	if _, err := r.execIn(ctx, c, nil, "mkdir", "-p", BinDir, HomeDir, LedgerDir, joinDir, adminIn, joinOut, serverDir); err != nil {
 		return err
 	}
 	check := []string{"sha256sum"}
 	for _, n := range names {
-		if _, err := r.podman(ctx, nil, "cp", programs[n], id+":"+BinDir+"/"+n); err != nil {
+		if _, err := r.podmanOn(ctx, c.host, nil, "cp", programs[n], c.id+":"+BinDir+"/"+n); err != nil {
 			return fmt.Errorf("copying %s: %w", n, err)
 		}
 		check = append(check, BinDir+"/"+n)
 	}
-	if _, err := r.execIn(ctx, id, nil, append([]string{"chmod", "0755"}, check[1:]...)...); err != nil {
+	if _, err := r.execIn(ctx, c, nil, append([]string{"chmod", "0755"}, check[1:]...)...); err != nil {
 		return err
 	}
-	out, err := r.execIn(ctx, id, nil, check...)
+	out, err := r.execIn(ctx, c, nil, check...)
 	if err != nil {
 		return err
 	}
@@ -307,7 +390,7 @@ func (r *Rig) copyPrograms(ctx context.Context, id string, programs map[string]s
 
 // put writes files into a container through the standard input of tar, so that no secret is on a command line or in a
 // file on the host. Each is 0600.
-func (r *Rig) put(ctx context.Context, id string, files map[string][]byte) error {
+func (r *Rig) put(ctx context.Context, c container, files map[string][]byte) error {
 	var buf bytes.Buffer
 	w := tar.NewWriter(&buf)
 	names := make([]string, 0, len(files))
@@ -327,16 +410,24 @@ func (r *Rig) put(ctx context.Context, id string, files map[string][]byte) error
 	if err := w.Close(); err != nil {
 		return err
 	}
-	_, err := r.podman(ctx, &buf, "exec", "-i", id, "tar", "-xf", "-", "-C", "/")
+	_, err := r.podmanOn(ctx, c.host, &buf, "exec", "-i", c.id, "tar", "-xf", "-", "-C", "/")
 	return err
 }
 
 func (r *Rig) setupServer(ctx context.Context) error {
-	out, err := r.podman(ctx, nil, "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", r.server)
-	if err != nil {
-		return err
+	var ip, port string
+	if r.cfg.Publish != "" {
+		var err error
+		if ip, port, err = net.SplitHostPort(r.cfg.Publish); err != nil {
+			return err
+		}
+	} else {
+		out, err := r.podman(ctx, nil, "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", r.server.id)
+		if err != nil {
+			return err
+		}
+		ip, port = strings.TrimSpace(out), strconv.Itoa(serverPort)
 	}
-	ip := strings.TrimSpace(out)
 	c, err := newCerts(ip, time.Now())
 	if err != nil {
 		return err
@@ -345,7 +436,7 @@ func (r *Rig) setupServer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.serverURL = fmt.Sprintf("tls://%s:%d", ip, serverPort)
+	r.serverURL = "tls://" + net.JoinHostPort(ip, port)
 	owner, _, _ := strings.Cut(r.endpoints[0].Address, ".")
 	if err := r.put(ctx, r.server, map[string][]byte{
 		serverDir + "/server.conf": a.serverConf, serverDir + "/operator.jwt": a.operatorJWT,
@@ -372,7 +463,7 @@ func (r *Rig) setupEndpoints(ctx context.Context) error {
 			return fmt.Errorf("endpoint %s was not made: %w", e.Address, err)
 		}
 	}
-	for m, id := range r.machines {
+	for m, c := range r.machines {
 		var files []string
 		for _, e := range r.endpoints {
 			if e.Machine == m+1 {
@@ -383,14 +474,14 @@ func (r *Rig) setupEndpoints(ctx context.Context) error {
 			continue
 		}
 		var tarred bytes.Buffer // secrets: from one container to the other through memory only
-		if err := r.stream(ctx, nil, &tarred, append([]string{"exec", r.server, "tar", "-C", joinOut, "-cf", "-"}, files...)...); err != nil {
+		if err := r.stream(ctx, nil, &tarred, append([]string{"exec", r.server.id, "tar", "-C", joinOut, "-cf", "-"}, files...)...); err != nil {
 			return fmt.Errorf("machine %d: reading its join files: %w", m+1, err)
 		}
-		if _, err := r.podman(ctx, &tarred, "exec", "-i", id, "tar", "-C", joinDir, "-xf", "-"); err != nil {
+		if _, err := r.podmanOn(ctx, c.host, &tarred, "exec", "-i", c.id, "tar", "-C", joinDir, "-xf", "-"); err != nil {
 			return fmt.Errorf("machine %d: writing its join files: %w", m+1, err)
 		}
 		args := []string{"sh", "-c", `cd "$1" && shift && for f in "$@"; do mash join "$f" || exit 1; done`, "join", joinDir}
-		if _, err := r.execIn(ctx, id, []string{"HOME=" + HomeDir}, append(args, files...)...); err != nil {
+		if _, err := r.execIn(ctx, c, []string{"HOME=" + HomeDir}, append(args, files...)...); err != nil {
 			return fmt.Errorf("machine %d: mash join: %w", m+1, err)
 		}
 		r.logf("machine %d: %d endpoints joined", m+1, len(files))
@@ -401,7 +492,7 @@ func (r *Rig) setupEndpoints(ctx context.Context) error {
 // CheckReach asks, on each machine, `mash who` as the first endpoint there: it succeeds only over an encrypted
 // connection that the machine's own credentials were let in on.
 func (r *Rig) CheckReach(ctx context.Context) error {
-	for m, id := range r.machines {
+	for m, c := range r.machines {
 		var addr string
 		for _, e := range r.endpoints {
 			if e.Machine == m+1 {
@@ -413,7 +504,7 @@ func (r *Rig) CheckReach(ctx context.Context) error {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		_, err := r.execIn(cctx, id, r.EndpointEnv(addr), "mash", "who")
+		_, err := r.execIn(cctx, c, r.EndpointEnv(addr), "mash", "who")
 		cancel()
 		if err != nil {
 			return fmt.Errorf("machine %d does not reach the server: %w", m+1, err)
@@ -439,8 +530,12 @@ func (r *Rig) Machines() []record.Machine {
 		host = "unknown"
 	}
 	var out []record.Machine
-	for m := range r.machines {
-		out = append(out, record.Machine{Number: m + 1, Host: host})
+	for m, c := range r.machines {
+		on := host
+		if c.host.Name != "" {
+			on = c.host.Name
+		}
+		out = append(out, record.Machine{Number: m + 1, Host: on})
 	}
 	return out
 }

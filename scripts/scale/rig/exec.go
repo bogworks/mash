@@ -28,9 +28,9 @@ func (r *Rig) EndpointEnv(address string) []string {
 	return []string{"HOME=" + HomeDir, "MASH_ENDPOINT=" + address, "CLAUDE_CODE_SESSION_ID=scale-" + r.state.RunID + "-" + address}
 }
 
-func (r *Rig) machine(m int) (string, error) {
+func (r *Rig) machine(m int) (container, error) {
 	if m < 1 || m > len(r.machines) {
-		return "", fmt.Errorf("rig: no machine %d", m)
+		return container{}, fmt.Errorf("rig: no machine %d", m)
 	}
 	return r.machines[m-1], nil
 }
@@ -62,20 +62,20 @@ func execArgs(id string, c Command) ([]string, error) {
 // a long-running program should end when its standard input does, and in any case ends when the rig is closed. A
 // network cut does not disturb Exec.
 func (r *Rig) Exec(ctx context.Context, m int, c Command) (int, error) {
-	id, err := r.machine(m)
+	on, err := r.machine(m)
 	if err != nil {
 		return -1, err
 	}
-	args, err := execArgs(id, c)
+	args, err := execArgs(on.id, c)
 	if err != nil {
 		return -1, err
 	}
-	return r.rt.Run(ctx, Cmd{Argv: append([]string{"podman"}, args...), Env: r.env, Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr})
+	return r.rt.Run(ctx, Cmd{Argv: argv(on.host, args), Env: r.env, Stdin: c.Stdin, Stdout: c.Stdout, Stderr: c.Stderr})
 }
 
-// CopyIn copies a file or directory of the host to an absolute path on machine m. Not for secrets.
+// CopyIn copies a file or directory of this host to an absolute path on machine m. Not for secrets.
 func (r *Rig) CopyIn(ctx context.Context, m int, from, to string) error {
-	id, err := r.machine(m)
+	c, err := r.machine(m)
 	if err != nil {
 		return err
 	}
@@ -85,14 +85,14 @@ func (r *Rig) CopyIn(ctx context.Context, m int, from, to string) error {
 	if from, err = filepath.Abs(from); err != nil {
 		return err
 	}
-	_, err = r.podman(ctx, nil, "cp", from, id+":"+to)
+	_, err = r.podmanOn(ctx, c.host, nil, "cp", from, c.id+":"+to)
 	return err
 }
 
-// Collect copies what is in the directory from on machine m into the host directory to, which is made if needed. It
-// works while the machine's network is cut.
+// Collect copies what is in the directory from on machine m into the directory to of this host, which is made if
+// needed. It works while the machine's network is cut.
 func (r *Rig) Collect(ctx context.Context, m int, from, to string) error {
-	id, err := r.machine(m)
+	c, err := r.machine(m)
 	if err != nil {
 		return err
 	}
@@ -105,6 +105,6 @@ func (r *Rig) Collect(ctx context.Context, m int, from, to string) error {
 	if err := os.MkdirAll(to, 0o755); err != nil {
 		return err
 	}
-	_, err = r.podman(ctx, nil, "cp", id+":"+path.Clean(from)+"/.", to)
+	_, err = r.podmanOn(ctx, c.host, nil, "cp", c.id+":"+path.Clean(from)+"/.", to)
 	return err
 }

@@ -84,18 +84,18 @@ func (p *sampler) add(name string, s cgroupSample) {
 
 // Sample reads every container's use now. The rig does it by itself every Config.SampleEvery.
 func (r *Rig) Sample(ctx context.Context) {
-	names, ids := []string{"server"}, []string{r.server}
-	for m, id := range r.machines {
-		names, ids = append(names, fmt.Sprintf("machine %d", m+1)), append(ids, id)
+	names, all := []string{"server"}, []container{r.server}
+	for m, c := range r.machines {
+		names, all = append(names, fmt.Sprintf("machine %d", m+1)), append(all, c)
 	}
 	var wg sync.WaitGroup
-	for i, id := range ids {
+	for i, c := range all {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			out, err := r.execIn(cctx, id, nil, "sh", "-c", sampleScript)
+			out, err := r.execIn(cctx, c, nil, "sh", "-c", sampleScript)
 			if err == nil {
 				r.usage.add(names[i], parseSample(out, time.Now()))
 			}

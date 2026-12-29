@@ -1,6 +1,7 @@
 // Package rig makes the machines of a scale test and the faults done to them: containers for the endpoint machines
-// and one for a throwaway nats-server, on one network of one host, with a certificate authority, a server
-// configuration and an owner of the run's own. It plans no mail, judges nothing and draws nothing.
+// and one for a throwaway nats-server, on a network of the run's own on each host, with a certificate authority, a
+// server configuration and an owner of the run's own. The server is on this host; machines may be on others, whose
+// podman is asked through a socket on this one. It plans no mail, judges nothing and draws nothing.
 //
 // Everything it makes is recorded by name and id when it is made, and removed by that record.
 package rig
@@ -106,17 +107,44 @@ func (t *tail) Write(p []byte) (int, error) {
 // text is what was kept, with anything shaped like a secret removed.
 func (t *tail) text() string { return Redact(strings.TrimSpace(string(t.b))) }
 
-// podman runs `podman args...` and returns its stdout. A non-zero exit is an error that carries the last of its stderr.
+// argv is the command line of `podman args...` on a host.
+func argv(on RemoteHost, args []string) []string {
+	a := []string{"podman"}
+	if on.Name != "" {
+		a = append(a, "--url", "unix://"+on.Socket)
+	}
+	return append(a, args...)
+}
+
+// command names a podman command in an error.
+func command(on RemoteHost, verb string) string {
+	if on.Name != "" {
+		verb += " on " + on.Name
+	}
+	return "podman " + verb
+}
+
+// podman runs `podman args...` on this host and returns its stdout. A non-zero exit is an error that carries the last
+// of its stderr.
 func (r *Rig) podman(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	return r.podmanOn(ctx, RemoteHost{}, stdin, args...)
+}
+
+// podmanOn is podman on a given host.
+func (r *Rig) podmanOn(ctx context.Context, on RemoteHost, stdin io.Reader, args ...string) (string, error) {
 	var out strings.Builder
-	err := r.stream(ctx, stdin, &out, args...)
+	err := r.streamOn(ctx, on, stdin, &out, args...)
 	return out.String(), err
 }
 
 func (r *Rig) stream(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return r.streamOn(ctx, RemoteHost{}, stdin, stdout, args...)
+}
+
+func (r *Rig) streamOn(ctx context.Context, on RemoteHost, stdin io.Reader, stdout io.Writer, args ...string) error {
 	var errOut tail
-	code, err := r.rt.Run(ctx, Cmd{Argv: append([]string{"podman"}, args...), Env: r.env, Stdin: stdin, Stdout: stdout, Stderr: &errOut})
-	what := "podman " + args[0]
+	code, err := r.rt.Run(ctx, Cmd{Argv: argv(on, args), Env: r.env, Stdin: stdin, Stdout: stdout, Stderr: &errOut})
+	what := command(on, args[0])
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}

@@ -1,6 +1,7 @@
 package rig
 
 import (
+	"archive/tar"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,10 +29,13 @@ import (
 // fakeRuntime answers as podman would, and keeps every command.
 type fakeRuntime struct {
 	mu    sync.Mutex
-	calls [][]string
+	calls [][]string // without the leading --url
+	urls  []string   // of each call; "": this host
 	envs  [][]string
 	sums  []string // what sha256sum prints
 	n     int
+	// down is a URL at which nothing answers.
+	down string
 	// hook may answer a command itself: handled says that it did.
 	hook func(args []string) (out string, code int, err error, handled bool)
 	// answers is what a command that contains the key prints.
@@ -40,8 +45,9 @@ type fakeRuntime struct {
 func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	args := c.Argv[1:]
+	args, url := splitURL(c.Argv[1:])
 	f.calls = append(f.calls, slices.Clone(args))
+	f.urls = append(f.urls, url)
 	f.envs = append(f.envs, c.Env)
 	if c.Stdin != nil {
 		if _, err := io.Copy(io.Discard, c.Stdin); err != nil {
@@ -49,6 +55,12 @@ func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
 		}
 	}
 	out := ""
+	if url != "" && url == f.down {
+		if c.Stderr != nil {
+			_, _ = io.WriteString(c.Stderr, "Cannot connect to Podman\nError: unable to connect to Podman socket: dial unix "+strings.TrimPrefix(url, "unix://")+": connect: no such file or directory")
+		}
+		return 125, nil
+	}
 	if f.hook != nil {
 		if o, code, err, handled := f.hook(args); handled {
 			if c.Stderr != nil {
@@ -79,6 +91,33 @@ func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
 	return 0, nil
 }
 
+// splitURL takes a leading `--url X` off a command.
+func splitURL(args []string) ([]string, string) {
+	if len(args) > 1 && args[0] == "--url" {
+		return args[2:], args[1]
+	}
+	return args, ""
+}
+
+// linesAt is the commands as lines has them, those sent to url.
+func (f *fakeRuntime) linesAt(url string, prefixes ...string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for i, c := range f.calls {
+		l := strings.Join(c, " ")
+		if f.urls[i] != url || strings.Contains(l, "/sys/fs/cgroup") {
+			continue
+		}
+		for _, p := range prefixes {
+			if strings.HasPrefix(l, p) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
 // lines is the commands as text, those that begin with one of the prefixes.
 func (f *fakeRuntime) lines(prefixes ...string) []string {
 	f.mu.Lock()
@@ -101,7 +140,7 @@ func (f *fakeRuntime) lines(prefixes ...string) []string {
 func (f *fakeRuntime) reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = nil
+	f.calls, f.urls = nil, nil
 }
 
 func removals(f *fakeRuntime) []string { return f.lines("rm ", "network rm") }
@@ -163,6 +202,11 @@ func TestStartAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAllRemoved(t, cfg, f)
+	for i, c := range f.calls {
+		if f.urls[i] != "" || slices.Contains(c, "--url") || slices.Contains(c, "--publish") {
+			t.Errorf("with no other host: %s %q", f.urls[i], c)
+		}
+	}
 
 	runs := f.lines("run ")
 	if len(runs) != 4 {
@@ -735,5 +779,356 @@ func TestExecRunner(t *testing.T) {
 	defer func() { _ = w.Close() }()
 	if code, err := (execRunner{}).Run(context.Background(), Cmd{Argv: []string{"/bin/true"}, Stdin: in}); code != 0 || err != nil {
 		t.Errorf("input left open: %d %v", code, err)
+	}
+}
+
+const (
+	secondSocket = "/tmp/second.sock"
+	secondURL    = "unix://" + secondSocket
+)
+
+// twoHosts is testConfig with machine 2 of 3 on a second host.
+func twoHosts(t *testing.T) (Config, *fakeRuntime) {
+	t.Helper()
+	cfg, f := testConfig(t)
+	cfg.Publish = "192.0.2.10:14222"
+	cfg.Remote = []RemoteHost{{Name: "second", Socket: secondSocket, Machines: []int{2}}}
+	return cfg, f
+}
+
+func TestTwoHosts(t *testing.T) {
+	cfg, f := twoHosts(t)
+	var conf, cert string
+	cfg.Runtime = &stdinRuntime{fakeRuntime: f, seen: func(in string) {
+		if strings.Contains(in, "servers: [") {
+			conf = in
+		}
+		if c := tarred(in, "rig/server/cert.pem"); c != "" {
+			cert = c
+		}
+	}}
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	r.stopSampling() // it runs from the start, and the calls are read here without the lock
+	net := "mash-scale-" + r.RunID() + "-net"
+	if r.ServerURL() != "tls://192.0.2.10:14222" || !strings.Contains(conf, `servers: ["tls://192.0.2.10:14222"]`) {
+		t.Errorf("server %s, setup file %q", r.ServerURL(), conf)
+	}
+	checkCertFor(t, cert, "192.0.2.10")
+	if got := f.lines("inspect"); got != nil {
+		t.Errorf("asked for an address: %q", got)
+	}
+
+	// cid1 is the server, cid2 to cid4 are machines 1 to 3.
+	create := "network create --label mash-scale-rig=" + r.RunID() + " " + net
+	for url, want := range map[string]int{"": 1, secondURL: 1} {
+		if got := f.linesAt(url, "network create"); len(got) != want || got[0] != create {
+			t.Errorf("networks at %q: %q", url, got)
+		}
+	}
+	here, there := f.linesAt("", "run "), f.linesAt(secondURL, "run ")
+	if len(here) != 3 || len(there) != 1 || !strings.Contains(there[0], "-m2 ") {
+		t.Fatalf("containers here %q, there %q", here, there)
+	}
+	for i, l := range append(here, there...) {
+		full := strings.Contains(l, "--publish 192.0.2.10:14222:4222/tcp ")
+		if full != (i == 0) || strings.Contains(l, "--publish") != (i == 0) {
+			t.Errorf("publish: %s", l)
+		}
+	}
+	// Everything done in machine 2's container, and nothing else, goes to the second host.
+	for i, c := range f.calls {
+		l := strings.Join(c, " ")
+		if c[0] == "network" || c[0] == "run" {
+			continue
+		}
+		onSecond := slices.Contains(c, "cid3") || strings.Contains(l, " cid3:")
+		if onSecond != (f.urls[i] == secondURL) {
+			t.Errorf("sent to %q: %s", f.urls[i], l)
+		}
+	}
+	for _, part := range []string{"exec cid3 env -i", "cp ", "exec -i cid3 tar -C /rig/join -xf -"} {
+		if got := f.linesAt(secondURL, part); len(got) == 0 {
+			t.Errorf("nothing there begins %q", part)
+		}
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		host = "unknown"
+	}
+	if got, want := r.Machines(), []record.Machine{{Number: 1, Host: host}, {Number: 2, Host: "second"}, {Number: 3, Host: host}}; !slices.Equal(got, want) {
+		t.Errorf("machines: %v, want %v", got, want)
+	}
+	s, err := ReadState(filepath.Join(cfg.Dir, IDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded []string
+	for _, res := range s.Resources {
+		recorded = append(recorded, res.ID+"@"+res.Host)
+	}
+	if want := []string{net + "@", net + "@second", "cid1@", "cid2@", "cid3@second", "cid4@"}; !slices.Equal(recorded, want) {
+		t.Errorf("recorded %q, want %q", recorded, want)
+	}
+
+	// The faults and the programs of the machine there.
+	ctx, dir := context.Background(), t.TempDir()
+	f.reset()
+	code, err := r.Exec(ctx, 2, Command{Args: []string{"x"}})
+	if code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	if err := errors.Join(r.CopyIn(ctx, 2, dir, "/rig/in"), r.Collect(ctx, 2, LedgerDir, dir), r.CutNetwork(ctx, 2), r.RestoreNetwork(ctx, 2)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"exec --workdir /rig/home cid3 env -i PATH=" + containerPath + " HOME=/rig/home x",
+		"cp " + dir + " cid3:/rig/in",
+		"cp cid3:/rig/ledger/. " + dir,
+		"network disconnect " + net + " cid3",
+		"network connect " + net + " cid3",
+	}
+	if got := f.linesAt(secondURL, "exec", "cp", "network"); !slices.Equal(got, want) || !slices.Equal(f.lines("exec", "cp", "network"), want) {
+		t.Errorf("commands there:\n%q\nwant\n%q", got, want)
+	}
+	f.reset()
+	r.Sample(ctx)
+	sampled := map[string]string{}
+	for i, c := range f.calls {
+		sampled[c[1]] = f.urls[i]
+	}
+	if want := map[string]string{"cid1": "", "cid2": "", "cid3": secondURL, "cid4": ""}; !maps.Equal(sampled, want) {
+		t.Errorf("sampled %v, want %v", sampled, want)
+	}
+
+	f.reset()
+	if err := r.SilenceNetwork(ctx, 2); err == nil || err.Error() != "rig: machine 2 is on second: only a machine on this host can be silenced" {
+		t.Errorf("silence there: %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("commands for a refused silence: %q", f.calls)
+	}
+
+	// An error names the host, after the verb.
+	f.mu.Lock()
+	f.down = secondURL
+	f.mu.Unlock()
+	if err := r.CutNetwork(ctx, 2); err == nil || !strings.Contains(err.Error(), "podman network on second: exit 125: ") {
+		t.Errorf("error: %v", err)
+	}
+	f.mu.Lock()
+	f.down = ""
+	f.mu.Unlock()
+
+	f.reset()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for url, want := range map[string][]string{
+		"":        {"rm --force --ignore --time 0 cid4", "rm --force --ignore --time 0 cid2", "rm --force --ignore --time 0 cid1", "network rm " + net},
+		secondURL: {"rm --force --ignore --time 0 cid3", "network rm " + net},
+	} {
+		if got := f.linesAt(url, "rm ", "network rm"); !slices.Equal(got, want) {
+			t.Errorf("removals at %q: %q, want %q", url, got, want)
+		}
+	}
+}
+
+// stdinRuntime shows what a command was given to read.
+type stdinRuntime struct {
+	*fakeRuntime
+	seen func(string)
+}
+
+func (s *stdinRuntime) Run(ctx context.Context, c Cmd) (int, error) {
+	if c.Stdin != nil {
+		b, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return -1, err
+		}
+		s.seen(string(b))
+		c.Stdin = strings.NewReader(string(b))
+	}
+	return s.fakeRuntime.Run(ctx, c)
+}
+
+// A host that does not answer keeps its things recorded; those of the others are removed. Its socket being gone reads
+// as "no such file", which must not pass for the thing being gone.
+func TestOtherHostDownAtRemoval(t *testing.T) {
+	cfg, f := twoHosts(t)
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stopSampling()
+	f.reset()
+	f.mu.Lock()
+	f.down = secondURL
+	f.mu.Unlock()
+	if err := r.Close(); err == nil || !strings.Contains(err.Error(), "cid3") || !strings.Contains(err.Error(), "podman rm on second") || !strings.Contains(err.Error(), "podman network on second") {
+		t.Fatalf("error: %v", err)
+	}
+	if got := f.linesAt("", "rm ", "network rm"); len(got) != 4 {
+		t.Errorf("removals here: %q", got)
+	}
+	s, err := ReadState(filepath.Join(cfg.Dir, IDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, res := range s.Resources {
+		if !res.Removed {
+			left = append(left, string(res.Kind)+"@"+res.Host)
+		}
+	}
+	if s.Closed || !slices.Equal(left, []string{"network@second", "container@second"}) {
+		t.Errorf("closed %v, left %v", s.Closed, left)
+	}
+
+	f.mu.Lock()
+	f.down = ""
+	f.mu.Unlock()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A container whose making was not heard of is looked for by name on its own host, and stays recorded when that host
+// does not answer.
+func TestOtherHostDownAtStart(t *testing.T) {
+	cfg, f := twoHosts(t)
+	f.hook = func(args []string) (string, int, error, bool) {
+		if args[0] == "run" && strings.Contains(strings.Join(args, " "), "-m2 ") {
+			f.down = secondURL // under the lock of Run
+			return "boom", 125, nil, true
+		}
+		return "", 0, nil, false
+	}
+	if _, err := Start(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "podman run on second: exit 125: boom") {
+		t.Fatalf("error: %v", err)
+	}
+	if got := f.linesAt(secondURL, "container inspect", "network rm"); len(got) != 2 {
+		t.Errorf("tried there: %q", got)
+	}
+	s, err := ReadState(filepath.Join(cfg.Dir, IDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, res := range s.Resources {
+		if !res.Removed {
+			left = append(left, string(res.Kind)+"@"+res.Host)
+		}
+	}
+	if s.Closed || !slices.Equal(left, []string{"network@second", "container@second"}) {
+		t.Errorf("closed %v, left %v", s.Closed, left)
+	}
+}
+
+// With Publish alone, and an IPv6 address: all use it, and the certificate is for it.
+func TestPublishIPv6(t *testing.T) {
+	cfg, f := testConfig(t)
+	cfg.Publish = "[2001:db8::1]:14222"
+	var cert string
+	cfg.Runtime = &stdinRuntime{fakeRuntime: f, seen: func(in string) {
+		if c := tarred(in, "rig/server/cert.pem"); c != "" {
+			cert = c
+		}
+	}}
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if r.ServerURL() != "tls://[2001:db8::1]:14222" {
+		t.Errorf("server %s", r.ServerURL())
+	}
+	if got := f.lines("run "); !strings.Contains(got[0], "--publish [2001:db8::1]:14222:4222/tcp ") {
+		t.Errorf("server: %s", got[0])
+	}
+	checkCertFor(t, cert, "2001:db8::1")
+}
+
+// tarred is the file of that name in a tar stream; "" when the input is none or has no such file.
+func tarred(in, name string) string {
+	for r := tar.NewReader(strings.NewReader(in)); ; {
+		h, err := r.Next()
+		if err != nil {
+			return ""
+		}
+		if h.Name == name {
+			b, _ := io.ReadAll(r)
+			return string(b)
+		}
+	}
+}
+
+func checkCertFor(t *testing.T, cert, ip string) {
+	t.Helper()
+	block, _ := pem.Decode([]byte(cert))
+	if block == nil {
+		t.Fatal("no certificate was put in the server")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.VerifyHostname(ip); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRefusedHosts(t *testing.T) {
+	second := func(change func(*RemoteHost)) func(*Config) {
+		return func(c *Config) { change(&c.Remote[0]) }
+	}
+	another := func(h RemoteHost) func(*Config) {
+		return func(c *Config) { c.Remote = append(c.Remote, h) }
+	}
+	publish := func(p string) func(*Config) { return func(c *Config) { c.Publish = p } }
+	for name, tc := range map[string]struct {
+		change func(*Config)
+		want   string
+	}{
+		"no publish":           {publish(""), "needs Publish"},
+		"no port":              {publish("192.0.2.10"), "not IP:PORT"},
+		"a name":               {publish("alice:4222"), "IP address"},
+		"unspecified":          {publish("0.0.0.0:4222"), "IP address"},
+		"unspecified IPv6":     {publish("[::]:4222"), "IP address"},
+		"loopback":             {publish("127.0.0.1:4222"), "IP address"},
+		"loopback IPv6":        {publish("[::1]:4222"), "IP address"},
+		"port 0":               {publish("192.0.2.10:0"), "port"},
+		"port too high":        {publish("192.0.2.10:65536"), "port"},
+		"port a word":          {publish("192.0.2.10:nats"), "port"},
+		"no name":              {second(func(h *RemoteHost) { h.Name = "" }), "no name"},
+		"no socket":            {second(func(h *RemoteHost) { h.Socket = "" }), "socket path"},
+		"relative socket":      {second(func(h *RemoteHost) { h.Socket = "second.sock" }), "socket path"},
+		"long socket":          {second(func(h *RemoteHost) { h.Socket = "/" + strings.Repeat("s", 107) }), "socket path"},
+		"no machine":           {second(func(h *RemoteHost) { h.Machines = nil }), "no machine"},
+		"machine 0":            {second(func(h *RemoteHost) { h.Machines = []int{0} }), "machine 0"},
+		"machine too high":     {second(func(h *RemoteHost) { h.Machines = []int{4} }), "machine 4"},
+		"machine twice":        {second(func(h *RemoteHost) { h.Machines = []int{2, 2} }), "listed twice"},
+		"machine on two hosts": {another(RemoteHost{Name: "bob", Socket: "/tmp/bob.sock", Machines: []int{2}}), "listed twice"},
+		"name twice":           {another(RemoteHost{Name: "second", Socket: "/tmp/bob.sock", Machines: []int{3}}), "there twice"},
+		"socket twice":         {another(RemoteHost{Name: "bob", Socket: secondSocket, Machines: []int{3}}), "socket of another"},
+	} {
+		cfg, f := twoHosts(t)
+		tc.change(&cfg)
+		r, err := Start(context.Background(), cfg)
+		if err == nil {
+			_ = r.Close()
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "rig: ") || !strings.Contains(err.Error(), tc.want) || len(f.calls) != 0 {
+			t.Errorf("%s: %v, %d commands", name, err, len(f.calls))
+		}
+	}
+	cfg, _ := twoHosts(t)
+	cfg.Remote[0].Socket = "/" + strings.Repeat("s", 106)
+	if _, err := cfg.withDefaults(); err != nil {
+		t.Errorf("a socket path of 107 bytes: %v", err)
 	}
 }
