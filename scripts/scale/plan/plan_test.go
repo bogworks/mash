@@ -1,30 +1,37 @@
 package plan
 
 import (
-	"fmt"
+	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/bogworks/mash/scripts/scale/record"
 )
 
 var sizes = []struct{ endpoints, machines int }{{100, 3}, {500, 3}, {20, 3}, {100, 5}}
 
+func profile(endpoints, machines int) record.Profile {
+	p := record.Standard()
+	p.Endpoints, p.Machines = endpoints, machines
+	return p
+}
+
 func made(t *testing.T, endpoints, machines int) (Plan, map[string]int) {
 	t.Helper()
-	p, err := New(endpoints, machines)
+	p, err := New(profile(endpoints, machines))
 	if err != nil {
 		t.Fatal(err)
 	}
 	machine := map[string]int{}
 	for _, e := range p.Endpoints {
-		machine[e.Name] = e.Machine
+		machine[e.Address] = e.Machine
 	}
 	return p, machine
 }
 
-func in(p Plan, phase Phase) []Send {
+func in(p Plan, phase record.Phase) []Send {
 	var out []Send
 	for _, s := range p.Sends {
 		if s.Phase == phase {
@@ -35,56 +42,35 @@ func in(p Plan, phase Phase) []Send {
 }
 
 func TestCountsPerPhase(t *testing.T) {
-	want := map[Phase]struct{ accepted, refused int }{
-		Flow: {2000, 0}, Wake: {20, 0}, Cut: {80, 0}, Outage: {50, 10}, Catchup: {300, 0},
-	}
 	for _, size := range sizes {
 		p, _ := made(t, size.endpoints, size.machines)
-		total := 0
-		for phase, w := range want {
-			accepted, refused := 0, 0
+		refused := 0
+		for _, phase := range record.Phases() {
+			accepted := 0
 			for _, s := range in(p, phase) {
-				if s.Accepted {
+				if !s.Refused {
 					accepted++
-				} else {
+				} else if phase == record.E2E004 {
 					refused++
+				} else {
+					t.Errorf("%v %s: %s refused", size, phase, s.Mark)
 				}
 			}
-			total += accepted
-			if accepted != w.accepted || refused != w.refused {
-				t.Errorf("%v %s: %d accepted, %d refused; want %d, %d", size, phase, accepted, refused, w.accepted, w.refused)
+			if want := p.Profile.Mails(phase); accepted != want {
+				t.Errorf("%v %s: %d accepted, want %d", size, phase, accepted, want)
 			}
 		}
-		if total != 2450 || len(p.Sends) != 2460 {
-			t.Errorf("%v: %d accepted of %d sends, want 2450 of 2460", size, total, len(p.Sends))
+		if refused != 10 || len(p.Sends) != p.Profile.TotalMails()+10 {
+			t.Errorf("%v: %d refused of %d sends", size, refused, len(p.Sends))
 		}
 	}
 }
 
 func TestEndpoints(t *testing.T) {
-	name := regexp.MustCompile(`^alice\.g[123]\.n\d{3}$`)
 	for _, size := range sizes {
-		p, machine := made(t, size.endpoints, size.machines)
-		if len(p.Endpoints) != size.endpoints || len(machine) != size.endpoints {
-			t.Fatalf("%v: %d endpoints, %d names", size, len(p.Endpoints), len(machine))
-		}
-		on := map[int]int{}
-		for _, e := range p.Endpoints {
-			if !name.MatchString(e.Name) {
-				t.Errorf("%v: name %q", size, e.Name)
-			}
-			on[e.Machine]++
-		}
-		if len(on) != size.machines {
-			t.Errorf("%v: %d machines used", size, len(on))
-		}
-		for m, n := range on {
-			if m < 1 || m > size.machines || n < size.endpoints/size.machines || n > size.endpoints/size.machines+1 {
-				t.Errorf("%v: machine %d has %d endpoints", size, m, n)
-			}
-		}
-		if size.endpoints == 100 && size.machines == 3 && on[p.CutMachine] != 33 {
-			t.Errorf("the cut machine has %d endpoints, want 33", on[p.CutMachine])
+		p, _ := made(t, size.endpoints, size.machines)
+		if !reflect.DeepEqual(p.Endpoints, record.Endpoints(p.Profile)) {
+			t.Errorf("%v: not the endpoints of the record package", size)
 		}
 	}
 }
@@ -93,7 +79,7 @@ func TestSends(t *testing.T) {
 	for _, size := range sizes {
 		p, machine := made(t, size.endpoints, size.machines)
 		marks, seq := map[string]bool{}, map[string]int{}
-		last := map[Phase]time.Duration{}
+		last := map[record.Phase]time.Duration{}
 		for _, s := range p.Sends {
 			if marks[s.Mark] {
 				t.Fatalf("%v: mark %s twice", size, s.Mark)
@@ -119,14 +105,14 @@ func TestFlow(t *testing.T) {
 	for _, size := range sizes {
 		p, machine := made(t, size.endpoints, size.machines)
 		toMailbox, between := 0, 0
-		for _, s := range in(p, Flow) {
+		for _, s := range in(p, record.E2E001) {
 			if s.To == p.Mailbox {
 				toMailbox++
 			}
 			if machine[s.From] != machine[s.To] {
 				between++
 			}
-			if s.Kind != KindTask || s.At >= 10*time.Minute {
+			if s.Kind != record.Task || s.At >= 10*time.Minute {
 				t.Errorf("%v: %s: %s at %s", size, s.Mark, s.Kind, s.At)
 			}
 		}
@@ -138,8 +124,8 @@ func TestFlow(t *testing.T) {
 
 func TestWake(t *testing.T) {
 	p, _ := made(t, 100, 3)
-	got := map[string][]string{}
-	for _, s := range in(p, Wake) {
+	got := map[string][]record.Kind{}
+	for _, s := range in(p, record.E2E002) {
 		got[s.To] = append(got[s.To], s.Kind)
 		if slices.Contains(p.Idle, s.From) {
 			t.Errorf("%s: sent by an idle session", s.Mark)
@@ -149,7 +135,7 @@ func TestWake(t *testing.T) {
 		t.Fatalf("%d idle, %d receivers", len(p.Idle), len(got))
 	}
 	for _, to := range p.Idle {
-		if !slices.Equal(got[to], []string{KindTask, KindFYI}) {
+		if !slices.Equal(got[to], []record.Kind{record.Task, record.FYI}) {
 			t.Errorf("%s gets %v", to, got[to])
 		}
 	}
@@ -159,7 +145,7 @@ func TestCut(t *testing.T) {
 	for _, size := range sizes {
 		p, machine := made(t, size.endpoints, size.machines)
 		among, toCut, betweenUp := 0, 0, 0
-		for _, s := range in(p, Cut) {
+		for _, s := range in(p, record.E2E003) {
 			if machine[s.From] == p.CutMachine || s.At >= CutFor {
 				t.Errorf("%v: %s: from the cut machine or after the cut", size, s.Mark)
 			}
@@ -180,10 +166,10 @@ func TestCut(t *testing.T) {
 
 func TestOutage(t *testing.T) {
 	p, _ := made(t, 100, 3)
-	for _, s := range in(p, Outage) {
+	for _, s := range in(p, record.E2E004) {
 		down := s.At >= StopAt && s.At < StopAt+StopFor
-		if down == s.Accepted {
-			t.Errorf("%s at %s: accepted %v", s.Mark, s.At, s.Accepted)
+		if down != s.Refused {
+			t.Errorf("%s at %s: refused %v", s.Mark, s.At, s.Refused)
 		}
 	}
 }
@@ -192,7 +178,7 @@ func TestCatchup(t *testing.T) {
 	for _, size := range sizes {
 		p, _ := made(t, size.endpoints, size.machines)
 		n := 0
-		for _, s := range in(p, Catchup) {
+		for _, s := range in(p, record.E2E005) {
 			if s.To != p.Off || s.From == p.Off {
 				t.Errorf("%v: %s: from %s to %s", size, s.Mark, s.From, s.To)
 			}
@@ -214,24 +200,48 @@ func TestSamePlanEveryTime(t *testing.T) {
 	}
 }
 
-func TestBody(t *testing.T) {
-	seen := map[string]bool{}
-	for i := range 3 {
-		mark := fmt.Sprintf("scale-%05d", i)
-		seen[BodyHash(mark)] = true
-		if len(BodyHash(mark)) != 64 {
-			t.Errorf("hash of %s: %q", mark, BodyHash(mark))
+func TestMarks(t *testing.T) {
+	p, _ := made(t, 100, 3)
+	for i, s := range p.Sends {
+		if s.Mark != record.Mark(i+1) || record.FindMark(Body(s.Mark)) != s.Mark {
+			t.Fatalf("send %d: mark %q", i, s.Mark)
 		}
-	}
-	if len(seen) != 3 {
-		t.Errorf("%d hashes for 3 marks", len(seen))
 	}
 }
 
-func TestTooSmall(t *testing.T) {
-	for _, size := range [][2]int{{100, 2}, {19, 3}, {30, 16}} {
-		if _, err := New(size[0], size[1]); err == nil {
-			t.Errorf("%v: no error", size)
+func TestWrite(t *testing.T) {
+	p, _ := made(t, 100, 3)
+	path := filepath.Join(t.TempDir(), "plan.jsonl")
+	w, err := record.OpenWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Write(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events, err := record.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != len(p.Sends) {
+		t.Fatalf("%d events for %d sends", len(events), len(p.Sends))
+	}
+	for i, e := range events {
+		if e.Planned == nil || *e.Planned != p.Sends[i].Send {
+			t.Fatalf("event %d is not send %d", i, i)
+		}
+	}
+}
+
+func TestBadProfile(t *testing.T) {
+	other := record.Standard()
+	other.FlowMails = 100
+	for _, p := range []record.Profile{profile(100, 2), profile(19, 3), profile(30, 16), other} {
+		if _, err := New(p); err == nil {
+			t.Errorf("%v: no error", p)
 		}
 	}
 }
