@@ -196,7 +196,7 @@ func finishedBy(planned, happened []record.Event, stop time.Time) []record.Phase
 		if !e.Time.After(stop) {
 			latest = max(latest, slices.Index(phases, ph))
 		}
-		if e.Sent.Accepted && !arrived[e.Sent.Mark] {
+		if e.Sent.Outcome == record.Accepted && !arrived[e.Sent.Mark] {
 			waiting[ph] = true
 		}
 	}
@@ -256,7 +256,7 @@ func newState(p record.Profile, planned, happened []record.Event) *state {
 		}
 	}
 	for _, e := range happened {
-		if e.Sent != nil && e.Sent.Accepted && arrives[e.Sent.Mark] {
+		if e.Sent != nil && e.Sent.Outcome == record.Accepted && arrives[e.Sent.Mark] {
 			st.due[e.Sent.Mark] = true
 		}
 	}
@@ -286,7 +286,7 @@ func (st *state) take(e record.Event) {
 		if st.plan[e.Sent.Mark].Phase == record.E2E002 {
 			st.to(waking)
 		}
-		if e.Sent.Accepted {
+		if e.Sent.Outcome == record.Accepted {
 			st.sends++
 			st.accepted[e.Sent.Mark] = true
 		}

@@ -100,7 +100,7 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) (took time.D
 	before := last.at
 	for _, a := range r.sent {
 		s, planned := r.planned[a.Mark]
-		if !planned || s.To != ep || !a.Accepted || a.at.After(before) {
+		if !planned || s.To != ep || !isAccepted(a) || a.at.After(before) {
 			continue
 		}
 		if at, got := r.firstArrival(s); !got || at.After(before) {
@@ -173,7 +173,7 @@ func (r *run) cut() *outcome {
 	during := func(at time.Time) bool { return within(at, from, to) }
 	down := func(ep string) bool { return r.machine[ep] == from.Machine }
 	for _, a := range r.sent {
-		if a.Accepted && during(a.at) && down(a.From) {
+		if isAccepted(a) && during(a.at) && down(a.From) {
 			o.unmade.mail(a.Mark, "the cut did not work: a send from %s was accepted during it", a.From)
 		}
 	}
@@ -320,47 +320,50 @@ func (r *run) stop() *outcome {
 	if !ok {
 		return o
 	}
-	tried := 0
+	tried, failed := 0, 0 // tries, and mails meant to fail
 	for _, s := range r.plan {
 		if s.Phase != record.E2E004 {
 			continue
 		}
-		// After the start the sessions have some time to connect again; what is meant to be refused is sent before it.
+		// After the start the sessions have some time to connect again; what is meant to fail is sent before it.
 		until := to.at.Add(onlineWithin)
 		if s.ExpectRefused {
 			until = to.at.Add(edge)
 		}
 		tries := r.attempts[s.Mark]
 		for _, a := range tries {
-			if a.Accepted {
+			if isAccepted(a) {
 				continue
 			}
 			if within(a.at, from, to) {
 				tried++
 			}
 			if a.at.Before(from.at.Add(-edge)) || a.at.After(until) {
-				o.wrong.mail(s.Mark, "send from %s to %s refused while the server was not stopped", s.From, s.To)
+				o.wrong.mail(s.Mark, "send from %s to %s failed while the server was not stopped", s.From, s.To)
 			}
 			if a.Error == "" {
-				o.wrong.mail(s.Mark, "send from %s was refused without saying so", s.From)
+				o.wrong.mail(s.Mark, "send from %s failed without saying so", s.From)
 			}
 		}
-		if len(tries) == 0 || tries[0].Accepted || s.ExpectRefused {
+		if s.ExpectRefused && len(tries) > 0 && !slices.ContainsFunc(tries, isAccepted) {
+			failed++
+		}
+		if len(tries) == 0 || isAccepted(tries[0]) || s.ExpectRefused {
 			continue
 		}
 		switch a := tries[r.answer(s)]; {
-		case !a.Accepted:
-			o.absent(s.Mark, "send from %s to %s refused and never accepted", s.From, s.To)
+		case !isAccepted(a):
+			o.absent(s.Mark, "send from %s to %s failed and was never accepted", s.From, s.To)
 		case a.at.After(until):
 			o.wrong.mail(s.Mark, "send from %s to %s accepted later than %s after the server start",
 				s.From, s.To, secs(onlineWithin))
 		}
 	}
 	if tried == 0 {
-		o.unmade.add("no send was tried and refused while the server was stopped")
+		o.unmade.add("no send was tried and failed while the server was stopped")
 	}
 	for _, a := range r.sent {
-		if a.Accepted && within(a.at, from, to) {
+		if isAccepted(a) && within(a.at, from, to) {
 			o.wrong.mail(a.Mark, "a send from %s was accepted while the server was stopped", a.From)
 		}
 	}
@@ -389,8 +392,8 @@ func (r *run) stop() *outcome {
 		o.unmade.add("mash who was not asked near %s after the server start", secs(onlineWithin))
 	}
 	r.sameProcesses(from.at, to.at, back, o)
-	o.summary = fmt.Sprintf("stop %s: sends refused; %d/%d online in %s (limit %.0f)", clock(to.at.Sub(from.at)),
-		len(r.eps), len(r.eps), secs(back.Sub(to.at)), onlineWithin.Seconds())
+	o.summary = fmt.Sprintf("stop %s: %d sends failed and said so; all online in %s (limit %.0f)", clock(to.at.Sub(from.at)),
+		failed, secs(back.Sub(to.at)), onlineWithin.Seconds())
 	return o
 }
 
