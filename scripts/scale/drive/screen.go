@@ -1,6 +1,7 @@
 package drive
 
 import (
+	"context"
 	"time"
 
 	"github.com/bogworks/mash/scripts/scale/plan"
@@ -11,15 +12,37 @@ import (
 // hosts is how many hosts the run's containers are on: the rig makes them all on the one it runs on.
 const hosts = 1
 
-// step says what the run is doing now, in package screen's words, and shows it at once if that changed.
-func (r *run) step(words string) {
+// step says what the run is doing now, in package screen's words, and shows it if that changed.
+func (r *run) step(ctx context.Context, words string) {
 	r.mu.Lock()
-	changed := r.now != words
-	r.now, r.outageOf = words, 0
-	r.mu.Unlock()
-	if changed {
-		r.showProgress()
+	if r.now == words {
+		r.mu.Unlock()
+		return
 	}
+	r.now, r.outageOf = words, 0
+	r.changedLocked()
+	r.mu.Unlock()
+	r.turn(ctx)
+}
+
+// changedLocked begins a step or a fault: turn must follow it.
+func (r *run) changedLocked() {
+	r.changedAt = time.Now()
+	r.turning++
+}
+
+// turn asks mash who for a new step's first row, unless the server is stopped, and shows that row.
+func (r *run) turn(ctx context.Context) {
+	r.mu.Lock()
+	stopped := r.stopped
+	r.mu.Unlock()
+	if !stopped {
+		r.ask(ctx, record.Poll)
+	}
+	r.mu.Lock()
+	r.turning--
+	r.mu.Unlock()
+	r.showProgress()
 }
 
 // showProgress gives the screen one row.
@@ -27,6 +50,10 @@ func (r *run) showProgress() {
 	r.screenMu.Lock()
 	defer r.screenMu.Unlock()
 	r.mu.Lock()
+	if r.turning > 0 { // the row of the new step waits for its answer
+		r.mu.Unlock()
+		return
+	}
 	p := screen.Progress{Elapsed: time.Since(r.start), Accepted: len(r.accepted), Now: r.now}
 	for mark := range r.accepted {
 		if _, ok := r.arrived[mark]; ok {
@@ -42,7 +69,7 @@ func (r *run) showProgress() {
 			}
 		}
 		// A recent answer of mash who says more than the run's own count.
-		if r.listedAt.After(r.brokenSince) && time.Since(r.listedAt) < progressEvery {
+		if !r.answeredAt.IsZero() && !r.askedAt.Before(r.changedAt) && time.Since(r.answeredAt) < progressEvery {
 			p.Online = r.listedOn
 		}
 	}
@@ -54,7 +81,7 @@ func (r *run) showProgress() {
 }
 
 // fault records a fault that has taken effect and shows it.
-func (r *run) fault(f record.Fault, at time.Time) {
+func (r *run) fault(ctx context.Context, f record.Fault, at time.Time) {
 	r.mu.Lock()
 	r.outageOf = 0
 	switch f.Action {
@@ -76,8 +103,9 @@ func (r *run) fault(f record.Fault, at time.Time) {
 		r.now = screen.MailboxBack(r.plan.Profile.WaitingMails)
 	}
 	r.brokenSince = time.Now()
+	r.changedLocked()
 	r.addLocked(record.Event{Time: at, Fault: &f})
 	r.logf("%s %d %s", f.Action, f.Machine, f.Endpoint)
 	r.mu.Unlock()
-	r.showProgress()
+	r.turn(ctx)
 }

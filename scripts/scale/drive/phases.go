@@ -23,7 +23,7 @@ const (
 	beforeLimit   = 5 * time.Second  // how long before a time limit mash who is asked again
 	progressEvery = 10 * time.Second
 	retryEvery    = 5 * time.Second   // between tries of a send refused while the server comes back
-	retryFor      = 120 * time.Second // and for how long it is tried
+	retryFor      = 120 * time.Second // and until how long after the server's start it is tried
 	// The pass marks of the judge, which say how long mash who is watched.
 	offlineLimit = 90 * time.Second
 	onlineLimit  = 120 * time.Second
@@ -88,7 +88,7 @@ func (r *run) phases(ctx context.Context, standin StandIn) error {
 }
 
 func (r *run) bringUp(ctx context.Context, standin StandIn) error {
-	r.step(screen.Starting(len(r.plan.Endpoints)))
+	r.step(ctx, screen.Starting(len(r.plan.Endpoints)))
 	r.logf("starting %d sessions", len(r.plan.Endpoints))
 	for _, e := range r.plan.Endpoints {
 		s, err := standin.Start(ctx, e, func(p Report) { r.report(e.Address, p) }, func(err error) { r.abort(err) })
@@ -132,7 +132,7 @@ func (r *run) flow(ctx context.Context) error {
 	r.watch(ctx, time.Now(), onlineLimit, time.Now().Add(1)) // until all are listed, with no limit to meet
 	r.moment(ctx, record.AllUp)
 	list := r.sends(record.E2E001)
-	r.step(screen.MailAmong(len(r.plan.Endpoints)))
+	r.step(ctx, screen.MailAmong(len(r.plan.Endpoints)))
 	first := time.Now()
 	r.sendAll(ctx, list, first, 0)
 	// A minute past the judge's ten, so that a late mail is seen as late and not as missing.
@@ -166,7 +166,7 @@ func (r *run) idle(address string) {
 
 // wake is E2E-002.
 func (r *run) wake(ctx context.Context) error {
-	r.step(screen.NextWake(len(r.plan.Idle)))
+	r.step(ctx, screen.NextWake(len(r.plan.Idle)))
 	list := r.sends(record.E2E002)
 	base := time.Now()
 	var wg sync.WaitGroup
@@ -190,22 +190,22 @@ func (r *run) wake(ctx context.Context) error {
 }
 
 func (r *run) wakeOne(ctx context.Context, address string, base time.Time, task, fyi plan.Send) {
-	r.await(ctx, drainWait, func() bool { return r.quietLocked(address) })
-	r.idle(address)
 	if !sleepUntil(ctx, base.Add(task.At)) {
 		return
 	}
-	r.step(screen.Waking(len(r.plan.Idle)))
+	r.step(ctx, screen.Waking(len(r.plan.Idle)))
+	r.await(ctx, drainWait, func() bool { return r.quietLocked(address) })
+	r.idle(address) // just before the mail, as is the one before the fyi
 	r.issue(task)
 	// Read, and idle again.
 	r.await(ctx, drainWait, func() bool {
 		_, got := r.arrived[task.Mark]
 		return got && r.quietLocked(address)
 	})
-	r.idle(address)
 	if !sleepUntil(ctx, base.Add(fyi.At)) {
 		return
 	}
+	r.idle(address)
 	r.issue(fyi)
 	r.await(ctx, answerWait, func() bool { return r.answeredLocked([]plan.Send{fyi}) })
 	r.mu.Lock()
@@ -221,12 +221,12 @@ func (r *run) wakeOne(ctx context.Context, address string, base time.Time, task,
 // cut is E2E-003.
 func (r *run) cut(ctx context.Context) error {
 	m := r.plan.CutMachine
-	r.step(screen.NextCut(m))
+	r.step(ctx, screen.NextCut(m))
 	if err := r.world.CutNetwork(ctx, m); err != nil {
 		return err
 	}
 	at := time.Now()
-	r.fault(record.Fault{Action: record.NetworkCut, Machine: m}, at)
+	r.fault(ctx, record.Fault{Action: record.NetworkCut, Machine: m}, at)
 	list := r.sends(record.E2E003)
 	sent := make(chan struct{})
 	go func() { defer close(sent); r.sendAll(ctx, list, at, 0) }()
@@ -242,7 +242,7 @@ func (r *run) cut(ctx context.Context) error {
 		return err
 	}
 	at = time.Now()
-	r.fault(record.Fault{Action: record.NetworkRestore, Machine: m}, at)
+	r.fault(ctx, record.Fault{Action: record.NetworkRestore, Machine: m}, at)
 	r.watch(ctx, at, onlineLimit, time.Time{})
 	r.drain(ctx, list, drainWait, time.Time{})
 	r.finish(ctx, record.E2E003)
@@ -264,7 +264,8 @@ func (r *run) serving(ctx context.Context) {
 }
 
 // outage is E2E-004. The sends before the stop are laid from the phase's start, those meant to be refused from the
-// stop, and the rest from the start of the server, so that a slow stop or start moves them with it.
+// stop, and the rest from the start of the server, so that a slow stop or start moves them with it. The server is not
+// started while a send meant to be refused still waits for its answer.
 func (r *run) outage(ctx context.Context) error {
 	var before, during, after []plan.Send
 	for _, s := range r.sends(record.E2E004) {
@@ -277,7 +278,7 @@ func (r *run) outage(ctx context.Context) error {
 			after = append(after, s)
 		}
 	}
-	r.step(screen.NextStop())
+	r.step(ctx, screen.NextStop())
 	base := time.Now()
 	r.sendAll(ctx, before, base, 0)
 	r.await(ctx, plan.StopAt, func() bool { return r.answeredLocked(before) })
@@ -289,18 +290,24 @@ func (r *run) outage(ctx context.Context) error {
 		return err
 	}
 	stopped := time.Now()
-	r.fault(record.Fault{Action: record.ServerStop}, stopped)
+	r.fault(ctx, record.Fault{Action: record.ServerStop}, stopped)
 	r.sendAll(ctx, during, stopped, plan.StopAt)
 	if !sleepUntil(ctx, stopped.Add(plan.StopFor)) {
 		return nil
+	}
+	if !r.await(ctx, answerWait, func() bool { return r.answeredLocked(during) }) {
+		r.logf("not every send to the stopped server was answered")
 	}
 	if err := r.world.StartServer(ctx); err != nil {
 		return err
 	}
 	started := time.Now()
-	r.fault(record.Fault{Action: record.ServerStart}, started)
+	r.fault(ctx, record.Fault{Action: record.ServerStart}, started)
 	sent := make(chan struct{})
-	go func() { defer close(sent); r.sendUntilTaken(ctx, after, started, plan.StopAt+plan.StopFor) }()
+	go func() {
+		defer close(sent)
+		r.sendUntilTaken(ctx, after, started, plan.StopAt+plan.StopFor, started.Add(retryFor))
+	}()
 	r.watch(ctx, started, onlineLimit, time.Time{})
 	r.moment(ctx, record.ServerBack)
 	r.serving(ctx)
@@ -315,7 +322,7 @@ func (r *run) outage(ctx context.Context) error {
 func (r *run) catchUp(ctx context.Context) error {
 	off := r.plan.Off
 	s := r.sessions[off]
-	r.step(screen.NextOff())
+	r.step(ctx, screen.NextOff())
 	r.mu.Lock()
 	s.shouldBeOff = true
 	r.mu.Unlock()
@@ -324,7 +331,7 @@ func (r *run) catchUp(ctx context.Context) error {
 		return fmt.Errorf("the session of %s did not end", off)
 	}
 	at := time.Now()
-	r.fault(record.Fault{Action: record.EndpointStop, Endpoint: off}, at)
+	r.fault(ctx, record.Fault{Action: record.EndpointStop, Endpoint: off}, at)
 	r.watch(ctx, at, offlineLimit, at.Add(1))
 	list := r.sends(record.E2E005)
 	r.sendAll(ctx, list, time.Now(), 0)
@@ -340,7 +347,7 @@ func (r *run) catchUp(ctx context.Context) error {
 	if !r.await(ctx, probeWait, func() bool { return s.on }) {
 		return fmt.Errorf("the session of %s did not come on", off)
 	}
-	r.fault(record.Fault{Action: record.EndpointStart, Endpoint: off}, at)
+	r.fault(ctx, record.Fault{Action: record.EndpointStart, Endpoint: off}, at)
 	r.watch(ctx, at, onlineLimit, at.Add(1))
 	r.drain(ctx, list, catchUpWait, time.Time{})
 	r.finish(ctx, record.E2E005)
@@ -349,7 +356,7 @@ func (r *run) catchUp(ctx context.Context) error {
 
 // end is the last moment of E2E-006.
 func (r *run) end(ctx context.Context) error {
-	r.step(screen.Checking())
+	r.step(ctx, screen.Checking())
 	r.watch(ctx, time.Now(), onlineLimit, time.Now().Add(1))
 	r.moment(ctx, record.End)
 	r.mu.Lock()

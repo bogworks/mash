@@ -137,7 +137,7 @@ func tries(t *testing.T, r result) (sent map[string][]record.Event, refused, aft
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := plan.New(record.Standard())
+	p, err := plan.New(r.rec.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,45 +160,207 @@ func tries(t *testing.T, r result) (sent map[string][]record.Event, refused, aft
 }
 
 func TestRunRetriesWhileServerComesBack(t *testing.T) {
+	small := record.Standard()
+	small.Endpoints = 20 // so that a sender has more than one mail to one receiver after the start
 	for _, c := range []struct {
-		name  string
-		back  time.Duration
-		taken bool
-	}{{"accepted in time", 100 * time.Second, true}, {"never in time", 5 * time.Minute, false}} {
+		name    string
+		profile record.Profile
+		back    time.Duration
+		taken   bool
+	}{
+		{"accepted in time", record.Standard(), 100 * time.Second, true},
+		{"later mail held for the earlier", small, 100 * time.Second, true},
+		// Under 120 s after the first refusal, over it after the server's start.
+		{"taken too late", record.Standard(), 125 * time.Second, false},
+		{"never", record.Standard(), 5 * time.Minute, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			m := newMesh(record.Standard())
+			m := newMesh(c.profile)
 			m.back = c.back
 			r := runFake(t, m, Options{}, nil, 0)
 			sent, refused, after := tries(t, r)
-			t.Logf("the judge says %s:\n%s", r.rec.Result, r.output)
+			if c.taken && (r.code != 0 || r.rec.Result != record.Passed) {
+				t.Errorf("code %d:\n%s", r.code, r.output)
+			}
+			if !c.taken && (r.code != 1 || r.rec.Checks[3].Status != record.Fail) {
+				t.Errorf("code %d, checks %s:\n%s", r.code, r.statuses(), r.output)
+			}
 			for _, mark := range refused {
 				if len(sent[mark]) != 1 || sent[mark][0].Sent.Accepted {
 					t.Errorf("%s, meant to be refused: %d tries", mark, len(sent[mark]))
 				}
 			}
-			retried := 0
-			for _, mark := range after {
-				list := sent[mark]
+			start := faultAt(t, r, record.ServerStart)
+			p, err := plan.New(c.profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := map[[2]string]record.Event{} // by sender and receiver, the accepted try before
+			retried, held := 0, 0
+			for _, s := range p.Sends {
+				if !slices.Contains(after, s.Mark) {
+					continue
+				}
+				list := sent[s.Mark]
 				if len(list) == 0 {
-					t.Fatalf("%s was not sent", mark)
+					if c.taken {
+						t.Errorf("%s was not sent", s.Mark)
+					}
+					continue
+				}
+				if before, ok := last[[2]string{s.From, s.To}]; ok {
+					held++
+					if !before.Sent.Accepted || list[0].Time.Before(before.Time) {
+						t.Errorf("%s was sent before the mail ahead of it was accepted", s.Mark)
+					}
 				}
 				for i, e := range list[1:] {
 					if d := e.Time.Sub(list[i].Time); d < retryEvery || d > retryEvery+time.Second || list[i].Sent.Accepted {
-						t.Errorf("%s: try %d came %v after one accepted=%v", mark, i+2, d, list[i].Sent.Accepted)
+						t.Errorf("%s: try %d came %v after one accepted=%v", s.Mark, i+2, d, list[i].Sent.Accepted)
+					}
+				}
+				for _, e := range list {
+					if !e.Sent.Accepted && e.Sent.Error == "" {
+						t.Errorf("%s: a refusal without its text", s.Mark)
 					}
 				}
 				if len(list) > 1 {
 					retried++
 				}
-				last, span := list[len(list)-1], list[len(list)-1].Time.Sub(list[0].Time)
-				if last.Sent.Accepted != c.taken || span > retryFor || (!c.taken && span < retryFor-2*retryEvery) {
-					t.Errorf("%s: %d tries over %v, the last accepted=%v", mark, len(list), span, last.Sent.Accepted)
+				end := list[len(list)-1]
+				last[[2]string{s.From, s.To}] = end
+				span := end.Time.Sub(start)
+				if end.Sent.Accepted != c.taken || span > retryFor+time.Second || (!c.taken && span < retryFor-retryEvery) {
+					t.Errorf("%s: %d tries up to %v after the start, the last accepted=%v", s.Mark, len(list), span, end.Sent.Accepted)
 				}
 			}
 			if retried == 0 {
 				t.Error("nothing was tried again")
 			}
+			if c.profile.Endpoints == 20 && held == 0 {
+				t.Error("no mail had one ahead of it")
+			}
 		})
+	}
+}
+
+// A send to the stopped server that is slow to be refused holds back the server's start.
+func TestRunSlowRefusal(t *testing.T) {
+	m := newMesh(record.Standard())
+	m.slow = 40 * time.Second
+	r := runFake(t, m, Options{}, nil, 0)
+	if r.code != 0 || r.rec.Result != record.Passed || len(m.early) != 0 {
+		t.Fatalf("code %d, unanswered at the start %v:\n%s", r.code, m.early, r.output)
+	}
+}
+
+// ledger is a run's events.
+func ledger(t *testing.T, r result) []record.Event {
+	t.Helper()
+	_, _, dir := Names(commit)
+	events, err := record.Read(filepath.Join(r.dir, dir, "ledger-fake-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+func faultAt(t *testing.T, r result, a record.Action) time.Time {
+	t.Helper()
+	for _, e := range ledger(t, r) {
+		if e.Fault != nil && e.Fault.Action == a {
+			return e.Time
+		}
+	}
+	t.Fatalf("no %s", a)
+	return time.Time{}
+}
+
+// Each mail of E2E-002 has an idle line written just before it, with the hook on.
+func TestRunIdleJustBeforeEachWakeMail(t *testing.T) {
+	r := runFake(t, newMesh(record.Standard()), Options{}, nil, 0)
+	wake := map[string]bool{}
+	idle := map[string]record.Event{}
+	checked := 0
+	events := ledger(t, r)
+	for _, e := range events {
+		if s := e.Planned; s != nil && s.Phase == record.E2E002 {
+			wake[s.Mark] = true
+		}
+	}
+	for _, e := range events {
+		switch {
+		case e.Idle != nil:
+			idle[e.Idle.Endpoint] = e
+		case e.Sent != nil && wake[e.Sent.Mark]:
+			checked++
+			last, ok := idle[e.Sent.To]
+			if !ok || !last.Idle.HookOn || e.Time.Sub(last.Time) > time.Second {
+				t.Errorf("%s: the last idle of %s was %v before, hook on %v", e.Sent.Mark, e.Sent.To,
+					e.Time.Sub(last.Time), ok && last.Idle.HookOn)
+			}
+		}
+	}
+	if checked != 2*record.Standard().WakeSessions {
+		t.Errorf("%d mails checked", checked)
+	}
+}
+
+// whoSays is a world whose mash who lists so many as online, or fails.
+type whoSays struct {
+	World
+	online *int
+}
+
+func (w whoSays) Who(context.Context) (map[string]record.State, error) {
+	if *w.online < 0 {
+		return nil, errors.New("mash who: no answer")
+	}
+	out := map[string]record.State{}
+	for i := range *w.online {
+		out[strconv.Itoa(i)] = record.Online
+	}
+	return out, nil
+}
+
+// The first row of a step has the number mash who gave for it, and an older answer is never shown for a new step.
+func TestStepAsksWho(t *testing.T) {
+	p, err := plan.New(record.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := record.OpenWriter(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	var rows bytes.Buffer
+	scr := screen.New(io.Discard, &rows, false)
+	online := 42
+	r := newRun(p, whoSays{online: &online}, scr, io.Discard, w, time.Now())
+	row := func(words string) string {
+		for _, l := range strings.Split(rows.String(), "\n") {
+			if strings.Contains(l, words) {
+				return l
+			}
+		}
+		t.Fatalf("no row of %q:\n%s", words, rows.String())
+		return ""
+	}
+	scr.Start(commit, record.Standard(), 1)
+	ctx := t.Context()
+	r.step(ctx, screen.NextOff())
+	online = 99
+	r.fault(ctx, record.Fault{Action: record.EndpointStop, Endpoint: p.Off}, time.Now())
+	online = -1 // no answer: the 99 of the step before is not passed off as this one's
+	r.step(ctx, screen.Checking())
+	online = 7
+	r.fault(ctx, record.Fault{Action: record.ServerStop}, time.Now())
+	for words, want := range map[string]string{screen.NextOff(): " 42/100 ", screen.MailboxOff(300): " 99/100 ",
+		screen.Checking(): " 0/100 ", screen.ServerStopped(): " 0/100 "} {
+		if l := row(words); !strings.Contains(l, want) {
+			t.Errorf("%q: want%sin %q", words, want, l)
+		}
 	}
 }
 

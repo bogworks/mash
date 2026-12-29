@@ -52,9 +52,12 @@ type run struct {
 
 	cutMachine  int // 0: none
 	stopped     bool
-	brokenSince time.Time
+	brokenSince time.Time // when the last fault took effect
+	changedAt   time.Time // when the last step or fault began: older answers of mash who are not shown
+	turning     int       // steps and faults that still wait for their answer of mash who: no row meanwhile
 	listedOn    int
-	listedAt    time.Time
+	askedAt     time.Time     // when the ask that gave listedOn began
+	answeredAt  time.Time     // and when it was answered
 	unasked     bool          // the server was started and mash who has not answered since
 	now         string        // what the run is doing, for the screen
 	outageOf    time.Duration // how long the outage shown is to last; 0: none
@@ -208,42 +211,52 @@ func (r *run) sendAll(ctx context.Context, list []plan.Send, base time.Time, fro
 }
 
 // sendUntilTaken is sendAll for the mail of a server that is coming back: a refused send goes again, with the same
-// mark, until it is accepted or its time is over. It returns when no send is left to be tried.
-func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Time, from time.Duration) {
+// mark, until it is accepted or by has passed. Each try is its own line of the ledger. The later mail of a sender to a
+// receiver is held until the one before it is accepted, so one that never is takes those after it with it. It returns
+// when no send is left to be tried.
+func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Time, from time.Duration, by time.Time) {
+	type pair struct{ from, to string }
+	byPair := map[pair][]plan.Send{}
+	for _, s := range list {
+		k := pair{s.From, s.To}
+		byPair[k] = append(byPair[k], s)
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for _, s := range list {
-		if !sleepUntil(ctx, base.Add(s.At-from)) {
-			return
-		}
-		r.mu.Lock()
-		before := r.answers[s.Mark]
-		r.mu.Unlock()
-		by := time.Now().Add(retryFor)
-		r.issue(s) // here, so that the first tries keep the plan's order
+	for _, mine := range byPair {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.retry(ctx, s, before, by)
+			for _, s := range mine {
+				if !sleepUntil(ctx, base.Add(s.At-from)) || !r.tryUntil(ctx, s, by) {
+					return
+				}
+			}
 		}()
 	}
 }
 
-// retry waits for the answer to a try and, while it is a refusal, tries again. A try that gets no answer is the last.
-func (r *run) retry(ctx context.Context, s plan.Send, before int, by time.Time) {
+// tryUntil sends s and, while the answer is a refusal, sends it again, no try beginning after by. It is true once the
+// send is accepted. A try that gets no answer is the last.
+func (r *run) tryUntil(ctx context.Context, s plan.Send, by time.Time) bool {
 	for {
+		r.mu.Lock()
+		before := r.answers[s.Mark]
+		r.mu.Unlock()
+		r.issue(s)
 		if !r.await(ctx, answerWait, func() bool { return r.answers[s.Mark] > before }) {
-			return
+			return false
 		}
 		r.mu.Lock()
 		_, taken := r.accepted[s.Mark]
-		before = r.answers[s.Mark]
 		r.mu.Unlock()
-		next := time.Now().Add(retryEvery)
-		if taken || next.After(by) || !sleepUntil(ctx, next) {
-			return
+		if taken {
+			return true
 		}
-		r.issue(s)
+		next := time.Now().Add(retryEvery)
+		if next.After(by) || !sleepUntil(ctx, next) {
+			return false
+		}
 	}
 }
 
@@ -298,6 +311,7 @@ func (r *run) expectedLocked() map[string]record.State {
 func (r *run) ask(ctx context.Context, moment record.Moment) (answered, good bool) {
 	cctx, cancel := context.WithTimeout(ctx, whoWait)
 	defer cancel()
+	asked := time.Now()
 	listed, err := r.world.Who(cctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -313,10 +327,13 @@ func (r *run) ask(ctx context.Context, moment record.Moment) (answered, good boo
 	for a, want := range expected {
 		good = good && listed[a] == want
 	}
-	r.listedOn, r.listedAt, r.unasked = 0, time.Now(), false
-	for _, s := range listed {
-		if s == record.Online {
-			r.listedOn++
+	// An answer to an ask from before the last change, or older than the one held, says nothing for the screen.
+	if !asked.Before(r.changedAt) && !asked.Before(r.askedAt) {
+		r.listedOn, r.askedAt, r.answeredAt, r.unasked = 0, asked, time.Now(), false
+		for _, s := range listed {
+			if s == record.Online {
+				r.listedOn++
+			}
 		}
 	}
 	return true, good

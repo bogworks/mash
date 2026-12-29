@@ -25,6 +25,9 @@ type mesh struct {
 
 	back      time.Duration // how long after its start the server still refuses sends
 	startedAt time.Time
+	slow      time.Duration // how long a send to the stopped server waits for its refusal
+	early     []string      // marks still unanswered when the server was started
+	waiting   map[string]bool
 
 	lose        string // mark of a mail the server takes and never hands over
 	noPrompt    bool   // the stand-in does not know "prompt"
@@ -49,7 +52,9 @@ type fakeSession struct {
 	order   int // the session's goroutine only
 }
 
-func newMesh(p record.Profile) *mesh { return &mesh{profile: p, sessions: map[string]*fakeSession{}} }
+func newMesh(p record.Profile) *mesh {
+	return &mesh{profile: p, sessions: map[string]*fakeSession{}, waiting: map[string]bool{}}
+}
 
 func (m *mesh) Start(_ context.Context, e record.Endpoint, report func(Report), _ func(error)) (Session, error) {
 	s := &fakeSession{m: m, e: e, report: report, work: make(chan func(), 10000), done: make(chan struct{})}
@@ -156,7 +161,18 @@ func (s *fakeSession) Send(to, body string, kind record.Kind) {
 		if !s.on || s.m.down || s.m.cut == s.e.Machine || time.Since(s.m.startedAt) < s.m.back {
 			r.OK, r.Error = false, "mash: the server is not reachable"
 		}
+		var wait time.Duration
+		if s.m.down && s.m.slow > 0 {
+			wait = s.m.slow
+			s.m.waiting[body] = true
+		}
 		s.m.mu.Unlock()
+		if wait > 0 {
+			time.Sleep(wait)
+			s.m.mu.Lock()
+			delete(s.m.waiting, body)
+			s.m.mu.Unlock()
+		}
 		s.say(r)
 		if r.OK && record.FindMark(body) != s.m.lose {
 			s.m.mu.Lock()
@@ -223,6 +239,9 @@ func (m *mesh) StartServer(context.Context) error {
 	m.did("start")
 	m.mu.Lock()
 	m.down, m.startedAt = false, time.Now()
+	for body := range m.waiting {
+		m.early = append(m.early, record.FindMark(body))
+	}
 	m.mu.Unlock()
 	m.pokeAll()
 	return nil
