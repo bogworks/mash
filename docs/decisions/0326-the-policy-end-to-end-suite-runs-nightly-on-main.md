@@ -35,7 +35,7 @@ Chosen option: A.
 * `nightly.yml` has a second job, `test (policy e2e)`, on `[self-hosted, rh-linux-eph]`, that runs
   `scripts/policye2e/run.sh all` directly, with no container of its own.
 * It needs `test (linux, eph)` and runs also when that job failed. It runs on `main` only, never on a `release/*` branch.
-* It may take 100 minutes, more than any other job.
+* It may take 130 minutes, more than any other job.
 * The upgrade test starts from the published v0.6.6 binaries, checked against checksums written in the workflow.
 * It is advisory: it is not in `pr-check`, `release.RequiredChecks` or `.mergify.yml`.
 

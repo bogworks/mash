@@ -315,13 +315,14 @@ Where the setup has those credentials and only the operator key is missing, it
 prints:
 
 ```text
-error: revoked: mashctl: no operator key (operator.nk): it exists only for a
-  server `mashctl init --local` stood up; nothing was revoked;
+error: revoked: mashctl: no operator key (operator.nk): on your own servers, add
+  operator_key to your setup file and run mashctl init;
+  a hosted account has none; nothing was revoked;
   the key is still valid
 ```
 
-(The wording of the second message is known to be stale, issue #2559.) The
-hosted run so far used a stand-in for a provider; a real provider is untested.
+The hosted run so far used a stand-in for a provider; a real provider is
+untested.
 The commands that need the key stop before anything is read or asked, and print:
 
 ```text
