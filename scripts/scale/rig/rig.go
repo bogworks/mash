@@ -31,6 +31,9 @@ const DefaultImage = "docker.io/library/debian:bookworm-slim@sha256:734a72b3d614
 // IDFile is the name of the recorded-id file in Config.Dir.
 const IDFile = "rig-ids.json"
 
+// lockFile is the file in Config.Dir that a start locks while it claims the directory.
+const lockFile = "rig.lock"
+
 // ServerLogFile is the name under which Close keeps the server's log in Config.Dir.
 const ServerLogFile = "server.log"
 
@@ -133,6 +136,10 @@ func Start(ctx context.Context, cfg Config) (*Rig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The runtime client runs in /: a path it is given must be absolute.
+	if cfg.Dir, err = filepath.Abs(cfg.Dir); err != nil {
+		return nil, err
+	}
 	r := &Rig{cfg: cfg, rt: cfg.Runtime, env: runtimeEnv(nil), endpoints: record.Endpoints(cfg.Profile), sums: map[string]string{}}
 	programs := map[string]string{"mash": cfg.Mash, "mashctl": cfg.Mashctl, "nats-server": cfg.NATSServer, "standin": cfg.StandIn}
 	for name, p := range programs {
@@ -144,19 +151,7 @@ func Start(ctx context.Context, cfg Config) (*Rig, error) {
 		return nil, err
 	}
 	r.idFile = filepath.Join(cfg.Dir, IDFile)
-	switch old, err := ReadState(r.idFile); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return nil, fmt.Errorf("rig: %s: %w", r.idFile, err)
-	case !old.Closed:
-		return nil, fmt.Errorf("rig: %s is from a run that did not remove all it made (run %s): look there first", r.idFile, old.RunID)
-	}
-	id, err := newRunID(time.Now())
-	if err != nil {
-		return nil, err
-	}
-	r.state = State{RunID: id, PID: os.Getpid()}
-	if err := r.save(); err != nil {
+	if err := r.claim(); err != nil {
 		return nil, err
 	}
 	if err := r.start(ctx, programs); err != nil {
@@ -166,6 +161,32 @@ func Start(ctx context.Context, cfg Config) (*Rig, error) {
 		return nil, errors.Join(err, r.Close())
 	}
 	return r, nil
+}
+
+// claim writes a new run's state over none, or over that of a run that removed all it made. It holds a lock on the
+// directory while it looks and writes, so that of two starts at once only one gets it.
+func (r *Rig) claim() error {
+	lock, err := os.OpenFile(filepath.Join(r.cfg.Dir, lockFile), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // which unlocks it
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("rig: locking %s: %w", lock.Name(), err)
+	}
+	switch old, err := ReadState(r.idFile); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("rig: %s: %w", r.idFile, err)
+	case !old.Closed:
+		return fmt.Errorf("rig: %s is from a run that did not remove all it made (run %s): look there first", r.idFile, old.RunID)
+	}
+	id, err := newRunID(time.Now())
+	if err != nil {
+		return err
+	}
+	r.state = State{RunID: id, PID: os.Getpid()}
+	return r.save()
 }
 
 // program gives the real path and the sha256 of a program on the host.

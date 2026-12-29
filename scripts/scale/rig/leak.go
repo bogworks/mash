@@ -18,7 +18,8 @@ var leakShapes = []struct {
 	// A JWT, the token of a credentials file.
 	{"token", regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+`)},
 	{"credentials file", regexp.MustCompile(`-----BEGIN (NATS USER JWT|USER NKEY SEED)-----`)},
-	{"private key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
+	// The whole block, so that Redact takes the key and not only its first line; without an END, all that follows.
+	{"private key", regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\z)`)},
 }
 
 // Leak names a file and the kind of secret shape found in it. It never holds the match.
