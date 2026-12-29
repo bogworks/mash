@@ -43,7 +43,7 @@ No command or option is removed. A waiting backlog arrives in far fewer notifica
 
 Do these steps on each machine that has endpoints, and on each machine where you run `mashctl`:
 
-1. Check what you run now. `mash version` says `mash v0.6.7`, and `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
+1. Check what you run now. `mash version` says `mash v0.6.7`. Where you have endpoints, `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
 2. Install `mash`, `mashctl` and `mash-mail` 0.7.0 together.
 
    ```sh
@@ -60,7 +60,7 @@ Do these steps on each machine that has endpoints, and on each machine where you
 
 3. Update the plugin: `claude plugin marketplace update mash`, then `claude plugin update mash@mash`. The plugin that runs the 0.7.0 program comes out shortly after the release.
 4. Restart each Claude Code session, and each `mash serve` you run yourself. An open session keeps running the old version, with its mail, until you restart it. Then ask a restarted session "which mash version is this?": it says `mash v0.7.0`. If it still says 0.6.7, you do not have the 0.7.0 plugin yet: do step 3 again later, and restart the session again.
-5. Check again: `mash version` says `mash v0.7.0`, and `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
+5. Check again: `mash version` says `mash v0.7.0`. Where you have endpoints, `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
 
 ## Going back from 0.7.0 to 0.6.7
 
@@ -92,11 +92,11 @@ On each machine that has endpoints, and on each machine where you run `mashctl`:
    ```
 
 4. Restart each Claude Code session, and each `mash serve` you run yourself.
-5. Check: `mash version` says `mash v0.6.7` and `mash doctor` ends with no problem. In each session ask "which mash version is this?": it says 0.6.7.
+5. Check: `mash version` says `mash v0.6.7`. Where you have endpoints, `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too. In each session ask "which mash version is this?": it says 0.6.7.
 
-The plugin stays on 0.6.7 until you move it. To upgrade again later, run `claude plugin marketplace remove mash`, `claude plugin marketplace add bogworks/mash` and `claude plugin install mash@mash`.
+The plugin stays on 0.6.7 until you move it. To upgrade again later, follow the upgrade steps above, but in place of step 3 run `claude plugin marketplace remove mash`, `claude plugin marketplace add bogworks/mash` and `claude plugin install mash@mash`.
 
-Mail that a session had not yet shown when it ended arrives about half a minute after the new session starts; a hook cut off while showing mail shows it again, marked as re-delivered.
+Mail that a session had not yet shown when it ended arrives once in the new session, at once or within about half a minute of its start; a hook cut off while showing mail shows it again, marked as re-delivered.
 
 Go on to 0.6.6 only if you have never used `mashctl endpoint renew`: an older `mashctl` says that a renewed key was revoked.
 
