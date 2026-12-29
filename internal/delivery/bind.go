@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/bogworks/mash/internal/spool"
@@ -33,6 +34,11 @@ func (d Holding) SetSpoolContext(ctx context.Context, s spool.Spool, owner strin
 	stream, err := d.Core.BindInbox(ctx)
 	if err != nil {
 		return err
+	}
+	// The waits above can outlast this serve's hold on its name, and the spool is then the new holder's: change
+	// nothing in it. BindStream, ClearWaiting and Own all write there.
+	if !d.Core.MayAck() {
+		return errors.New("mash: this session's name is not confirmed held; the spool is left as it is")
 	}
 	if err := s.BindStream("", stream); err != nil {
 		return err
@@ -79,14 +85,25 @@ func (d *DeliveryState) SpoolFromStart() { d.FromStart = true; d.Hl.FromStart() 
 // mean "seen", which this host never sees. Call it before SetSpool and Run.
 func (d *DeliveryState) NoChannel() { d.noChannel = true }
 
-// ServeBind answers a BindSpool request. The deliver loop calls it.
-func (d Holding) ServeBind(req SpoolBind) {
-	err := d.SetSpoolContext(req.Ctx, req.S, req.Owner)
+// NoChannelUntilBound is NoChannel that lasts until a BindSpool succeeds: the session is then as if the spool had been
+// bound at start. For a host that takes channel events and is not under MASH_SPOOL_REQUIRED. Call it before Run.
+func (d *DeliveryState) NoChannelUntilBound() { d.noChannel, d.untilBound = true, true }
+
+// ServeBind answers a BindSpool request. The deliver loop calls it with its own context: the bind ends with the loop
+// too, since the name may go to another serve while it waits for the lock or the server.
+func (d Holding) ServeBind(loop context.Context, req SpoolBind) {
+	ctx, cancel := context.WithCancel(req.Ctx)
+	defer cancel()
+	defer context.AfterFunc(loop, cancel)()
+	err := d.SetSpoolContext(ctx, req.S, req.Owner)
 	if err == nil {
 		if req.FromStart {
 			d.SpoolFromStart()
 		}
 		d.ClearSpoolFault()
+		if d.untilBound {
+			d.noChannel, d.untilBound = false, false
+		}
 	}
 	req.Res <- err
 }

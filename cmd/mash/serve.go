@@ -469,7 +469,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			} else if cfg.SpoolFromStart && !noChannel {
 				// Claude drops channel events before its first prompt, yet the channel acks: without a spool, hold
 				// the mail unacked and tell the model to use inbox/read (#16). The spool is tried again meanwhile.
-				ep.Delivery().NoChannel()
+				ep.Delivery().NoChannelUntilBound()
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools\n", err)
 				notify(fmt.Sprintf("mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools.", err))
 				retry()

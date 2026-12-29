@@ -1,35 +1,58 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/delivery"
+	"github.com/bogworks/mash/internal/store"
 )
 
-// Through serve, MASH_SPOOL_FROM_START=1 with the server away while the spool is bound: the mail taken meanwhile is held
-// unacked, and once the server is back the background retry binds the spool, the held mail is spooled, the session is
-// woken, and a hook shows it once, in order.
-func TestServeSpoolFromStartBindsWhenTheServerComesBack(t *testing.T) {
+// Through serve, MASH_SPOOL_FROM_START=1 with a file where the spool folder goes: the mail taken meanwhile is held
+// unacked, and once the file is gone the background retry binds the spool, the held mail is spooled, the session is
+// woken, and a hook shows it once, in order. From then on the session is as if the first bind had worked: mail the spool
+// will not take goes to the channel.
+func TestServeSpoolFromStartBindsWhenTheFolderWorks(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
+	sp := spoolOf(w.env["a"])
+	if err := os.MkdirAll(filepath.Dir(sp.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp.Dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s := startServe(t, w.env["a"])
-	// The endpoint is open once initialize is answered; the spool is bound only after notifications/initialized.
-	s.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
-	s.await(t, testWait, idIs(1))
-	w.e.Shutdown()
-	s.send(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	s.initialize(t)
 	const held = "mail is held in the inbox, unacked (MASH_SPOOL_FROM_START)"
 	eventually(t, testWait, "the bind fails", func() bool { return strings.Contains(s.stderr(), held) })
-	w.e.Restart(t)
 	for _, body := range []string{"first held", "second held"} {
 		if out, code := w.cli(t, "b", "send", tTo("a"), body); code != 0 {
 			t.Fatalf("send: %d %s", code, out)
 		}
 	}
-	sp := spoolOf(w.env["a"])
+	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := js.Consumer(context.Background(), tAddr("a").InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, testWait, "both are taken and held unacked", func() bool {
+		i, err := c.Info(context.Background())
+		return err == nil && i.NumAckPending == 2 && i.NumPending == 0
+	})
+	if err := os.Rename(sp.Dir, sp.Dir+".was"); err != nil {
+		t.Fatal(err)
+	}
 	// Held mail was nak'd with SpoolFullDelay, so it can take that long to come again after the bind.
 	eventually(t, delivery.SpoolFullDelay+testWait, "the held mail is spooled", func() bool { e, _ := sp.Waiting(); return len(e) == 2 })
 	if n := unreadOf(t, w, "a"); n != 2 {
@@ -49,4 +72,12 @@ func TestServeSpoolFromStartBindsWhenTheServerComesBack(t *testing.T) {
 	if again := runHook(t, w.env["a"], "UserPromptSubmit"); strings.Contains(again, "held") {
 		t.Fatalf("shown again:\n%s", again)
 	}
+	// A directory where the third message's file goes: the spool will not take it, root or not.
+	if err := os.MkdirAll(filepath.Join(sp.Dir, "3.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := w.cli(t, "b", "send", tTo("a"), "third by channel"); code != 0 {
+		t.Fatalf("send: %d %s", code, out)
+	}
+	s.await(t, testWait, func(m map[string]any) bool { return isChannel(m) && strings.Contains(content(m), "third by channel") })
 }
