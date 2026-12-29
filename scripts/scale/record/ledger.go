@@ -30,14 +30,24 @@ type Event struct {
 	Who     *Who      `json:"who,omitempty"`
 }
 
+// Outcome is how a send ended for its sender.
+type Outcome string
+
+// The outcomes.
+const (
+	Accepted Outcome = "accepted" // the server has the mail
+	Refused  Outcome = "refused"  // the sender was told that it was not sent
+	Unknown  Outcome = "unknown"  // the sender was told that it may or may not have been sent, or got no answer
+)
+
 // Attempt is one send that was tried. A planned send that was never tried has none.
 type Attempt struct {
-	Mark       string `json:"mark"`
-	From       string `json:"from"`
-	To         string `json:"to"`
-	Accepted   bool   `json:"accepted"`        // the server accepted it
-	Error      string `json:"error,omitempty"` // what the sender was told when it was not accepted
-	BodySHA256 string `json:"body_sha256"`
+	Mark       string  `json:"mark"`
+	From       string  `json:"from"`
+	To         string  `json:"to"`
+	Outcome    Outcome `json:"outcome"`
+	Error      string  `json:"error,omitempty"` // what the sender was told when it was not accepted
+	BodySHA256 string  `json:"body_sha256"`
 }
 
 // How says by which way a receiver was shown a whole mail.
@@ -157,7 +167,8 @@ func (e Event) validate() error {
 			(s.Kind == Task || s.Kind == FYI) && s.Seq >= 1)
 	}
 	if a := e.Sent; a != nil {
-		check("sent", a.Mark != "" && a.From != "" && a.To != "" && isSHA256(a.BodySHA256))
+		check("sent", a.Mark != "" && a.From != "" && a.To != "" && isSHA256(a.BodySHA256) &&
+			slices.Contains([]Outcome{Accepted, Refused, Unknown}, a.Outcome))
 	}
 	if a := e.Arrival; a != nil {
 		check("arrival", a.Receiver != "" && a.Sender != "" && isSHA256(a.BodySHA256) && a.Order >= 1 &&

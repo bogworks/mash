@@ -27,8 +27,9 @@ func TestEveryEventReadsBack(t *testing.T) {
 	sum := BodySHA256("x")
 	in := []Event{
 		{Planned: &Send{Mark: Mark(1), From: "a", To: "b", Phase: E2E001, Kind: Task, Seq: 1}},
-		{Sent: &Attempt{Mark: Mark(1), From: "a", To: "b", Accepted: true, BodySHA256: sum}},
-		{Sent: &Attempt{Mark: Mark(2), From: "a", To: "b", Error: "no server <\xff>", BodySHA256: sum}},
+		{Sent: &Attempt{Mark: Mark(1), From: "a", To: "b", Outcome: Accepted, BodySHA256: sum}},
+		{Sent: &Attempt{Mark: Mark(2), From: "a", To: "b", Outcome: Refused, Error: "no server <\xff>", BodySHA256: sum}},
+		{Sent: &Attempt{Mark: Mark(2), From: "a", To: "b", Outcome: Unknown, Error: "timed out", BodySHA256: sum}},
 		{Arrival: &Arrival{Receiver: "b", Sender: "a", Mark: Mark(1), BodySHA256: sum, Order: 1, How: ByHook, Kind: Task}},
 		{Arrival: &Arrival{Receiver: "b", Sender: "a", BodySHA256: sum, Order: 2, How: ByRead}},
 		{Wake: &Wake{Endpoint: "b"}},
@@ -61,7 +62,7 @@ func TestEveryEventReadsBack(t *testing.T) {
 	if out[0].Planned == nil || *out[0].Planned != *in[0].Planned || !out[0].Time.Equal(t0) {
 		t.Errorf("first: %+v", out[0])
 	}
-	if a := out[3].Arrival; a == nil || *a != *in[3].Arrival {
+	if a := out[4].Arrival; a == nil || *a != *in[4].Arrival {
 		t.Errorf("arrival: %+v", a)
 	}
 }
@@ -75,7 +76,9 @@ func TestAppendRefuses(t *testing.T) {
 		{Wake: &Wake{Endpoint: "a"}, Idle: &Idle{Endpoint: "a"}},
 		{Wake: &Wake{}},
 		{Planned: &Send{Mark: "m", From: "a", To: "b", Phase: "E2E-007", Kind: Task, Seq: 1}},
-		{Sent: &Attempt{Mark: "m", From: "a", To: "b", BodySHA256: "short"}},
+		{Sent: &Attempt{Mark: "m", From: "a", To: "b", Outcome: Accepted, BodySHA256: "short"}},
+		{Sent: &Attempt{Mark: "m", From: "a", To: "b", BodySHA256: BodySHA256("x")}},
+		{Sent: &Attempt{Mark: "m", From: "a", To: "b", Outcome: "maybe", BodySHA256: BodySHA256("x")}},
 		{Fault: &Fault{Action: NetworkCut}},
 		{Fault: &Fault{Action: "reboot"}},
 		{Who: &Who{Moment: AllUp}},

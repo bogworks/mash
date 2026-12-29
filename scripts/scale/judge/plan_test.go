@@ -50,12 +50,12 @@ func (r *player) phase(ph record.Phase, start time.Time, arrives func(plan.Send,
 			continue
 		}
 		at, sum := start.Add(s.At), record.BodySHA256(plan.Body(s.Mark))
-		a := record.Attempt{Mark: s.Mark, From: s.From, To: s.To, Accepted: !s.ExpectRefused, BodySHA256: sum}
+		a := record.Attempt{Mark: s.Mark, From: s.From, To: s.To, Outcome: record.Accepted, BodySHA256: sum}
 		if s.ExpectRefused {
-			a.Error = "no server"
+			a.Outcome, a.Error = record.Refused, "no server"
 		}
 		r.add(at, record.Event{Sent: &a})
-		if a.Accepted {
+		if !s.ExpectRefused {
 			r.add(arrives(s, at), record.Event{Arrival: &record.Arrival{Receiver: s.To, Sender: s.From, Mark: s.Mark,
 				BodySHA256: sum, Order: 1, How: record.ByHook, Kind: s.Kind}})
 		}

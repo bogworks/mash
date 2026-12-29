@@ -25,7 +25,7 @@ const passProgress = startText + `14:30   67/100     2080    2047         33  ma
 const passVerdicts = `PASS     mail: 2450 of 2450 arrived once, at the right mailbox, in order
 PASS     wake: 10 of 10 woken, slowest 41 s (limit 60); fyi woke 0 of 10
 PASS     cut 3:00: offline in 60 s (limit 90), online in 20 s (limit 120)
-PASS     stop 3:10: sends refused; 100/100 online in 40 s (limit 120)
+PASS     stop 3:10: 10 sends failed and said so; all online in 40 s (limit 120)
 PASS     waiting: 300 of 300 arrived once, in order
 PASS     who: matched what was running at 4 of 4 checks
 RESULT: PASS (6 pass, 0 fail, 0 not run) in 27:10. Record: /tmp/scale-3f2a91c.json
@@ -39,7 +39,7 @@ error: check failed: mail. See /tmp/scale-3f2a91c.log
 const failVerdicts = `FAIL     mail: 2449 of 2450 arrived; 1 missing: alice.g1.n001 #7
 PASS     wake: 10 of 10 woken, slowest 41 s (limit 60); fyi woke 0 of 10
 PASS     cut 3:00: offline in 60 s (limit 90), online in 20 s (limit 120)
-PASS     stop 3:10: sends refused; 100/100 online in 40 s (limit 120)
+PASS     stop 3:10: 10 sends failed and said so; all online in 40 s (limit 120)
 PASS     waiting: 300 of 300 arrived once, in order
 PASS     who: matched what was running at 4 of 4 checks
 RESULT: FAIL (5 pass, 1 fail, 0 not run) in 105:07. Record: /tmp/scale-3f2a91c.json
