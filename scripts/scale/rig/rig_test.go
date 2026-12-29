@@ -156,8 +156,8 @@ func TestStartAndClose(t *testing.T) {
 	if got := r.Endpoints(); len(got) != 4 || got[3].Machine != 3 {
 		t.Errorf("endpoints: %v", got)
 	}
-	if len(r.Binaries()) != 4 || len(r.Machines()) != 3 || r.ServerURL() != "tls://10.89.7.2:4222" {
-		t.Errorf("binaries %v, machines %v, server %s", r.Binaries(), r.Machines(), r.ServerURL())
+	if len(r.sums) != 4 || len(r.Machines()) != 3 || r.ServerURL() != "tls://10.89.7.2:4222" {
+		t.Errorf("binaries %v, machines %v, server %s", r.sums, r.Machines(), r.ServerURL())
 	}
 	if err := errors.Join(r.Close(), r.Close()); err != nil {
 		t.Fatal(err)

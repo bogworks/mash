@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -332,7 +333,8 @@ func TestOutcome(t *testing.T) {
 	}
 }
 
-// Every try that is not accepted is written with a text, and only an accepted mail is waited for and counted.
+// A try that is not accepted is written with what mash answered, if it did, and only an accepted mail is waited for and
+// counted.
 func TestReportSent(t *testing.T) {
 	p, err := plan.New(record.Standard())
 	if err != nil {
@@ -350,14 +352,22 @@ func TestReportSent(t *testing.T) {
 		text string
 		want record.Outcome
 	}{
+		{false, "no answer to tools/call within 1m0s", record.Unknown},
+		{false, "mash serve exited", record.Unknown},
 		{false, "", record.Unknown},
+		{false, "the session is off", record.Refused},
 		{false, "error: mash: no", record.Refused},
+		{false, "error: mash: it may or may not have been delivered", record.Unknown},
 		{true, "", record.Accepted},
 	} {
 		r.report(s.From, Report{At: time.Now(), What: SentMail, Mark: s.Mark, To: s.To,
 			Hash: record.BodySHA256("x"), OK: c.ok, Error: c.text})
 		a := r.events[len(r.events)-1].Sent
-		if a.Outcome != c.want || (a.Error == "") != c.ok {
+		said := "" // only what mash's send tool answered
+		if strings.HasPrefix(c.text, "error: ") {
+			said = c.text
+		}
+		if a.Outcome != c.want || a.Error != said {
 			t.Errorf("%+v: written %+v", c, a)
 		}
 		if _, waited := r.accepted[s.Mark]; waited != c.ok || r.arrivedLocked([]plan.Send{s}) == c.ok {
@@ -577,6 +587,56 @@ func TestRunSecretIsNotAPass(t *testing.T) {
 	}
 }
 
+// A session that ends by itself keeps the run from passing, even one that every check is content with.
+func TestRunSessionEndedIsNotAPass(t *testing.T) {
+	m := newMesh(record.Standard())
+	m.dies = true
+	r := runFake(t, m, Options{}, nil, 0)
+	if r.code != 5 || r.rec.Result != record.CouldNotDecide || r.statuses() != "PASS,PASS,PASS,PASS,PASS,PASS" ||
+		!strings.Contains(r.log, "a session ended by itself") || !strings.Contains(r.progress, "a test session ended") {
+		t.Fatalf("code %d, checks %s:\n%s", r.code, r.statuses(), r.output)
+	}
+}
+
+// While the files are scanned, the record that is staged does not say PASS: a run cut off there leaves no passing one.
+func TestRunStagesNoPass(t *testing.T) {
+	m := newMesh(record.Standard())
+	name, _, _ := Names(commit)
+	staged := make(chan record.Result, 1)
+	stage := func(ctx context.Context, dir string, fn func(context.Context, Env) error) (Outcome, error) {
+		out, err := m.stage()(ctx, dir, fn)
+		// The server's log is scanned after the staged record: opening this pipe waits for that scan.
+		pipe := filepath.Join(dir, rig.ServerLogFile)
+		if ferr := syscall.Mkfifo(pipe, 0o600); ferr != nil {
+			return out, errors.Join(err, ferr)
+		}
+		go func() {
+			w, werr := os.OpenFile(pipe, os.O_WRONLY, 0)
+			if werr != nil {
+				t.Error(werr)
+				return
+			}
+			rec, rerr := record.ReadFile(filepath.Join(filepath.Dir(dir), name+".unscanned"))
+			if rerr != nil {
+				t.Error(rerr)
+			}
+			staged <- rec.Result
+			_ = w.Close()
+		}()
+		return out, err
+	}
+	r := runFake(t, m, Options{Stage: stage}, nil, 0)
+	if got := <-staged; got != record.CouldNotDecide {
+		t.Errorf("staged as %q", got)
+	}
+	if r.code != 0 || r.rec.Result != record.Passed {
+		t.Errorf("code %d, published %q", r.code, r.rec.Result)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, name+".unscanned")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the staged record is left: %v", err)
+	}
+}
+
 // onLine calls do when a line with words is written.
 type onLine struct {
 	words string
@@ -590,7 +650,7 @@ func (w onLine) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// No record says PASS under its name before the scan has passed: not even when the record cannot be written again.
+// No record says PASS under its name when the scan found a secret: not even when nothing more can be written.
 func TestRunSecretAndNoRewriteLeavesNoPass(t *testing.T) {
 	m := newMesh(record.Standard())
 	out := filepath.Join(t.TempDir(), "out")

@@ -148,6 +148,10 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 
 	report := judge.Judge(events, o.Profile, finished)
 	result := record.Verdict(report.Checks)
+	// A session that ended by itself may have left every check passing: the run still cannot say it passed.
+	if result == record.Passed && errors.Is(err, errSessionEnded) {
+		result = record.CouldNotDecide
+	}
 	if env.RunID == "" {
 		env.RunID = "not-started-" + strconv.FormatInt(start.Unix(), 10)
 	}
@@ -184,7 +188,8 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		}
 	}
 
-	// The record gets its name only after the scan: until then it may say PASS of a run that is not passed.
+	// Before the scan has passed no file says PASS: an interrupted run would leave it, and scripts/releasecheck takes a
+	// record under any name. So the record is staged as undecided.
 	unscanned := recordPath + ".unscanned"
 	written := recordPath
 	notWritten := func(werr error) {
@@ -196,7 +201,11 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 			result = record.CouldNotDecide
 		}
 	}
-	if werr := record.WriteFile(unscanned, rec); werr != nil {
+	staged := rec
+	if staged.Result == record.Passed {
+		staged.Result = record.CouldNotDecide
+	}
+	if werr := record.WriteFile(unscanned, staged); werr != nil {
 		notWritten(werr)
 	}
 
@@ -226,14 +235,18 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	// A run whose record holds a secret, or could not be looked through, is not passed.
 	if (serr != nil || len(leaks) > 0) && result == record.Passed {
 		result, rec.Result = record.CouldNotDecide, record.CouldNotDecide
-		if written != "" {
-			if werr := record.WriteFile(unscanned, rec); werr != nil {
-				notWritten(werr)
-			}
-		}
 	}
 	if written != "" {
-		if werr := os.Rename(unscanned, recordPath); werr != nil {
+		publish := func() error { return os.Rename(unscanned, recordPath) }
+		if rec.Result == record.Passed { // the staged record does not say so
+			publish = func() error {
+				if werr := record.WriteFile(recordPath, rec); werr != nil {
+					return werr
+				}
+				return os.Remove(unscanned)
+			}
+		}
+		if werr := publish(); werr != nil {
 			notWritten(werr)
 		}
 	}

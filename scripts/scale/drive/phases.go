@@ -33,7 +33,16 @@ const (
 )
 
 // phases runs the six scenarios. It returns when they are done, or with why it could not go on.
-func (r *run) phases(ctx context.Context, standin StandIn) error {
+func (r *run) phases(ctx context.Context, standin StandIn) (ferr error) {
+	// The run goes on, so that the checks see what the loss did, but it ends with this error. Deferred first: it looks
+	// after the sessions are closed.
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.ended != "" {
+			ferr = errors.Join(ferr, stoppedBy("a test session ended", fmt.Errorf("%w: %s", errSessionEnded, r.ended)))
+		}
+	}()
 	ctx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
 	r.abort = abort

@@ -32,6 +32,7 @@ type mesh struct {
 
 	lose        string // mark of a mail the server takes and never hands over
 	noPrompt    bool   // the stand-in does not know "prompt"
+	dies        bool   // one session ends by itself, and is back at once: no check sees it
 	cutUnlisted bool   // mash who never shows the cut machine offline
 }
 
@@ -253,6 +254,16 @@ func (m *mesh) StartServer(context.Context) error {
 	m.down, m.startedAt = false, time.Now()
 	for body := range m.waiting {
 		m.early = append(m.early, record.FindMark(body))
+	}
+	if m.dies {
+		for _, s := range m.sessions {
+			s.work <- func() {
+				s.say(Report{What: SessionOff})
+				s.say(Report{What: SessionOn})
+				s.say(Report{What: TurnEnded})
+			}
+			break
+		}
 	}
 	m.mu.Unlock()
 	m.pokeAll()

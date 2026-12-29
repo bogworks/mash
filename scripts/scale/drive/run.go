@@ -48,7 +48,8 @@ type run struct {
 	arrived  map[string]time.Time   // by mark, first shown to the one it was for
 	finished []record.Phase
 	moments  int
-	errorsIn int // error events of the stand-ins
+	errorsIn int    // error events of the stand-ins
+	ended    string // the first session that ended by itself
 
 	cutMachine  int // 0: none
 	stopped     bool
@@ -117,6 +118,9 @@ func (r *run) report(address string, p Report) {
 		s.on = false
 		if !s.shouldBeOff {
 			r.logf("%s: the session ended by itself", address)
+			if r.ended == "" {
+				r.ended = address
+			}
 		}
 	case TurnEnded:
 		s.idleAt = p.At
@@ -124,8 +128,11 @@ func (r *run) report(address string, p Report) {
 	case SentMail:
 		mark := record.FindMark(p.Mark)
 		how, said := outcome(p), p.Error
-		if how != record.Accepted && said == "" {
-			said = "the send failed and nothing said why"
+		// The ledger holds only what mash's send tool answered. The stand-in's own account of getting no answer is for
+		// the log: the sender was told nothing.
+		if how != record.Accepted && !strings.HasPrefix(said, toolAnswer) {
+			r.logf("%s: %s to %s: no answer from mash's send tool: %s", address, mark, p.To, said)
+			said = ""
 		}
 		r.addLocked(record.Event{Time: p.At, Sent: &record.Attempt{Mark: mark, From: address, To: p.To, Outcome: how,
 			Error: rig.Redact(said), BodySHA256: p.Hash}})
@@ -215,9 +222,9 @@ func (r *run) sendAll(ctx context.Context, list []plan.Send, base time.Time, fro
 }
 
 // sendUntilTaken is sendAll for the mail of a server that is coming back: a send that is refused, or whose outcome is
-// unknown, goes again, with the same mark and send id, until it is accepted or by has passed. Each try is its own line of the ledger. The later mail of a sender to a
-// receiver is held until the one before it is accepted, so one that never is takes those after it with it. It returns
-// when no send is left to be tried.
+// unknown, goes again, with the same mark and send id, until it is accepted or by has passed. Each try is its own line
+// of the ledger. The later mail of a sender to a receiver is held until the one before it is accepted, so one that
+// never is takes those after it with it. It returns when no send is left to be tried.
 func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Time, from time.Duration, by time.Time) {
 	type pair struct{ from, to string }
 	byPair := map[pair][]plan.Send{}
@@ -420,4 +427,7 @@ func (r *run) moment(ctx context.Context, m record.Moment) {
 	}
 }
 
-var errNotUp = errors.New("sessions did not come up")
+var (
+	errNotUp        = errors.New("sessions did not come up")
+	errSessionEnded = errors.New("a session ended by itself")
+)
