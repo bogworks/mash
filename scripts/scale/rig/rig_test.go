@@ -645,6 +645,33 @@ func TestOneStartClaimsTheDirectory(t *testing.T) {
 	}
 }
 
+// A rig that is closed does not write again over the record of a newer run in the same directory.
+func TestSecondCloseLeavesNewerRecord(t *testing.T) {
+	cfg, _ := testConfig(t)
+	a, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadState(filepath.Join(cfg.Dir, IDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.RunID != b.RunID() || s.Closed || len(s.Resources) != 5 {
+		t.Errorf("the newer run's record: %+v", s)
+	}
+}
+
 // The whole of a private key goes, not only the line that names it.
 func TestRedactPrivateKey(t *testing.T) {
 	c, err := newCerts("127.0.0.1", time.Now())

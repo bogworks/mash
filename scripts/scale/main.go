@@ -2,7 +2,7 @@
 // three container machines through six scenarios, and writes a record. scripts/scale-test runs it from the
 // repository's root, where the record (scale-<commit>.json), the log and the run's directory are written.
 //
-// Exit 0 PASS, 1 FAIL, 4 could not decide, 2 usage.
+// Exit 0 pass, 1 fail, 2 wrong usage, 3 cancelled, 5 could not decide.
 package main
 
 import (
@@ -24,8 +24,10 @@ import (
 
 	"github.com/bogworks/mash/internal/release"
 	"github.com/bogworks/mash/scripts/scale/drive"
+	"github.com/bogworks/mash/scripts/scale/plan"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/rig"
+	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
 // wholeRun is how long a run may take before it is ended.
@@ -49,26 +51,44 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	fs.SetOutput(stderr)
 	fs.IntVar(&p.Endpoints, "endpoints", p.Endpoints, "how many test mailboxes")
 	fs.IntVar(&p.Machines, "machines", p.Machines, "how many container machines")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: scripts/scale-test [--endpoints n] [--machines n] <commit>")
+	fs.Usage = func() {} // printed below, once
+	usage := func(w io.Writer) {
+		_, _ = fmt.Fprintln(w, "usage: scripts/scale-test [--endpoints n] [--machines n] <commit>")
+		fs.SetOutput(w)
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		usage(stdout)
+		_, _ = fmt.Fprint(stdout, "\n"+screen.Help)
+		return 0
+	} else if err != nil {
+		usage(stderr)
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fs.Usage()
+		usage(stderr)
 		return 2
+	}
+	// A size that cannot be planned is found before anything is built.
+	if _, err := plan.New(p); err != nil {
+		_, _ = fmt.Fprintln(stderr, "error:", err)
+		return 2
+	}
+	// broke ends a run that stops before there is anything to record.
+	broke := func(err error) int {
+		_, _ = fmt.Fprintln(stderr, "error:", err)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return drive.Cancelled
+		}
+		return record.CouldNotDecide.ExitCode()
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
-		return 4
+		return broke(err)
 	}
 	commit, err := resolve(ctx, root, fs.Arg(0))
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
-		return 4
+		return broke(err)
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, wholeRun, fmt.Errorf("the run took longer than %v", wholeRun))
 	defer cancel()
@@ -76,14 +96,12 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	_, logName, _ := drive.Names(commit)
 	log, err := os.Create(filepath.Join(root, logName))
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
-		return 4
+		return broke(err)
 	}
 	defer func() { _ = log.Close() }()
 	tmp, err := os.MkdirTemp("", "scale-test-")
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
-		return 4
+		return broke(err)
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 

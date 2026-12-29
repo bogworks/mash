@@ -13,7 +13,8 @@ import (
 
 // World is what the run does to the machines and the server, and what it asks of them.
 type World interface {
-	CutNetwork(ctx context.Context, m int) error
+	// SilenceNetwork makes a machine hear nothing and be heard by nobody, its interface kept; RestoreNetwork ends it.
+	SilenceNetwork(ctx context.Context, m int) error
 	RestoreNetwork(ctx context.Context, m int) error
 	StopServer(ctx context.Context) error
 	StartServer(ctx context.Context) error
@@ -26,7 +27,7 @@ type World interface {
 // Machines is what the world needs of *rig.Rig.
 type Machines interface {
 	Executor
-	CutNetwork(ctx context.Context, m int) error
+	SilenceNetwork(ctx context.Context, m int) error
 	RestoreNetwork(ctx context.Context, m int) error
 	StopServer(ctx context.Context) error
 	StartServer(ctx context.Context) error

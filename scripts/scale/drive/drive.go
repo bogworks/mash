@@ -55,15 +55,48 @@ func Names(commit string) (recordFile, logFile, runDir string) {
 	return base + ".json", base + ".log", base + ".run"
 }
 
-// Run runs the test once and returns the exit code: 0 PASS, 1 FAIL, 4 COULD NOT DECIDE. log is the run's log file,
-// already open at Names' path; cause, when not nil, is why the run cannot be made at all.
+// Cancelled is the exit code of a run that was cancelled before its end.
+const Cancelled = 3
+
+// stopError is why a run stopped before its end: the few words for the screen, and the error for the log.
+type stopError struct {
+	cause string
+	err   error
+}
+
+func (e stopError) Error() string { return e.err.Error() }
+func (e stopError) Unwrap() error { return e.err }
+
+func stoppedBy(cause string, err error) error { return stopError{cause, err} }
+
+// whyStopped is the screen's words for a run that did not go to its end. otherwise is for an error that has none.
+func whyStopped(ctx context.Context, err error, otherwise string) string {
+	var s stopError
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "cancelled"
+	case ctx.Err() != nil:
+		return "the run took too long"
+	case errors.As(err, &s):
+		return s.cause
+	}
+	return otherwise
+}
+
+// Run runs the test once and returns the exit code: 0 pass, 1 fail, 3 cancelled, 5 could not decide. log is the run's
+// log file, already open at Names' path in Out; cause, when not nil, is why the run cannot be made at all. The record
+// is written however the run ends.
 func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	start := time.Now()
+	if abs, err := filepath.Abs(o.Out); err == nil {
+		o.Out = abs
+	}
 	recordName, logName, dirName := Names(o.Commit)
 	recordPath, dir := filepath.Join(o.Out, recordName), filepath.Join(o.Out, dirName)
+	logPath := filepath.Join(o.Out, logName)
 	shown := &bytes.Buffer{}
 	scr := screen.New(io.MultiWriter(o.Stdout, shown), io.MultiWriter(o.Stderr, shown), o.Live)
-	scr.Start(o.Commit, o.Profile, hosts)
+	scr.Start(o.Commit, o.Profile, hosts, expected)
 
 	var (
 		events   []record.Event
@@ -71,19 +104,33 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		env      Env
 		outcome  = Outcome{Removed: true}
 		ledger   string
+		ran      bool // the phases were begun
+		complete bool // and went to their end
+		stopped  screen.Stopped
 	)
+	stop := func(err error, otherwise string) {
+		stopped = screen.Stopped{Cause: whyStopped(ctx, err, otherwise), At: time.Since(start)}
+	}
+	otherwise := "the programs were not built"
 	err := cause
 	var p plan.Plan
 	if err == nil {
+		otherwise = "the run could not be planned"
 		p, err = plan.New(o.Profile)
 	}
 	if err == nil {
+		otherwise = "the machines did not start"
 		outcome, err = o.Stage(ctx, dir, func(ctx context.Context, e Env) (ferr error) {
-			env = e
+			env, ran = e, true
+			defer func() {
+				if complete = ferr == nil; !complete {
+					stop(ferr, "the run broke off")
+				}
+			}()
 			ledger = filepath.Join(dir, "ledger-"+e.RunID+".jsonl")
 			w, ferr := record.OpenWriter(ledger)
 			if ferr != nil {
-				return ferr
+				return stoppedBy("the ledger was not written", ferr)
 			}
 			defer func() { ferr = errors.Join(ferr, w.Close()) }()
 			r := newRun(p, e.World, scr, log, w, start)
@@ -94,6 +141,9 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 			}()
 			return r.phases(ctx, e.StandIn)
 		})
+	}
+	if !ran {
+		stop(err, otherwise)
 	}
 
 	report := judge.Judge(events, o.Profile, finished)
@@ -109,32 +159,35 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	}
 	rec := record.Record{Commit: o.Commit, Binaries: o.Binaries, RunID: env.RunID, Profile: o.Profile,
 		Machines: env.Machines, Start: start, End: time.Now(), Checks: report.Checks, Result: result,
-		Measurements: append([]record.Measurement{{Name: "network cut", Value: "interface removed"}},
+		Measurements: append([]record.Measurement{{Name: "network cut", Value: "no traffic, interface kept"}},
 			append(outcome.Measurements, slowest(events)...)...)}
+
+	// What is wrong with the run itself. The log gets all of it; the screen's lines are short.
+	var warnings []string
+	note := func(msg string) {
+		_, _ = fmt.Fprintf(log, "error: %s\n", rig.Redact(strings.Join(strings.Fields(msg), " ")))
+	}
 	// PASS says every check was made on the binaries and machines the record names.
 	if result == record.Passed && (len(rec.Binaries) == 0 || len(rec.Machines) != o.Profile.Machines) {
 		result, rec.Result = record.CouldNotDecide, record.CouldNotDecide
-		err = errors.Join(err, errors.New("the binaries or the machines of this run are not known"))
-	}
-
-	// What is wrong with the run itself. The log gets all of it; the screen has one line, the gravest first.
-	var problems []string
-	complain := func(msg string) {
-		msg = rig.Redact(strings.Join(strings.Fields(msg), " "))
-		problems = append(problems, msg)
-		_, _ = fmt.Fprintf(log, "error: %s\n", msg)
+		note("the binaries or the machines of this run are not known")
+		warnings = append(warnings, "warning: the binaries or the machines of this run are not known.")
 	}
 	if err != nil {
 		msg := err.Error()
 		if sent == 0 && !strings.Contains(msg, "no mail was sent") {
 			msg = "no mail was sent: " + msg
 		}
-		complain(msg)
+		note(msg)
+		if complete {
+			warnings = append(warnings, "warning: the run did not end cleanly, see the log.")
+		}
 	}
 
-	written := recordName
+	written := recordPath
 	if werr := record.WriteFile(recordPath, rec); werr != nil {
-		complain("the record was not written: " + werr.Error())
+		note("the record was not written: " + werr.Error())
+		warnings = append(warnings, "warning: the record was not written, see the log.")
 		written = ""
 		if result == record.Passed {
 			result = record.CouldNotDecide
@@ -143,7 +196,7 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 
 	// REQ-008: neither the files nor the output may hold a secret.
 	var files []string
-	for _, f := range []string{recordPath, filepath.Join(o.Out, logName), ledger, filepath.Join(dir, rig.ServerLogFile)} {
+	for _, f := range []string{recordPath, logPath, ledger, filepath.Join(dir, rig.ServerLogFile)} {
 		if _, serr := os.Stat(f); f != "" && serr == nil {
 			files = append(files, f)
 		}
@@ -152,32 +205,33 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	for _, k := range rig.ScanBytes(shown.Bytes()) {
 		leaks = append(leaks, rig.Leak{File: "the output", Kind: k})
 	}
-	ran := len(problems)
-	switch {
-	case serr != nil:
-		complain("the files could not be scanned for secrets: " + serr.Error())
-	case len(leaks) > 0:
-		for _, l := range leaks {
-			complain(fmt.Sprintf("do not pass on %s: it holds a secret (%s)", filepath.Base(l.File), l.Kind))
-		}
+	if serr != nil {
+		note("the files could not be scanned for secrets: " + serr.Error())
+		warnings = append(warnings, "warning: the files could not be scanned for secrets, see the log.")
+	}
+	for _, l := range leaks {
+		msg := fmt.Sprintf("do not pass on %s: it holds a secret (%s)", filepath.Base(l.File), l.Kind)
+		note(msg)
+		warnings = append(warnings, "warning: "+msg)
 	}
 	// A run whose record holds a secret, or could not be looked through, is not passed.
 	if (serr != nil || len(leaks) > 0) && result == record.Passed {
 		result, rec.Result = record.CouldNotDecide, record.CouldNotDecide
 		if written != "" {
 			if werr := record.WriteFile(recordPath, rec); werr != nil {
-				complain("the record was not written: " + werr.Error())
+				note("the record was not written: " + werr.Error())
 			}
 		}
 	}
 
-	// The secrets go first, where a cut line still shows them.
-	problems = append(problems[ran:], problems[:ran]...)
-	if result == record.CouldNotDecide && len(problems) == 0 {
-		problems = []string{"not every check could be made"}
-	}
 	scr.Final(screen.Summary{Lines: report.Lines, Checks: report.Checks, Result: result, Elapsed: time.Since(start),
-		Error: strings.Join(problems, "; "), RecordFile: written, LogFile: logName, Removed: outcome.Removed})
+		Stopped: stopped, RecordFile: written, LogFile: logPath, Removed: outcome.Removed})
+	for _, w := range warnings {
+		_, _ = fmt.Fprintln(o.Stderr, w)
+	}
+	if stopped.Cause == "cancelled" {
+		return Cancelled
+	}
 	return result.ExitCode()
 }
 

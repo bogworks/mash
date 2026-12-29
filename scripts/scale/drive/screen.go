@@ -12,6 +12,9 @@ import (
 // hosts is how many hosts the run's containers are on: the rig makes them all on the one it runs on.
 const hosts = 1
 
+// expected is about how long a run takes, the building of the machines included.
+const expected = 35 * time.Minute
+
 // step says what the run is doing now, in package screen's words, and shows it if that changed.
 func (r *run) step(ctx context.Context, words string) {
 	r.mu.Lock()
@@ -45,6 +48,16 @@ func (r *run) turn(ctx context.Context) {
 	r.showProgress()
 }
 
+// refresh asks mash who again when the answer held is old, so that a long step does not show an old number.
+func (r *run) refresh(ctx context.Context) {
+	r.mu.Lock()
+	due := !r.stopped && r.turning == 0 && time.Since(r.answeredAt) >= progressEvery
+	r.mu.Unlock()
+	if due {
+		r.ask(ctx, record.Poll)
+	}
+}
+
 // showProgress gives the screen one row.
 func (r *run) showProgress() {
 	r.screenMu.Lock()
@@ -60,18 +73,10 @@ func (r *run) showProgress() {
 			p.Arrived++
 		}
 	}
-	p.Waiting = p.Accepted - p.Arrived
-	// While the server is stopped, and after its start until mash who has answered, nobody is known to be online.
-	if !r.stopped && !r.unasked {
-		for _, e := range r.plan.Endpoints {
-			if r.sessions[e.Address].on && e.Machine != r.cutMachine {
-				p.Online++
-			}
-		}
-		// A recent answer of mash who says more than the run's own count.
-		if !r.answeredAt.IsZero() && !r.askedAt.Before(r.changedAt) && time.Since(r.answeredAt) < progressEvery {
-			p.Online = r.listedOn
-		}
+	p.OnTheWay = p.Accepted - p.Arrived
+	// Only what mash who has answered since the last step or fault; nobody while the server is stopped.
+	if !r.stopped && !r.askedAt.Before(r.changedAt) {
+		p.Online = r.listedOn
 	}
 	if r.outageOf != 0 {
 		p.For, p.Of = time.Since(r.brokenSince), r.outageOf
@@ -95,7 +100,7 @@ func (r *run) fault(ctx context.Context, f record.Fault, at time.Time) {
 		r.stopped = true
 		r.now, r.outageOf = screen.ServerStopped(), plan.StopFor
 	case record.ServerStart:
-		r.stopped, r.unasked = false, true
+		r.stopped = false
 		r.now = screen.ServerBack(len(r.plan.Endpoints))
 	case record.EndpointStop:
 		r.now = screen.MailboxOff(r.plan.Profile.WaitingMails)

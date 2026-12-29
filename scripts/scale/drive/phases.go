@@ -2,6 +2,7 @@ package drive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -64,6 +65,7 @@ func (r *run) phases(ctx context.Context, standin StandIn) error {
 		for {
 			select {
 			case <-t.C:
+				r.refresh(ctx)
 				r.showProgress()
 			case <-stop:
 				return
@@ -91,9 +93,10 @@ func (r *run) bringUp(ctx context.Context, standin StandIn) error {
 	r.step(ctx, screen.Starting(len(r.plan.Endpoints)))
 	r.logf("starting %d sessions", len(r.plan.Endpoints))
 	for _, e := range r.plan.Endpoints {
-		s, err := standin.Start(ctx, e, func(p Report) { r.report(e.Address, p) }, func(err error) { r.abort(err) })
+		s, err := standin.Start(ctx, e, func(p Report) { r.report(e.Address, p) },
+			func(err error) { r.abort(stoppedBy("a test session ended", err)) })
 		if err != nil {
-			return fmt.Errorf("the session of %s did not start: %w", e.Address, err)
+			return stoppedBy("a test session did not start", fmt.Errorf("the session of %s did not start: %w", e.Address, err))
 		}
 		r.mu.Lock()
 		r.sessions[e.Address].s = s
@@ -112,7 +115,8 @@ func (r *run) bringUp(ctx context.Context, standin StandIn) error {
 		}
 		return up == len(r.sessions)
 	}) {
-		return fmt.Errorf("%w: %d of %d; no mail was sent", errNotUp, up, len(r.sessions))
+		return stoppedBy("sessions did not come up",
+			fmt.Errorf("%w: %d of %d; no mail was sent", errNotUp, up, len(r.sessions)))
 	}
 	// A stand-in that cannot take a prompt is found now, not ten minutes on.
 	first := r.sessions[r.plan.Endpoints[0].Address]
@@ -121,7 +125,8 @@ func (r *run) bringUp(ctx context.Context, standin StandIn) error {
 	r.mu.Unlock()
 	first.s.Prompt()
 	if !r.await(ctx, probeWait, func() bool { return first.turns > before }) {
-		return fmt.Errorf("the stand-in did not answer a prompt; no mail was sent")
+		return stoppedBy("a test session did not answer",
+			errors.New("the stand-in did not answer a prompt; no mail was sent"))
 	}
 	r.showProgress()
 	return nil
@@ -222,8 +227,8 @@ func (r *run) wakeOne(ctx context.Context, address string, base time.Time, task,
 func (r *run) cut(ctx context.Context) error {
 	m := r.plan.CutMachine
 	r.step(ctx, screen.NextCut(m))
-	if err := r.world.CutNetwork(ctx, m); err != nil {
-		return err
+	if err := r.world.SilenceNetwork(ctx, m); err != nil {
+		return stoppedBy("a machine was not cut off", err)
 	}
 	at := time.Now()
 	r.fault(ctx, record.Fault{Action: record.NetworkCut, Machine: m}, at)
@@ -239,7 +244,7 @@ func (r *run) cut(ctx context.Context) error {
 		return nil
 	}
 	if err := r.world.RestoreNetwork(ctx, m); err != nil {
-		return err
+		return stoppedBy("a machine was not restored", err)
 	}
 	at = time.Now()
 	r.fault(ctx, record.Fault{Action: record.NetworkRestore, Machine: m}, at)
@@ -287,7 +292,7 @@ func (r *run) outage(ctx context.Context) error {
 	}
 	r.serving(ctx)
 	if err := r.world.StopServer(ctx); err != nil {
-		return err
+		return stoppedBy("the server was not stopped", err)
 	}
 	stopped := time.Now()
 	r.fault(ctx, record.Fault{Action: record.ServerStop}, stopped)
@@ -299,7 +304,7 @@ func (r *run) outage(ctx context.Context) error {
 		r.logf("not every send to the stopped server was answered")
 	}
 	if err := r.world.StartServer(ctx); err != nil {
-		return err
+		return stoppedBy("the server was not started", err)
 	}
 	started := time.Now()
 	r.fault(ctx, record.Fault{Action: record.ServerStart}, started)
@@ -328,7 +333,7 @@ func (r *run) catchUp(ctx context.Context) error {
 	r.mu.Unlock()
 	s.s.Off()
 	if !r.await(ctx, probeWait, func() bool { return !s.on }) {
-		return fmt.Errorf("the session of %s did not end", off)
+		return stoppedBy("a test session did not end", fmt.Errorf("the session of %s did not end", off))
 	}
 	at := time.Now()
 	r.fault(ctx, record.Fault{Action: record.EndpointStop, Endpoint: off}, at)
@@ -345,7 +350,7 @@ func (r *run) catchUp(ctx context.Context) error {
 	at = time.Now()
 	s.s.On()
 	if !r.await(ctx, probeWait, func() bool { return s.on }) {
-		return fmt.Errorf("the session of %s did not come on", off)
+		return stoppedBy("a test session did not come back", fmt.Errorf("the session of %s did not come on", off))
 	}
 	r.fault(ctx, record.Fault{Action: record.EndpointStart, Endpoint: off}, at)
 	r.watch(ctx, at, onlineLimit, at.Add(1))
@@ -356,6 +361,8 @@ func (r *run) catchUp(ctx context.Context) error {
 
 // end is the last moment of E2E-006.
 func (r *run) end(ctx context.Context) error {
+	// The end is asked after the last mail: what a phase gave up on may still be on its way.
+	r.await(ctx, drainWait, func() bool { return r.arrivedLocked(r.plan.Sends) })
 	r.step(ctx, screen.Checking())
 	r.watch(ctx, time.Now(), onlineLimit, time.Now().Add(1))
 	r.moment(ctx, record.End)

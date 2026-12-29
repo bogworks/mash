@@ -58,7 +58,6 @@ type run struct {
 	listedOn    int
 	askedAt     time.Time     // when the ask that gave listedOn began
 	answeredAt  time.Time     // and when it was answered
-	unasked     bool          // the server was started and mash who has not answered since
 	now         string        // what the run is doing, for the screen
 	outageOf    time.Duration // how long the outage shown is to last; 0: none
 
@@ -94,7 +93,7 @@ func (r *run) addLocked(e record.Event) {
 		e.Time = time.Now()
 	}
 	if err := r.ledger.Append(e); err != nil {
-		r.abort(fmt.Errorf("the ledger: %w", err))
+		r.abort(stoppedBy("the ledger was not written", fmt.Errorf("the ledger: %w", err)))
 		return
 	}
 	r.events = append(r.events, e)
@@ -146,7 +145,8 @@ func (r *run) report(address string, p Report) {
 		r.errorsIn++
 		r.logf("%s: %s", address, p.Error)
 		if strings.Contains(p.Error, "unknown command") {
-			r.abort(fmt.Errorf("the stand-in does not know a command: %s", rig.Redact(p.Error)))
+			r.abort(stoppedBy("a test session lacks a command",
+				fmt.Errorf("the stand-in does not know a command: %s", rig.Redact(p.Error))))
 		}
 	}
 	close(r.changed)
@@ -273,6 +273,22 @@ func (r *run) arrivedLocked(list []plan.Send) bool {
 	})
 }
 
+// overdue warns on the screen of the sends of the list that were accepted and have not arrived.
+func (r *run) overdue(list []plan.Send) {
+	r.screenMu.Lock()
+	defer r.screenMu.Unlock()
+	r.mu.Lock()
+	var late []record.Send
+	for _, s := range list {
+		_, sent := r.accepted[s.Mark]
+		if _, got := r.arrived[s.Mark]; sent && !got {
+			late = append(late, s.Send)
+		}
+	}
+	r.mu.Unlock()
+	r.screen.Overdue(time.Since(r.start), late)
+}
+
 // drain waits for the answers to a phase's sends and then, up to by and at least for d, for the mail that was accepted.
 // What does not come is in the ledger by its absence.
 func (r *run) drain(ctx context.Context, list []plan.Send, d time.Duration, by time.Time) {
@@ -281,6 +297,9 @@ func (r *run) drain(ctx context.Context, list []plan.Send, d time.Duration, by t
 	}
 	if !r.await(ctx, max(d, time.Until(by)), func() bool { return r.arrivedLocked(list) }) {
 		r.logf("not all mail arrived")
+		if ctx.Err() == nil {
+			r.overdue(list)
+		}
 	}
 }
 
@@ -295,7 +314,7 @@ func (r *run) finish(ctx context.Context, ph record.Phase) {
 	r.logf("%s ran to its end", ph)
 }
 
-// expectedLocked is what the run knows of each endpoint, from the sessions it stopped and the machine it cut.
+// expectedLocked is what the run knows of each endpoint, from the sessions it stopped and the machine it cut off.
 func (r *run) expectedLocked() map[string]record.State {
 	out := map[string]record.State{}
 	for _, e := range r.plan.Endpoints {
@@ -329,7 +348,7 @@ func (r *run) ask(ctx context.Context, moment record.Moment) (answered, good boo
 	}
 	// An answer to an ask from before the last change, or older than the one held, says nothing for the screen.
 	if !asked.Before(r.changedAt) && !asked.Before(r.askedAt) {
-		r.listedOn, r.askedAt, r.answeredAt, r.unasked = 0, asked, time.Now(), false
+		r.listedOn, r.askedAt, r.answeredAt = 0, asked, time.Now()
 		for _, s := range listed {
 			if s == record.Online {
 				r.listedOn++

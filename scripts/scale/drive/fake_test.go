@@ -101,6 +101,9 @@ func (s *fakeSession) turn(prompted bool) bool {
 	return len(take) > 0
 }
 
+// silentFor is how long a send from a silenced machine takes to fail.
+const silentFor = 20 * time.Second
+
 // idleWake is how long mash serve lets mail wait before it wakes an idle session.
 const idleWake = 45 * time.Second
 
@@ -158,10 +161,14 @@ func (s *fakeSession) Send(to, body string, kind record.Kind) {
 		time.Sleep(100 * time.Millisecond)
 		s.m.mu.Lock()
 		r := Report{What: SentMail, Mark: body, To: to, Hash: record.BodySHA256(body), OK: true}
-		if !s.on || s.m.down || s.m.cut == s.e.Machine || time.Since(s.m.startedAt) < s.m.back {
+		silenced := s.m.cut == s.e.Machine
+		if !s.on || s.m.down || silenced || time.Since(s.m.startedAt) < s.m.back {
 			r.OK, r.Error = false, "mash: the server is not reachable"
 		}
 		var wait time.Duration
+		if silenced {
+			wait = silentFor // no answer comes, and no error until the client gives up
+		}
 		if s.m.down && s.m.slow > 0 {
 			wait = s.m.slow
 			s.m.waiting[body] = true
@@ -210,8 +217,8 @@ func (m *mesh) did(what string) {
 	m.kinds = append(m.kinds, what)
 }
 
-func (m *mesh) CutNetwork(_ context.Context, n int) error {
-	m.did(fmt.Sprintf("cut %d", n))
+func (m *mesh) SilenceNetwork(_ context.Context, n int) error {
+	m.did(fmt.Sprintf("silence %d", n))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cut = n
