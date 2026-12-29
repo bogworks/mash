@@ -152,9 +152,9 @@ To receive, a program first takes the name of its endpoint with `Hold`. Only
 one program can hold a name at a time. A Claude Code session with mash on the
 same address counts too: give the program an address of its own.
 
-A new endpoint needs nothing more. Did a Claude Code session use this address
-with mash 0.6.6 or older? Then start a session with mash 0.6.7 or later on it
-once before your program receives. Otherwise `mash read` and `mash inbox` can
+A new endpoint needs nothing more. Where mash last served this address, in a
+Claude Code session or with `mash serve`, was it 0.6.6 or older? Then start a
+session with mash 0.6.7 or later on it once before your program receives. Otherwise `mash read` and `mash inbox` can
 later show mail that your program refused.
 
 ```go
