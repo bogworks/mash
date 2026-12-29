@@ -43,7 +43,7 @@ func parse(args []string) (o options, err error) {
 	f := flag.NewFlagSet("demo", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.Float64Var(&o.speed, "speed", 60, "run seconds in one second; 0 = do not wait")
-	f.DurationVar(&o.every, "every", 10*time.Second, "run time between rows")
+	f.DurationVar(&o.every, "every", 10*time.Second, "run time between two updates of the screen")
 	f.DurationVar(&o.stopAt, "stop-at", 0, "stop the replay here; 0 = the whole ledger")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -92,6 +92,8 @@ func run(args []string, stdout, stderr io.Writer, live bool, sleep func(time.Dur
 		start = happened[0].Time
 		end = happened[len(happened)-1].Time.Sub(start)
 	}
+	p := record.Standard()
+	st := newState(p, planned, happened) // of the whole ledger, also with -stop-at
 	stopped := o.stopAt > 0
 	finished := record.Phases()
 	if stopped {
@@ -104,10 +106,9 @@ func run(args []string, stdout, stderr io.Writer, live bool, sleep func(time.Dur
 		happened = happened[:n]
 	}
 
-	p := record.Standard()
 	s := screen.New(stdout, stderr, live)
 	s.Start(commit+strings.Repeat("0", 40-len(commit)), p, 1)
-	replay(s, happened, start, end, o, sleep)
+	replay(s, st, happened, start, end, o, sleep)
 
 	report := judge.Judge(slices.Concat(planned, happened), p, finished)
 	sum := screen.Summary{
@@ -176,19 +177,67 @@ func finishedBy(planned, happened []record.Event, stop time.Time) []record.Phase
 	return out
 }
 
-type broken struct {
-	what  string
-	since time.Time
-	of    time.Duration // 0: no times are shown
-}
+// step is where a run is. The demo follows it from the events; it never goes back.
+type step int
+
+const (
+	mailAmong step = iota
+	nextWake
+	waking
+	nextCut
+	cutOff
+	machineBack
+	nextStop
+	serverStopped
+	serverBack
+	nextOff
+	mailboxOff
+	mailboxBack
+	checking
+)
 
 // state is what the replay has seen so far.
 type state struct {
+	p        record.Profile
+	phaseOf  map[string]record.Phase // by mark, from the plan
+	due      map[string]bool         // marks that the whole ledger accepts and shows arriving, and that have not yet
 	online   int
+	up       bool // all are online, by a Who since the last restore or server start
 	sends    int
 	accepted map[string]bool
 	arrived  map[string]bool
-	broken   []broken // the newest last
+	step     step
+	machine  int       // of the cut
+	since    time.Time // of the cut or the server stop
+}
+
+func newState(p record.Profile, planned, happened []record.Event) *state {
+	st := &state{p: p, phaseOf: map[string]record.Phase{}, due: map[string]bool{}, accepted: map[string]bool{},
+		arrived: map[string]bool{}}
+	for _, e := range planned {
+		st.phaseOf[e.Planned.Mark] = e.Planned.Phase
+	}
+	arrives := map[string]bool{}
+	for _, e := range happened {
+		if e.Arrival != nil {
+			arrives[e.Arrival.Mark] = true
+		}
+	}
+	for _, e := range happened {
+		if e.Sent != nil && e.Sent.Accepted && arrives[e.Sent.Mark] {
+			st.due[e.Sent.Mark] = true
+		}
+	}
+	return st
+}
+
+// to moves to a later step, and says whether it did.
+func (st *state) to(s step) bool {
+	if s <= st.step {
+		return false
+	}
+	st.step = s
+	return true
 }
 
 func (st *state) take(e record.Event) {
@@ -200,56 +249,134 @@ func (st *state) take(e record.Event) {
 				st.online++
 			}
 		}
-	case e.Sent != nil && e.Sent.Accepted:
-		st.sends++
-		st.accepted[e.Sent.Mark] = true
+		st.up = st.online == st.p.Endpoints
+	case e.Sent != nil:
+		if st.phaseOf[e.Sent.Mark] == record.E2E002 {
+			st.to(waking)
+		}
+		if e.Sent.Accepted {
+			st.sends++
+			st.accepted[e.Sent.Mark] = true
+		}
 	case e.Arrival != nil && e.Arrival.Mark != "":
 		st.arrived[e.Arrival.Mark] = true
+		delete(st.due, e.Arrival.Mark)
+	case e.Idle != nil:
+		st.to(waking)
 	case e.Fault != nil:
 		st.fault(e.Time, *e.Fault)
 	}
+	st.settle()
 }
 
 func (st *state) fault(at time.Time, f record.Fault) {
-	b := broken{since: at}
-	on := false
 	switch f.Action {
-	case record.NetworkCut, record.NetworkRestore:
-		b.what, b.of = fmt.Sprintf("machine %d cut off", f.Machine), outageFor
-		on = f.Action == record.NetworkCut
-	case record.ServerStop, record.ServerStart:
-		b.what, b.of = "server stopped", outageFor
-		on = f.Action == record.ServerStop
-		st.online = 0 // nobody is, until the next Who says otherwise
-	case record.EndpointStop, record.EndpointStart:
-		b.what = f.Endpoint + " off"
-		on = f.Action == record.EndpointStop
-	}
-	st.broken = slices.DeleteFunc(st.broken, func(old broken) bool { return old.what == b.what })
-	if on {
-		st.broken = append(st.broken, b)
+	case record.NetworkCut:
+		if st.to(cutOff) {
+			st.machine, st.since = f.Machine, at
+		}
+	case record.NetworkRestore:
+		if st.to(machineBack) {
+			st.machine, st.up = f.Machine, false
+		}
+	case record.ServerStop:
+		st.online, st.up = 0, false // nobody is, until the next Who says otherwise
+		if st.to(serverStopped) {
+			st.since = at
+		}
+	case record.ServerStart:
+		if st.to(serverBack) {
+			st.up = false
+		}
+	case record.EndpointStop:
+		st.to(mailboxOff)
+	case record.EndpointStart:
+		st.to(mailboxBack)
 	}
 }
 
+// settle moves on from a step that ends when mail has arrived and mailboxes are online.
+func (st *state) settle() {
+	switch {
+	case st.step == mailAmong && !st.waitsFor(record.E2E001):
+		st.step = nextWake
+	case st.step == waking && !st.waitsFor(record.E2E002):
+		st.step = nextCut
+	case st.step == machineBack && st.up && !st.waitsFor(record.E2E003):
+		st.step = nextStop
+	case st.step == serverBack && st.up && !st.waitsForAccepted():
+		st.step = nextOff
+	case st.step == mailboxBack && !st.waitsFor(record.E2E005):
+		st.step = checking
+	}
+}
+
+// waitsFor says that a mail of the phase is still to arrive. A mail that never does is not waited for.
+func (st *state) waitsFor(ph record.Phase) bool {
+	for mark := range st.due {
+		if st.phaseOf[mark] == ph {
+			return true
+		}
+	}
+	return false
+}
+
+// waitsForAccepted is waitsFor of the mails that have been accepted by now, of any phase.
+func (st *state) waitsForAccepted() bool {
+	for mark := range st.due {
+		if st.accepted[mark] {
+			return true
+		}
+	}
+	return false
+}
+
+// words is what the screen says of the step.
+func (st *state) words() string {
+	switch st.step {
+	case mailAmong:
+		return screen.MailAmong(st.p.Endpoints)
+	case nextWake:
+		return screen.NextWake(st.p.WakeSessions)
+	case waking:
+		return screen.Waking(st.p.WakeSessions)
+	case nextCut:
+		return screen.NextCut(st.p.Machines) // the last machine is the one that is cut
+	case cutOff:
+		return screen.CutOff(st.machine)
+	case machineBack:
+		return screen.MachineBack(st.machine)
+	case nextStop:
+		return screen.NextStop()
+	case serverStopped:
+		return screen.ServerStopped()
+	case serverBack:
+		return screen.ServerBack(st.p.Endpoints)
+	case nextOff:
+		return screen.NextOff()
+	case mailboxOff:
+		return screen.MailboxOff(st.p.WaitingMails)
+	case mailboxBack:
+		return screen.MailboxBack(st.p.WaitingMails)
+	}
+	return screen.Checking()
+}
+
 func (st *state) progress(start time.Time, at time.Duration) screen.Progress {
-	p := screen.Progress{Elapsed: at, Online: st.online, Accepted: st.sends, Arrived: len(st.arrived)}
+	p := screen.Progress{Elapsed: at, Online: st.online, Accepted: st.sends, Arrived: len(st.arrived), Now: st.words()}
 	for mark := range st.accepted {
 		if !st.arrived[mark] {
 			p.Waiting++
 		}
 	}
-	if n := len(st.broken); n > 0 {
-		b := st.broken[n-1]
-		p.Broken = b.what
-		if b.of > 0 {
-			p.BrokenFor, p.BrokenOf = start.Add(at).Sub(b.since), b.of
-		}
+	if st.step == cutOff || st.step == serverStopped {
+		p.For, p.Of = start.Add(at).Sub(st.since), outageFor
 	}
 	return p
 }
 
-// replay shows a row at every step of -every and at every fault, up to end.
-func replay(s *screen.Screen, events []record.Event, start time.Time, end time.Duration, o options,
+// replay updates the screen at every step of -every and at every fault, up to end.
+func replay(s *screen.Screen, st *state, events []record.Event, start time.Time, end time.Duration, o options,
 	sleep func(time.Duration)) {
 	var rows []time.Duration
 	for at := o.every; at > 0 && at <= end; at += o.every {
@@ -261,7 +388,6 @@ func replay(s *screen.Screen, events []record.Event, start time.Time, end time.D
 		}
 	}
 	slices.Sort(rows)
-	st := &state{accepted: map[string]bool{}, arrived: map[string]bool{}}
 	var last time.Duration
 	for _, at := range slices.Compact(rows) {
 		for len(events) > 0 && events[0].Time.Sub(start) <= at {

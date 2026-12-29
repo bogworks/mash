@@ -26,16 +26,20 @@ type Screen struct {
 	endpoints          int
 	headed             bool
 
-	// Of a live screen: the row that is on it and not yet ended.
-	open               bool
-	broken             string
-	minute, keptMinute int
-	width              int
+	// The row before: the half minute it began in.
+	half time.Duration
+	// The call before.
+	online int
+	now    string
+
+	// Of a live screen: whether a row is on it and not yet ended, and how wide that is.
+	open  bool
+	width int
 }
 
 // New makes a screen. live says that progress is a terminal, where a row can be rewritten.
 func New(verdicts, progress io.Writer, live bool) *Screen {
-	return &Screen{verdicts: verdicts, progress: progress, live: live, keptMinute: -1}
+	return &Screen{verdicts: verdicts, progress: progress, live: live}
 }
 
 // Start says what is about to run.
@@ -62,43 +66,52 @@ func count(n int, what string) string {
 type Progress struct {
 	Elapsed                            time.Duration
 	Online, Accepted, Arrived, Waiting int
-	Broken                             string        // "" = nothing is broken
-	BrokenFor, BrokenOf                time.Duration // both 0: not shown
+	Now                                string        // a few words on what the run is doing, see steps.go
+	For, Of                            time.Duration // of an outage: how long so far, of how long; both 0: not shown
 }
 
-// Progress shows one row, under a header before the first.
+// Progress shows the state, under a header before the first row. A new row begins with the first call, in another half
+// minute than the row before began in, and when Online or Now changes. Any other call rewrites the row in place on a
+// live screen, and shows nothing otherwise.
 func (s *Screen) Progress(p Progress) {
+	half := p.Elapsed / (30 * time.Second)
+	begins := !s.headed || half != s.half || p.Online != s.online || p.Now != s.now
+	s.online, s.now = p.Online, p.Now
+	if begins {
+		s.half = half
+	}
 	if !s.headed {
 		s.headed = true
 		head := fmt.Sprintf(rowFormat, "time", "online", "accepted", "arrived", "waiting")
-		_, _ = fmt.Fprintf(s.progress, "\n%sbroken now\n", head)
+		_, _ = fmt.Fprintf(s.progress, "\n%snow\n", head)
 	}
 	row := s.row(p)
 	if !s.live {
-		_, _ = fmt.Fprintln(s.progress, row)
+		if begins {
+			_, _ = fmt.Fprintln(s.progress, row)
+		}
 		return
 	}
-	// The row on the screen stays if the new one says another thing is broken, or if it is the first of its minute.
-	if s.open && (p.Broken != s.broken || s.minute != s.keptMinute) {
+	if begins && s.open {
 		_, _ = fmt.Fprintln(s.progress)
-		s.keptMinute, s.width = s.minute, 0
+		s.width = 0
 	}
 	w := width(row)
 	_, _ = fmt.Fprintf(s.progress, "\r%s%s", row, strings.Repeat(" ", max(0, s.width-w)))
-	s.open, s.broken, s.minute, s.width = true, p.Broken, int(p.Elapsed/time.Minute), w
+	s.open, s.width = true, w
 }
 
 func (s *Screen) row(p Progress) string {
 	row := fmt.Sprintf(rowFormat, clock("%02d", p.Elapsed), fmt.Sprintf("%d/%d", p.Online, s.endpoints),
 		fmt.Sprint(p.Accepted), fmt.Sprint(p.Arrived), fmt.Sprint(p.Waiting))
-	broken, times := p.Broken, ""
-	if broken == "" {
-		broken = "-"
-	} else if p.BrokenFor != 0 || p.BrokenOf != 0 {
-		times = fmt.Sprintf(" (%s of %s)", clock("%d", p.BrokenFor), clock("%d", p.BrokenOf))
+	now, times := p.Now, ""
+	if now == "" {
+		now = "-"
+	} else if p.For != 0 || p.Of != 0 {
+		times = fmt.Sprintf(" (%s of %s)", clock("%d", p.For), clock("%d", p.Of))
 	}
-	// The times are kept whole: the name of what is broken gives way.
-	return row + cut(broken, rowWidth-width(row)-width(times)) + times
+	// The times are kept whole: the words give way.
+	return row + cut(now, rowWidth-width(row)-width(times)) + times
 }
 
 // clock is d as minutes and seconds, the minutes in the given form.
