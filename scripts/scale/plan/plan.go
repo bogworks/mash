@@ -28,8 +28,8 @@ const (
 // driver needs.
 type Send struct {
 	record.Send
-	At      time.Duration // earliest time of the send, from the start of its phase
-	Urgent  bool          // no send of this plan is urgent
+	At     time.Duration // earliest time of the send, from the start of its phase
+	Urgent bool          // no send of this plan is urgent
 }
 
 // Plan is the whole run's mail.
