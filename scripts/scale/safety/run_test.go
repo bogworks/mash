@@ -71,6 +71,10 @@ func TestRunNeverUsesTheOperatorsSettings(t *testing.T) {
 	defer cancel()
 	err = rig.Run(ctx, cfg, func(ctx context.Context, r *rig.Rig) error {
 		e := r.Endpoints()
+		// the rig's own start is most of what a run does: nothing of it may have come here
+		if n := l.Count(); n != 0 {
+			return fmt.Errorf("%d connections to the operator's server while the rig started", n)
+		}
 		if err := probe(ctx, r, e[0].Machine, l); err != nil {
 			return err
 		}
@@ -80,16 +84,13 @@ func TestRunNeverUsesTheOperatorsSettings(t *testing.T) {
 		if code != 0 && err == nil {
 			err = errors.New("the send failed")
 		}
-		if err != nil {
-			return err
-		}
-		if n := l.Count(); n != 0 {
-			t.Errorf("%d connections to the operator's server", n)
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if n := l.Count(); n != 0 { // the work and the removal
+		t.Errorf("%d connections to the operator's server", n)
 	}
 }
 
