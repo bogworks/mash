@@ -302,8 +302,9 @@ func readdress(events []record.Event, mark, to string) []record.Event {
 
 // What a spoiled ledger shows as something that did not happen: wrong only if the run waited for it.
 var absences = []string{
-	"mail dropped", "shown only as a notice", "planned send left out", "not woken", "woken late",
-	"the others exchange nothing one way", "one too many offline", "still offline after the restore", "another machine offline after the restore",
+	"mail dropped", "shown only as a notice", "planned send left out", "not woken", "woken late", "woken after it read the task",
+	"the others exchange nothing one way", "the others' mail is shown before the cut",
+	"one too many offline", "still offline after the restore", "another machine offline after the restore",
 	"not all back in time",
 }
 
@@ -424,6 +425,10 @@ func TestSpoiledLedgers(t *testing.T) {
 			ev[find(ev, func(e record.Event) bool { return e.Wake != nil && e.Wake.Endpoint == session })].Time = at(771)
 			return ev
 		}},
+		{"woken after it read the task", s2, record.Fail, session + " not woken", func(ev []record.Event) []record.Event {
+			ev[find(ev, func(e record.Event) bool { return e.Wake != nil && e.Wake.Endpoint == session })].Time = at(762.001)
+			return ev
+		}},
 		{"woken by the fyi", s2, record.Fail, session + " woken by the fyi", func(ev []record.Event) []record.Event {
 			return append(ev, record.Event{Time: at(919), Wake: &record.Wake{Endpoint: session}})
 		}},
@@ -477,6 +482,14 @@ func TestSpoiledLedgers(t *testing.T) {
 			}
 			return renumber(ev)
 		}},
+		{"the others' mail is shown before the cut", s3, record.Fail, "from machine 1 arrived at machine 2", func(ev []record.Event) []record.Event {
+			for _, e := range ev {
+				if a := e.Arrival; a != nil && e.Time.After(at(1000)) && e.Time.Before(at(1180)) {
+					ev[find(ev, arrivalOf(a.Mark))].Time = at(990)
+				}
+			}
+			return renumber(ev)
+		}},
 		{"offline not seen", s3, record.NotRun, "not asked near 90 s after the cut", func(ev []record.Event) []record.Event {
 			return drop(drop(ev, isWho(1060)), func(e record.Event) bool { return e.Who != nil && e.Who.Moment == record.MachineCut })
 		}},
@@ -521,6 +534,12 @@ func TestSpoiledLedgers(t *testing.T) {
 		}},
 		{"accepted while stopped", s4, record.Fail, "accepted while the server was stopped", func(ev []record.Event) []record.Event {
 			return faultAt(ev, record.ServerStop, 1400.5)
+		}},
+		{"planned lines lost", s4, record.NotRun, "are not numbered 1 to 2459", func(ev []record.Event) []record.Event {
+			m := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent.Mark
+			return drop(ev, func(e record.Event) bool {
+				return (e.Planned != nil && e.Planned.Mark == m) || (e.Sent != nil && e.Sent.Mark == m)
+			})
 		}},
 		{"meant to be refused, handed over", s4, record.Fail, "although the send was refused", func(ev []record.Event) []record.Event {
 			s := ev[find(ev, func(e record.Event) bool { return e.Sent != nil && !e.Sent.Accepted })].Sent
@@ -593,6 +612,14 @@ func TestSpoiledLedgers(t *testing.T) {
 		}},
 		{"a moment at the wrong time", s6, record.NotRun, "not asked at that moment", func(ev []record.Event) []record.Event {
 			ev[find(ev, isWho(2100))].Time = at(1500)
+			return ev
+		}},
+		{"server back asked after the next fault", s6, record.NotRun, "server-back was not asked at that moment", func(ev []record.Event) []record.Event {
+			ev[find(ev, isWho(1750))].Time = at(2090)
+			return ev
+		}},
+		{"the end asked before the last mail arrived", s6, record.NotRun, "end was not asked at that moment", func(ev []record.Event) []record.Event {
+			ev[find(ev, isWho(2100))].Time = at(1989.8)
 			return ev
 		}},
 		{"a wrong answer is not asked again", s6, record.Fail, "is listed offline", func(ev []record.Event) []record.Event {
@@ -925,6 +952,8 @@ func TestTimeLimits(t *testing.T) {
 		session := eps[2].Address
 		ev[find(ev, func(e record.Event) bool { return e.Wake != nil && e.Wake.Endpoint == session })].Time = at(sec)
 		ev[find(ev, func(e record.Event) bool { return e.Idle != nil && e.Time.Equal(at(760)) && e.Idle.Endpoint == session })].Time = at(780)
+		task := markOf(ev, record.E2E002, func(s record.Send) bool { return s.To == session && s.Kind == record.Task })
+		ev = arrivalAt(ev, task, 771)
 		if got := check(ev, record.E2E002); got.Status != want {
 			t.Errorf("woken at %v: %s %.300q", sec, got.Status, got.Detail)
 		}
