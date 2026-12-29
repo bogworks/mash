@@ -13,6 +13,7 @@ import (
 	"github.com/bogworks/mash/scripts/scale/plan"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/rig"
+	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
 // session is what the run knows of one endpoint.
@@ -30,7 +31,7 @@ type session struct {
 type run struct {
 	plan   plan.Plan
 	world  World
-	screen Screen
+	screen *screen.Screen // used under screenMu
 	log    io.Writer
 	start  time.Time
 	abort  context.CancelCauseFunc
@@ -41,7 +42,8 @@ type run struct {
 	ledger   *record.Writer
 	sessions map[string]*session
 	planned  map[string]record.Send // by mark
-	answered map[string]time.Time   // by mark, when the send's answer came
+	answered map[string]time.Time   // by mark, when the last answer to its send came
+	answers  map[string]int         // by mark, how many tries were answered
 	accepted map[string]time.Time   // by mark
 	arrived  map[string]time.Time   // by mark, first shown to the one it was for
 	finished []record.Phase
@@ -53,14 +55,17 @@ type run struct {
 	brokenSince time.Time
 	listedOn    int
 	listedAt    time.Time
+	unasked     bool          // the server was started and mash who has not answered since
+	now         string        // what the run is doing, for the screen
+	outageOf    time.Duration // how long the outage shown is to last; 0: none
 
 	screenMu sync.Mutex
 }
 
-func newRun(p plan.Plan, w World, screen Screen, log io.Writer, ledger *record.Writer, start time.Time) *run {
-	r := &run{plan: p, world: w, screen: screen, log: log, ledger: ledger, start: start,
+func newRun(p plan.Plan, w World, scr *screen.Screen, log io.Writer, ledger *record.Writer, start time.Time) *run {
+	r := &run{plan: p, world: w, screen: scr, log: log, ledger: ledger, start: start,
 		changed: make(chan struct{}), sessions: map[string]*session{}, planned: map[string]record.Send{},
-		answered: map[string]time.Time{}, accepted: map[string]time.Time{}, arrived: map[string]time.Time{}}
+		answered: map[string]time.Time{}, answers: map[string]int{}, accepted: map[string]time.Time{}, arrived: map[string]time.Time{}}
 	for _, e := range p.Endpoints {
 		r.sessions[e.Address] = &session{}
 	}
@@ -68,6 +73,12 @@ func newRun(p plan.Plan, w World, screen Screen, log io.Writer, ledger *record.W
 		r.planned[s.Mark] = s.Send
 	}
 	return r
+}
+
+// mmss is a time into the run, as the log gives it.
+func mmss(d time.Duration) string {
+	n := int(d.Round(time.Second).Seconds())
+	return fmt.Sprintf("%02d:%02d", n/60, n%60)
 }
 
 func (r *run) logf(format string, args ...any) {
@@ -113,6 +124,7 @@ func (r *run) report(address string, p Report) {
 		r.addLocked(record.Event{Time: p.At, Sent: &record.Attempt{Mark: mark, From: address, To: p.To, Accepted: p.OK,
 			Error: rig.Redact(p.Error), BodySHA256: p.Hash}})
 		r.answered[mark] = p.At
+		r.answers[mark]++
 		if p.OK {
 			r.accepted[mark] = p.At
 		}
@@ -195,6 +207,46 @@ func (r *run) sendAll(ctx context.Context, list []plan.Send, base time.Time, fro
 	}
 }
 
+// sendUntilTaken is sendAll for the mail of a server that is coming back: a refused send goes again, with the same
+// mark, until it is accepted or its time is over. It returns when no send is left to be tried.
+func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Time, from time.Duration) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, s := range list {
+		if !sleepUntil(ctx, base.Add(s.At-from)) {
+			return
+		}
+		r.mu.Lock()
+		before := r.answers[s.Mark]
+		r.mu.Unlock()
+		by := time.Now().Add(retryFor)
+		r.issue(s) // here, so that the first tries keep the plan's order
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.retry(ctx, s, before, by)
+		}()
+	}
+}
+
+// retry waits for the answer to a try and, while it is a refusal, tries again. A try that gets no answer is the last.
+func (r *run) retry(ctx context.Context, s plan.Send, before int, by time.Time) {
+	for {
+		if !r.await(ctx, answerWait, func() bool { return r.answers[s.Mark] > before }) {
+			return
+		}
+		r.mu.Lock()
+		_, taken := r.accepted[s.Mark]
+		before = r.answers[s.Mark]
+		r.mu.Unlock()
+		next := time.Now().Add(retryEvery)
+		if taken || next.After(by) || !sleepUntil(ctx, next) {
+			return
+		}
+		r.issue(s)
+	}
+}
+
 // answeredLocked says whether every send of the list has its answer.
 func (r *run) answeredLocked(list []plan.Send) bool {
 	return !slices.ContainsFunc(list, func(s plan.Send) bool { _, ok := r.answered[s.Mark]; return !ok })
@@ -261,7 +313,7 @@ func (r *run) ask(ctx context.Context, moment record.Moment) (answered, good boo
 	for a, want := range expected {
 		good = good && listed[a] == want
 	}
-	r.listedOn, r.listedAt = 0, time.Now()
+	r.listedOn, r.listedAt, r.unasked = 0, time.Now(), false
 	for _, s := range listed {
 		if s == record.Online {
 			r.listedOn++
@@ -326,68 +378,6 @@ func (r *run) moment(ctx context.Context, m record.Moment) {
 			return
 		}
 	}
-}
-
-// showProgress gives the screen one row.
-func (r *run) showProgress() {
-	r.screenMu.Lock()
-	defer r.screenMu.Unlock()
-	r.mu.Lock()
-	p := Progress{Elapsed: time.Since(r.start), Accepted: len(r.accepted)}
-	for mark := range r.accepted {
-		if _, ok := r.arrived[mark]; ok {
-			p.Arrived++
-		}
-	}
-	p.Waiting = p.Accepted - p.Arrived
-	var off []string
-	for _, e := range r.plan.Endpoints {
-		s := r.sessions[e.Address]
-		if s.shouldBeOff {
-			off = append(off, e.Address)
-		}
-		if s.on && e.Machine != r.cutMachine && !r.stopped {
-			p.Online++
-		}
-	}
-	// A recent answer of mash who says more than the run's own count.
-	if !r.stopped && r.listedAt.After(r.brokenSince) && time.Since(r.listedAt) < progressEvery {
-		p.Online = r.listedOn
-	}
-	since := func(of time.Duration) string {
-		d := int(time.Since(r.brokenSince).Seconds())
-		return fmt.Sprintf("(%d:%02d of %d:%02d)", d/60, d%60, int(of.Minutes()), int(of.Seconds())%60)
-	}
-	switch {
-	case r.cutMachine != 0:
-		p.Broken = fmt.Sprintf("machine %d cut off %s", r.cutMachine, since(plan.CutFor))
-	case r.stopped:
-		p.Broken = "server stopped " + since(plan.StopFor)
-	case len(off) > 0:
-		p.Broken = strings.Join(off, ", ") + " off"
-	}
-	r.mu.Unlock()
-	r.screen.Progress(p)
-}
-
-// fault records a fault that has taken effect and shows it.
-func (r *run) fault(f record.Fault, at time.Time) {
-	r.mu.Lock()
-	switch f.Action {
-	case record.NetworkCut:
-		r.cutMachine = f.Machine
-	case record.NetworkRestore:
-		r.cutMachine = 0
-	case record.ServerStop:
-		r.stopped = true
-	case record.ServerStart:
-		r.stopped = false
-	}
-	r.brokenSince = time.Now()
-	r.addLocked(record.Event{Time: at, Fault: &f})
-	r.logf("%s %d %s", f.Action, f.Machine, f.Endpoint)
-	r.mu.Unlock()
-	r.showProgress()
 }
 
 var errNotUp = errors.New("sessions did not come up")

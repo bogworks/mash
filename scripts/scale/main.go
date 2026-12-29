@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/bogworks/mash/internal/release"
 	"github.com/bogworks/mash/scripts/scale/drive"
 	"github.com/bogworks/mash/scripts/scale/record"
@@ -88,11 +90,17 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	_, _ = fmt.Fprintf(stderr, "Building the programs of %.7s.\n", commit)
 	built, cause := build(ctx, root, commit, tmp, log)
 	o := drive.Options{Commit: commit, Profile: p, Binaries: built.sums, Out: root, Stdout: stdout,
-		NewScreen: drive.NewTextScreen}
+		Stderr: stderr, Live: terminal(stderr)}
 	if cause == nil {
 		o.Stage = drive.RigStage(built.rig(p), built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// terminal says whether a row written to w can be rewritten.
+func terminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func git(ctx context.Context, root string, args ...string) (string, error) {

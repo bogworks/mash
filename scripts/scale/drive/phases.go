@@ -8,6 +8,7 @@ import (
 
 	"github.com/bogworks/mash/scripts/scale/plan"
 	"github.com/bogworks/mash/scripts/scale/record"
+	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
 // The waits of the run. None of them is a pass mark: those are the judge's.
@@ -21,6 +22,8 @@ const (
 	pollEvery     = 4 * time.Second  // between asks of mash who
 	beforeLimit   = 5 * time.Second  // how long before a time limit mash who is asked again
 	progressEvery = 10 * time.Second
+	retryEvery    = 5 * time.Second   // between tries of a send refused while the server comes back
+	retryFor      = 120 * time.Second // and for how long it is tried
 	// The pass marks of the judge, which say how long mash who is watched.
 	offlineLimit = 90 * time.Second
 	onlineLimit  = 120 * time.Second
@@ -85,6 +88,7 @@ func (r *run) phases(ctx context.Context, standin StandIn) error {
 }
 
 func (r *run) bringUp(ctx context.Context, standin StandIn) error {
+	r.step(screen.Starting(len(r.plan.Endpoints)))
 	r.logf("starting %d sessions", len(r.plan.Endpoints))
 	for _, e := range r.plan.Endpoints {
 		s, err := standin.Start(ctx, e, func(p Report) { r.report(e.Address, p) }, func(err error) { r.abort(err) })
@@ -128,6 +132,7 @@ func (r *run) flow(ctx context.Context) error {
 	r.watch(ctx, time.Now(), onlineLimit, time.Now().Add(1)) // until all are listed, with no limit to meet
 	r.moment(ctx, record.AllUp)
 	list := r.sends(record.E2E001)
+	r.step(screen.MailAmong(len(r.plan.Endpoints)))
 	first := time.Now()
 	r.sendAll(ctx, list, first, 0)
 	// A minute past the judge's ten, so that a late mail is seen as late and not as missing.
@@ -161,6 +166,7 @@ func (r *run) idle(address string) {
 
 // wake is E2E-002.
 func (r *run) wake(ctx context.Context) error {
+	r.step(screen.NextWake(len(r.plan.Idle)))
 	list := r.sends(record.E2E002)
 	base := time.Now()
 	var wg sync.WaitGroup
@@ -189,6 +195,7 @@ func (r *run) wakeOne(ctx context.Context, address string, base time.Time, task,
 	if !sleepUntil(ctx, base.Add(task.At)) {
 		return
 	}
+	r.step(screen.Waking(len(r.plan.Idle)))
 	r.issue(task)
 	// Read, and idle again.
 	r.await(ctx, drainWait, func() bool {
@@ -214,6 +221,7 @@ func (r *run) wakeOne(ctx context.Context, address string, base time.Time, task,
 // cut is E2E-003.
 func (r *run) cut(ctx context.Context) error {
 	m := r.plan.CutMachine
+	r.step(screen.NextCut(m))
 	if err := r.world.CutNetwork(ctx, m); err != nil {
 		return err
 	}
@@ -269,6 +277,7 @@ func (r *run) outage(ctx context.Context) error {
 			after = append(after, s)
 		}
 	}
+	r.step(screen.NextStop())
 	base := time.Now()
 	r.sendAll(ctx, before, base, 0)
 	r.await(ctx, plan.StopAt, func() bool { return r.answeredLocked(before) })
@@ -291,7 +300,7 @@ func (r *run) outage(ctx context.Context) error {
 	started := time.Now()
 	r.fault(record.Fault{Action: record.ServerStart}, started)
 	sent := make(chan struct{})
-	go func() { defer close(sent); r.sendAll(ctx, after, started, plan.StopAt+plan.StopFor) }()
+	go func() { defer close(sent); r.sendUntilTaken(ctx, after, started, plan.StopAt+plan.StopFor) }()
 	r.watch(ctx, started, onlineLimit, time.Time{})
 	r.moment(ctx, record.ServerBack)
 	r.serving(ctx)
@@ -306,6 +315,7 @@ func (r *run) outage(ctx context.Context) error {
 func (r *run) catchUp(ctx context.Context) error {
 	off := r.plan.Off
 	s := r.sessions[off]
+	r.step(screen.NextOff())
 	r.mu.Lock()
 	s.shouldBeOff = true
 	r.mu.Unlock()
@@ -339,6 +349,7 @@ func (r *run) catchUp(ctx context.Context) error {
 
 // end is the last moment of E2E-006.
 func (r *run) end(ctx context.Context) error {
+	r.step(screen.Checking())
 	r.watch(ctx, time.Now(), onlineLimit, time.Now().Add(1))
 	r.moment(ctx, record.End)
 	r.mu.Lock()

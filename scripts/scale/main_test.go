@@ -31,7 +31,7 @@ func TestNoStandInExits4(t *testing.T) {
 	dir := repo(t)
 	var out, errOut bytes.Buffer
 	code := run(context.Background(), []string{"HEAD"}, dir, &out, &errOut)
-	if code != 4 || !strings.Contains(out.String(), "there is no stand-in program") {
+	if code != 4 || !strings.Contains(errOut.String(), "there is no stand-in program") {
 		t.Fatalf("code %d:\n%s%s", code, out.String(), errOut.String())
 	}
 	found, err := filepath.Glob(filepath.Join(dir, "scale-*.json"))

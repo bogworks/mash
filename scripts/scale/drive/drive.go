@@ -16,6 +16,7 @@ import (
 	"github.com/bogworks/mash/scripts/scale/plan"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/rig"
+	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
 // Env is what a stage gives the run once its machines and server are up.
@@ -38,13 +39,14 @@ type Stage func(ctx context.Context, dir string, fn func(context.Context, Env) e
 
 // Options is one run.
 type Options struct {
-	Commit    string // the full id
-	Profile   record.Profile
-	Binaries  map[string]string // the sha256 of mash and mashctl
-	Out       string            // the directory the record, the log and the run's directory are written to
-	Stdout    io.Writer         // where the screen is
-	NewScreen func(io.Writer) Screen
-	Stage     Stage
+	Commit   string // the full id
+	Profile  record.Profile
+	Binaries map[string]string // the sha256 of mash and mashctl
+	Out      string            // the directory the record, the log and the run's directory are written to
+	Stdout   io.Writer         // where the verdicts go
+	Stderr   io.Writer         // where the rows and the error go
+	Live     bool              // Stderr is a terminal
+	Stage    Stage
 }
 
 // Names are the files of a run of a commit.
@@ -60,9 +62,8 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	recordName, logName, dirName := Names(o.Commit)
 	recordPath, dir := filepath.Join(o.Out, recordName), filepath.Join(o.Out, dirName)
 	shown := &bytes.Buffer{}
-	stdout := io.MultiWriter(o.Stdout, shown)
-	screen := o.NewScreen(stdout)
-	screen.Start(o.Commit, o.Profile)
+	scr := screen.New(io.MultiWriter(o.Stdout, shown), io.MultiWriter(o.Stderr, shown), o.Live)
+	scr.Start(o.Commit, o.Profile, hosts)
 
 	var (
 		events   []record.Event
@@ -85,7 +86,7 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 				return ferr
 			}
 			defer func() { ferr = errors.Join(ferr, w.Close()) }()
-			r := newRun(p, e.World, screen, log, w, start)
+			r := newRun(p, e.World, scr, log, w, start)
 			defer func() {
 				r.mu.Lock()
 				defer r.mu.Unlock()
@@ -116,15 +117,17 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		err = errors.Join(err, errors.New("the binaries or the machines of this run are not known"))
 	}
 
+	// What is wrong with the run itself. The log gets all of it; the screen has one line, the gravest first.
+	var problems []string
 	complain := func(msg string) {
-		_, _ = fmt.Fprintln(stdout, clip("error: "+rig.Redact(msg)))
-		_, _ = fmt.Fprintf(stdout, "See %s\n", logName)
-		_, _ = fmt.Fprintf(log, "error: %s\n", rig.Redact(msg))
+		msg = rig.Redact(strings.Join(strings.Fields(msg), " "))
+		problems = append(problems, msg)
+		_, _ = fmt.Fprintf(log, "error: %s\n", msg)
 	}
 	if err != nil {
-		msg := strings.Join(strings.Fields(err.Error()), " ")
-		if sent == 0 {
-			_, _ = fmt.Fprintln(stdout, "No mail was sent.")
+		msg := err.Error()
+		if sent == 0 && !strings.Contains(msg, "no mail was sent") {
+			msg = "no mail was sent: " + msg
 		}
 		complain(msg)
 	}
@@ -149,12 +152,13 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	for _, k := range rig.ScanBytes(shown.Bytes()) {
 		leaks = append(leaks, rig.Leak{File: "the output", Kind: k})
 	}
+	ran := len(problems)
 	switch {
 	case serr != nil:
 		complain("the files could not be scanned for secrets: " + serr.Error())
 	case len(leaks) > 0:
 		for _, l := range leaks {
-			complain(fmt.Sprintf("a secret (%s) is in %s: do not pass it on", l.Kind, filepath.Base(l.File)))
+			complain(fmt.Sprintf("do not pass on %s: it holds a secret (%s)", filepath.Base(l.File), l.Kind))
 		}
 	}
 	// A run whose record holds a secret, or could not be looked through, is not passed.
@@ -167,8 +171,13 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		}
 	}
 
-	screen.Final(Summary{Lines: report.Lines, Checks: report.Checks, Result: result, Elapsed: time.Since(start),
-		RecordFile: written, Removed: outcome.Removed})
+	// The secrets go first, where a cut line still shows them.
+	problems = append(problems[ran:], problems[:ran]...)
+	if result == record.CouldNotDecide && len(problems) == 0 {
+		problems = []string{"not every check could be made"}
+	}
+	scr.Final(screen.Summary{Lines: report.Lines, Checks: report.Checks, Result: result, Elapsed: time.Since(start),
+		Error: strings.Join(problems, "; "), RecordFile: written, LogFile: logName, Removed: outcome.Removed})
 	return result.ExitCode()
 }
 

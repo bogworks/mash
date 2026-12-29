@@ -16,32 +16,36 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bogworks/mash/scripts/scale/plan"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/rig"
+	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
 const commit = "3f2a91c000000000000000000000000000000000"
 
 type result struct {
-	code   int
-	output string
-	rec    record.Record
-	took   time.Duration
+	code     int
+	output   string // the verdicts
+	progress string // the rows and the error
+	dir      string
+	rec      record.Record
+	took     time.Duration
 }
 
 // runFake makes one whole run on the fake mesh, on a clock that does not wait.
 func runFake(t *testing.T, m *mesh, o Options, cause error, interruptAfter time.Duration) result {
 	t.Helper()
 	var res result
-	o.Commit, o.Profile, o.Out, o.NewScreen = commit, m.profile, t.TempDir(), NewTextScreen
+	o.Commit, o.Profile, o.Out = commit, m.profile, t.TempDir()
 	if o.Stage == nil {
 		o.Stage = m.stage()
 	}
 	if o.Binaries == nil {
 		o.Binaries = map[string]string{"mash": strings.Repeat("a", 64), "mashctl": strings.Repeat("b", 64)}
 	}
-	var out bytes.Buffer
-	o.Stdout = &out
+	var out, errOut bytes.Buffer
+	o.Stdout, o.Stderr = &out, &errOut
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -55,9 +59,9 @@ func runFake(t *testing.T, m *mesh, o Options, cause error, interruptAfter time.
 		// The fake's pokes that were still on their way end with their sessions.
 		time.Sleep(time.Minute)
 	})
-	res.output = out.String()
-	if wide := tooWide(&out); len(wide) > 0 {
-		t.Errorf("lines over %d columns: %q", columns, wide)
+	res.output, res.progress, res.dir = out.String(), errOut.String(), o.Out
+	if wide := append(tooWide(&out), tooWide(&errOut)...); len(wide) > 0 {
+		t.Errorf("lines over 80 columns: %q", wide)
 	}
 	name, _, _ := Names(commit)
 	rec, err := record.ReadFile(filepath.Join(o.Out, name))
@@ -106,8 +110,95 @@ func TestRunPasses(t *testing.T) {
 	if !slices.Contains(r.rec.Measurements, record.Measurement{Name: "network cut", Value: "interface removed"}) {
 		t.Errorf("measurements %v", r.rec.Measurements)
 	}
-	if !strings.Contains(r.output, "machine 3 cut off") || !strings.Contains(r.output, "server stopped") {
-		t.Errorf("the screen did not show the faults:\n%s", r.output)
+	// Every step is on the screen, in the order of a run.
+	rest := r.progress
+	for _, words := range []string{screen.Starting(100), screen.MailAmong(100), screen.NextWake(10), screen.Waking(10),
+		screen.NextCut(3), screen.CutOff(3), screen.MachineBack(3), screen.NextStop(), screen.ServerStopped(),
+		screen.ServerBack(100), screen.NextOff(), screen.MailboxOff(300), screen.MailboxBack(300), screen.Checking()} {
+		_, after, found := strings.Cut(rest, words)
+		if !found {
+			t.Fatalf("%q is not on the screen, or out of order:\n%s", words, r.progress)
+		}
+		rest = after
+	}
+	for _, l := range strings.Split(r.progress, "\n") {
+		if strings.Contains(l, screen.ServerStopped()) && (!strings.Contains(l, " 0/100 ") || !strings.Contains(l, " of 3:00)")) {
+			t.Errorf("a row of the stopped server: %q", l)
+		}
+	}
+}
+
+// tries are the sends of a run's ledger by mark, and the marks of E2E-004 meant to be refused and to be sent after the
+// server's start.
+func tries(t *testing.T, r result) (sent map[string][]record.Event, refused, after []string) {
+	t.Helper()
+	_, _, dir := Names(commit)
+	events, err := record.Read(filepath.Join(r.dir, dir, "ledger-fake-1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan.New(record.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Sends {
+		switch {
+		case s.Phase != record.E2E004:
+		case s.ExpectRefused:
+			refused = append(refused, s.Mark)
+		case s.At > plan.StopAt:
+			after = append(after, s.Mark)
+		}
+	}
+	sent = map[string][]record.Event{}
+	for _, e := range events {
+		if e.Sent != nil {
+			sent[e.Sent.Mark] = append(sent[e.Sent.Mark], e)
+		}
+	}
+	return sent, refused, after
+}
+
+func TestRunRetriesWhileServerComesBack(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		back  time.Duration
+		taken bool
+	}{{"accepted in time", 100 * time.Second, true}, {"never in time", 5 * time.Minute, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMesh(record.Standard())
+			m.back = c.back
+			r := runFake(t, m, Options{}, nil, 0)
+			sent, refused, after := tries(t, r)
+			t.Logf("the judge says %s:\n%s", r.rec.Result, r.output)
+			for _, mark := range refused {
+				if len(sent[mark]) != 1 || sent[mark][0].Sent.Accepted {
+					t.Errorf("%s, meant to be refused: %d tries", mark, len(sent[mark]))
+				}
+			}
+			retried := 0
+			for _, mark := range after {
+				list := sent[mark]
+				if len(list) == 0 {
+					t.Fatalf("%s was not sent", mark)
+				}
+				for i, e := range list[1:] {
+					if d := e.Time.Sub(list[i].Time); d < retryEvery || d > retryEvery+time.Second || list[i].Sent.Accepted {
+						t.Errorf("%s: try %d came %v after one accepted=%v", mark, i+2, d, list[i].Sent.Accepted)
+					}
+				}
+				if len(list) > 1 {
+					retried++
+				}
+				last, span := list[len(list)-1], list[len(list)-1].Time.Sub(list[0].Time)
+				if last.Sent.Accepted != c.taken || span > retryFor || (!c.taken && span < retryFor-2*retryEvery) {
+					t.Errorf("%s: %d tries over %v, the last accepted=%v", mark, len(list), span, last.Sent.Accepted)
+				}
+			}
+			if retried == 0 {
+				t.Error("nothing was tried again")
+			}
+		})
 	}
 }
 
@@ -141,8 +232,8 @@ func TestRunStandInWithoutPrompt(t *testing.T) {
 	m := newMesh(record.Standard())
 	m.noPrompt = true
 	r := runFake(t, m, Options{}, nil, 0)
-	if r.code != 4 || !strings.Contains(r.output, "No mail was sent.") ||
-		!strings.Contains(r.output, "does not know a command") || r.took > 10*time.Minute {
+	if r.code != 4 || !strings.Contains(r.progress, "no mail was sent") ||
+		!strings.Contains(r.progress, "does not know a command") || r.took > 10*time.Minute {
 		t.Fatalf("code %d after %v:\n%s", r.code, r.took, r.output)
 	}
 }
@@ -153,7 +244,8 @@ func TestRunMachineDoesNotStart(t *testing.T) {
 	}
 	r := runFake(t, newMesh(record.Standard()), Options{Stage: stage}, nil, 0)
 	if r.code != 4 || checkLines(r.output) != 6 || lines(r.output, "NOT RUN  ") != 6 ||
-		!strings.Contains(r.output, "error: rig: machine 2 did not start") || !strings.Contains(r.output, "See scale-3f2a91c.log") {
+		!strings.Contains(r.progress, "error: no mail was sent: rig: machine 2 did not start") ||
+		!strings.Contains(r.progress, "See scale-3f2a91c.log") {
 		t.Fatalf("code %d:\n%s", r.code, r.output)
 	}
 }
@@ -161,7 +253,7 @@ func TestRunMachineDoesNotStart(t *testing.T) {
 func TestRunWithoutStandIn(t *testing.T) {
 	r := runFake(t, newMesh(record.Standard()), Options{Binaries: map[string]string{}},
 		errors.New("there is no stand-in program (scripts/scale/standin)"), 0)
-	if r.code != 4 || !strings.Contains(r.output, "there is no stand-in program") || lines(r.output, "NOT RUN  ") != 6 {
+	if r.code != 4 || !strings.Contains(r.progress, "there is no stand-in program") || lines(r.output, "NOT RUN  ") != 6 {
 		t.Fatalf("code %d:\n%s", r.code, r.output)
 	}
 }
@@ -178,8 +270,8 @@ func TestRunSecretIsNotAPass(t *testing.T) {
 		return out, err
 	}
 	r := runFake(t, m, Options{Stage: stage}, nil, 0)
-	if r.code != 4 || r.rec.Result != record.CouldNotDecide || !strings.Contains(r.output, "do not pass it on") ||
-		strings.Contains(r.output, seed) {
+	if r.code != 4 || r.rec.Result != record.CouldNotDecide || !strings.Contains(r.progress, "do not pass on") ||
+		strings.Contains(r.output+r.progress, seed) {
 		t.Fatalf("code %d:\n%s", r.code, r.output)
 	}
 }

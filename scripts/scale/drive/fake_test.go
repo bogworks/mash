@@ -23,6 +23,9 @@ type mesh struct {
 	sessions map[string]*fakeSession
 	kinds    []string // what was done to the machines and the server, in order
 
+	back      time.Duration // how long after its start the server still refuses sends
+	startedAt time.Time
+
 	lose        string // mark of a mail the server takes and never hands over
 	noPrompt    bool   // the stand-in does not know "prompt"
 	cutUnlisted bool   // mash who never shows the cut machine offline
@@ -150,7 +153,7 @@ func (s *fakeSession) Send(to, body string, kind record.Kind) {
 		time.Sleep(100 * time.Millisecond)
 		s.m.mu.Lock()
 		r := Report{What: SentMail, Mark: body, To: to, Hash: record.BodySHA256(body), OK: true}
-		if !s.on || s.m.down || s.m.cut == s.e.Machine {
+		if !s.on || s.m.down || s.m.cut == s.e.Machine || time.Since(s.m.startedAt) < s.m.back {
 			r.OK, r.Error = false, "mash: the server is not reachable"
 		}
 		s.m.mu.Unlock()
@@ -219,7 +222,7 @@ func (m *mesh) StopServer(context.Context) error {
 func (m *mesh) StartServer(context.Context) error {
 	m.did("start")
 	m.mu.Lock()
-	m.down = false
+	m.down, m.startedAt = false, time.Now()
 	m.mu.Unlock()
 	m.pokeAll()
 	return nil
@@ -268,7 +271,7 @@ func (m *mesh) stage() Stage {
 func tooWide(out *bytes.Buffer) []string {
 	var wide []string
 	for _, l := range strings.Split(out.String(), "\n") {
-		if len([]rune(l)) > columns {
+		if len([]rune(l)) > 80 {
 			wide = append(wide, l)
 		}
 	}
