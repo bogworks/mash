@@ -30,7 +30,6 @@ type Send struct {
 	record.Send
 	At      time.Duration // earliest time of the send, from the start of its phase
 	Urgent  bool          // no send of this plan is urgent
-	Refused bool          // the send is expected to fail: the server is stopped
 }
 
 // Plan is the whole run's mail.
@@ -194,7 +193,7 @@ func (p *Plan) outage() {
 		for k := range part.count {
 			p.add(record.E2E004, p.spreadOut[i%n], p.spreadOut[(i+1)%n], record.Task,
 				spread(k, part.count, part.first, part.last))
-			p.Sends[len(p.Sends)-1].Refused = part.refused
+			p.Sends[len(p.Sends)-1].ExpectRefused = part.refused
 			i++
 		}
 	}

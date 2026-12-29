@@ -48,7 +48,7 @@ func TestCountsPerPhase(t *testing.T) {
 		for _, phase := range record.Phases() {
 			accepted := 0
 			for _, s := range in(p, phase) {
-				if !s.Refused {
+				if !s.ExpectRefused {
 					accepted++
 				} else if phase == record.E2E004 {
 					refused++
@@ -168,8 +168,8 @@ func TestOutage(t *testing.T) {
 	p, _ := made(t, 100, 3)
 	for _, s := range in(p, record.E2E004) {
 		down := s.At >= StopAt && s.At < StopAt+StopFor
-		if down != s.Refused {
-			t.Errorf("%s at %s: refused %v", s.Mark, s.At, s.Refused)
+		if down != s.ExpectRefused {
+			t.Errorf("%s at %s: refused %v", s.Mark, s.At, s.ExpectRefused)
 		}
 	}
 }
