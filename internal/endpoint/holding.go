@@ -21,7 +21,14 @@ func (e *Endpoint) Delivery() delivery.Holding {
 type holdingCore struct{ e *Endpoint }
 
 func (c holdingCore) HoldsLease() bool { return c.e.holdsLease() }
-func (c holdingCore) MayAck() bool     { return c.e.mayAck(delivery.Pending{}) }
+func (c holdingCore) MayAck(fresh bool) bool {
+	if fresh {
+		c.e.live.mu.Lock()
+		c.e.live.res = 0 // forget what was confirmed
+		c.e.live.mu.Unlock()
+	}
+	return c.e.mayAck(delivery.Pending{})
+}
 func (c holdingCore) DropUnleased(b []delivery.Pending) []delivery.Pending {
 	return c.e.dropUnleased(b)
 }

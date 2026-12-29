@@ -19,6 +19,11 @@ func (d Holding) SetSpool(s spool.Spool, owner string) error {
 // SetSpoolContext is SetSpool that gives up when ctx ends: serve passes its own, so a connection that is reconnecting
 // cannot hold up the exit after stdin closes.
 func (d Holding) SetSpoolContext(ctx context.Context, s spool.Spool, owner string) error {
+	return d.bindSpool(ctx, s, owner, false)
+}
+
+// bindSpool is SetSpoolContext; late is a bind made after Run has started (ServeBind).
+func (d Holding) bindSpool(ctx context.Context, s spool.Spool, owner string, late bool) error {
 	if err := s.Init(); err != nil {
 		return err
 	}
@@ -35,9 +40,10 @@ func (d Holding) SetSpoolContext(ctx context.Context, s spool.Spool, owner strin
 	if err != nil {
 		return err
 	}
-	// The waits above can outlast this serve's hold on its name, and the spool is then the new holder's: change
-	// nothing in it. BindStream, ClearWaiting and Own all write there.
-	if !d.Core.MayAck() {
+	// A late bind can come long after this serve lost its name, and the spool is then the new holder's: change
+	// nothing in it. BindStream, ClearWaiting and Own all write there. A cached confirmation would miss a takeover
+	// just made, so the lease is read here.
+	if late && !d.Core.MayAck(true) {
 		return errors.New("mash: this session's name is not confirmed held; the spool is left as it is")
 	}
 	if err := s.BindStream("", stream); err != nil {
@@ -95,7 +101,7 @@ func (d Holding) ServeBind(loop context.Context, req SpoolBind) {
 	ctx, cancel := context.WithCancel(req.Ctx)
 	defer cancel()
 	defer context.AfterFunc(loop, cancel)()
-	err := d.SetSpoolContext(ctx, req.S, req.Owner)
+	err := d.bindSpool(ctx, req.S, req.Owner, true)
 	if err == nil {
 		if req.FromStart {
 			d.SpoolFromStart()

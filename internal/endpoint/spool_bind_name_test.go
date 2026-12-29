@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/delivery"
 	"github.com/bogworks/mash/internal/spool"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // A late bind that is still waiting for the spool lock ends with the deliver loop, not only with its caller's context:
@@ -52,17 +54,66 @@ func TestPendingSpoolBindEndsWithTheDeliverLoop(t *testing.T) {
 	}
 }
 
-// A bind made after the name went to another serve changes nothing in the spool: its waiting mail, its owner record and
-// its stream identity stay as the holder left them.
+// A late bind made after the name went to another serve changes nothing in the spool: its waiting mail, its owner
+// record and its stream identity stay as the holder left them.
 func TestSpoolBindWithoutTheNameLeavesTheSpool(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, "a")
+	f.state = t.TempDir()
 	ep, err := Open(context.Background(), f.cfg("a"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ep.Close() })
-	sp := spool.Spool{Dir: filepath.Join(t.TempDir(), "spool")}
+	sp := holdersSpool(t, f.cfg("a"))
+	before := files(t, sp.Dir)
+	ep.leaseGone.Store(true) // another serve took the name
+	lateBindRefused(t, ep, sp, before)
+}
+
+// A late bind reads the lease afresh: a name confirmed held a moment ago, and taken by another since, does not pass on
+// the cached confirmation.
+func TestLateSpoolBindReadsTheLeaseAfresh(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "a")
+	f.state = t.TempDir()
+	ep, err := Open(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ep.Close() })
+	sp := holdersSpool(t, f.cfg("a"))
+	before := files(t, sp.Dir)
+	if !ep.mayAck(delivery.Pending{}) {
+		t.Fatal("the name is not confirmed held")
+	}
+	kv, _, _ := ep.heldLease()
+	ep.live.mu.Lock()
+	ep.live.at = time.Now().Add(time.Hour) // the confirmation stays inside its window, however slow this run is
+	ep.live.get = func(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
+		cur, err := kv.Get(ctx, key)
+		return takenEntry{cur}, err
+	}
+	ep.live.mu.Unlock()
+	if !ep.mayAck(delivery.Pending{}) || ep.leaseGone.Load() {
+		t.Fatal("the confirmation must be cached, and the takeover not yet noticed")
+	}
+	lateBindRefused(t, ep, sp, before)
+}
+
+// takenEntry is a lease key that another serve now holds.
+type takenEntry struct{ jetstream.KeyValueEntry }
+
+func (takenEntry) Value() []byte { return []byte(`{"instance_id":"another"}`) }
+
+// holdersSpool is the spool of cfg's endpoint as the serve that holds the name left it.
+func holdersSpool(t *testing.T, cfg config.Config) spool.Spool {
+	t.Helper()
+	dir, err := SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := spool.Spool{Dir: dir}
 	if err := sp.Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -75,16 +126,24 @@ func TestSpoolBindWithoutTheNameLeavesTheSpool(t *testing.T) {
 	if err := sp.Put(spool.Entry{Seq: 7, Body: []byte("the holder's")}); err != nil {
 		t.Fatal(err)
 	}
-	before := files(t, sp.Dir)
-	ep.leaseGone.Store(true) // another serve took the name
-	if err := ep.Delivery().SetSpool(sp, `{"session":"late"}`); err == nil {
-		t.Fatal("a bind without the name succeeded")
-	}
+	return sp
+}
+
+// lateBindRefused binds sp as the deliver loop does for a late bind, which must fail and leave sp as before.
+func lateBindRefused(t *testing.T, ep *Endpoint, sp spool.Spool, before map[string]string) {
+	t.Helper()
+	res := make(chan error, 1)
+	ep.Delivery().ServeBind(context.Background(),
+		delivery.SpoolBind{Ctx: context.Background(), S: sp, Owner: `{"session":"late"}`, FromStart: true, Res: res})
+	err := <-res
 	after := files(t, sp.Dir)
 	delete(after, ".lock") // the lock the check is made under
 	delete(before, ".lock")
 	if !maps.Equal(before, after) {
-		t.Fatalf("spool changed:\nbefore %v\nafter  %v", before, after)
+		t.Errorf("spool changed:\nbefore %v\nafter  %v", before, after)
+	}
+	if err == nil {
+		t.Error("a bind without the name succeeded")
 	}
 }
 

@@ -23,7 +23,8 @@ type Holding struct {
 type HoldCore interface {
 	// HoldsLease is the flag alone; mayAck confirms the lease live.
 	HoldsLease() bool
-	MayAck() bool
+	// MayAck reuses a confirmation made a moment ago unless fresh, which reads the lease now.
+	MayAck(fresh bool) bool
 	// DropUnleased naks, and does not return, the mail that may not be delivered now.
 	DropUnleased([]Pending) []Pending
 	// BeforeAck runs before the ack of a drained message (the crash tests' failpoint).
