@@ -39,7 +39,7 @@ Notes:
 
 No command or option is removed. A waiting backlog arrives in far fewer notifications, and when `mash serve` stops, some messages it had read but not yet shown are delivered again later.
 
-**If a program of yours is going to receive on an address where `mash serve` last ran on 0.6.6 or older**, start the 0.7.0 `mash serve` once on that address first, and stop it, before the program takes the name ([why](go-package.md#receive)).
+**If a program of yours is going to receive on an address where `mash serve` last ran on 0.6.6 or older**, open a session on that address on 0.7.0 once first, wait until `mash status` there says it is online, and close the session before the program takes the name. An agent host starts `mash serve`; running it yourself in a terminal is refused ([why](go-package.md#receive)).
 
 Do these steps on each machine that has endpoints, and on each machine where you run `mashctl`:
 
@@ -96,9 +96,9 @@ On each machine that has endpoints, and on each machine where you run `mashctl`:
 
 The plugin stays on 0.6.7 until you move it. To upgrade again later, run `claude plugin marketplace remove mash`, `claude plugin marketplace add bogworks/mash` and `claude plugin install mash@mash`.
 
-Mail that a session had not yet shown when it ended arrives once, about half a minute after the new session starts. Mail already shown is not shown again.
+Mail that a session had not yet shown when it ended arrives about half a minute after the new session starts; a hook cut off while showing mail shows it again, marked as re-delivered.
 
-If you go on to 0.6.6, finish any `mashctl endpoint renew` first by running it again: the 0.6.6 `mashctl` has no `renew`.
+Go on to 0.6.6 only if you have never used `mashctl endpoint renew`: an older `mashctl` says that a renewed key was revoked.
 
 ## Upgrading from 0.6.6 to 0.6.7
 
