@@ -32,7 +32,7 @@ const (
 	admDoctor  = "mashctl doctor ends with no problem"
 )
 
-var adminActions = []string{admFinish, admInstall, admSign, admEnding, admDoctor}
+var adminActions = []string{admFinish, admSign, admEnding, admInstall, admDoctor}
 
 var firstNumberRE = regexp.MustCompile(`(?m)^\s*(\d+)[.)]\s+(.+)$`)
 
@@ -67,9 +67,10 @@ func adminProblem(steps []string, version string) string {
 		re  *regexp.Regexp
 	}{
 		{admFinish, regexp.MustCompile("^Finish any `endpoint create`, `reissue` or `delete` that was interrupted: ")},
-		{admInstall, regexp.MustCompile(`^Install ` + regexp.QuoteMeta(version) + ` there, with the lines of step 2 below\.$`)},
-		{admSign, regexp.MustCompile(`^Sign the records\. With Go [0-9.]+ or newer:$`)},
+		{admSign, regexp.MustCompile(`^Sign the records, before you install ` + regexp.QuoteMeta(version) + ": signing needs no " +
+			regexp.QuoteMeta(version) + " `mashctl`\\. With Go [0-9.]+ or newer:$")},
 		{admEnding, regexp.MustCompile("^It ends with `Signed \\d+ now, 0 signed before\\.` and exit 0\\. ")},
+		{admInstall, regexp.MustCompile(`^Now install ` + regexp.QuoteMeta(version) + ` there, with the lines of step 2 below\. `)},
 		{admDoctor, regexp.MustCompile("^`mashctl doctor` ends with no problem\\.$")},
 	}
 	var got, unknown []string
@@ -145,13 +146,9 @@ func (r *runner) adminUpgrade(s *stepCtx) {
 	s.note("administrator step: %s", admFinish)
 	s.note("no endpoint command of this run was interrupted (each one exited 0), so there is none to finish")
 
-	// The check before the upgrade, with the mashctl of the previous release, which the install replaces.
+	// The check before the upgrade, with the mashctl of the previous release, which a later step replaces.
 	before := r.mashctl("doctor")
 	s.ok(before.ok(), "mashctl doctor exits 0 before the upgrade", "exit %d", before.Code)
-
-	s.note("administrator step: %s", admInstall)
-	r.installCandidate(s, admin)
-	r.checkServedSums(s)
 
 	// Before the signing. The session of the previous release stays open while the records are signed.
 	s.note("mallory's %s session is opened before the signing, to show that it gets mail and so that signrecords can "+
@@ -189,6 +186,10 @@ func (r *runner) adminUpgrade(s *stepCtx) {
 	want := fmt.Sprintf("Signed %d now, 0 signed before.", signedEndpoints)
 	s.ok(endsSigned(out, want), "signrecords ends with "+strconv.Quote(want)+" and its note on what was kept", "the output is above")
 	s.ok(code == 0, "signrecords exits 0", "exit %d", code)
+
+	s.note("administrator step: %s", admInstall)
+	r.installCandidate(s, admin)
+	r.checkServedSums(s)
 
 	s.note("administrator step: %s", admDoctor)
 	d := r.mashctl("doctor")

@@ -101,17 +101,27 @@ jobs:
   # docs-only, and lint skips those. It always reports (a skip is a success), so a required check never stalls. A pull request
   # runs the script only when its diff touches what the script reads or is (release.yml too: the script mirrors its draft commands).
   # It has no draft skip, so it reports on a queue draft and may be a merge condition (#424).
+  # On the gate runners (ADR 0305), so it does not wait behind the test jobs: the script and its checker come from the BASE revision (main
+  # itself on a push), and only the change log and the release notes come from the pull request. A change to the checker is judged by its
+  # own tests here, and by this job on the push to main.
   changelog-notes:
     name: changelog-notes
     timeout-minutes: 15
-    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: pr
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
+          path: base
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: base/go.mod
           cache: false
       - name: Release notes check on every released section
         env:
@@ -120,10 +130,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = pull_request ]; then
-            files="$(git diff --no-renames --name-only "$BASE"...HEAD)"
+            files="$(git -C pr diff --no-renames --name-only "$BASE"...HEAD)"
             if ! grep -qE '^"?(CHANGELOG\.md|docs/release-notes/|docs/skipped-releases\.txt|scripts/changelog/|internal/releasenotes/|scripts/ci-changelog-notes|\.github/workflows/(lint|release)\.yml)' <<<"$files"; then
               echo "skipped: the diff against the base touches none of CHANGELOG.md, docs/release-notes/, docs/skipped-releases.txt, scripts/changelog/, internal/releasenotes/, scripts/ci-changelog-notes, .github/workflows/lint.yml, .github/workflows/release.yml"
               exit 0
             fi
           fi
-          bash scripts/ci-changelog-notes
+          rm -rf base/docs/release-notes
+          cp -R pr/docs/release-notes base/docs/release-notes
+          cp pr/CHANGELOG.md base/CHANGELOG.md
+          cp pr/docs/skipped-releases.txt base/docs/skipped-releases.txt
+          (cd base && bash scripts/ci-changelog-notes)

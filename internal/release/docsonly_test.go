@@ -35,7 +35,7 @@ func TestIsDocsPath_matchesTheClassifierScript(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scripts/ci-changes %q: %v", p, err)
 		}
-		want := strings.TrimSpace(string(b)) == "code=false"
+		want := strings.HasPrefix(string(b), "code=false\n")
 		if got := IsDocsPath(p); got != want {
 			t.Errorf("IsDocsPath(%q) = %v, scripts/ci-changes says docs-only=%v", p, got, want)
 		}

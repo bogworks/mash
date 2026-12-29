@@ -5,6 +5,10 @@ inputs:
     description: "Which part of the suite to run: untagged (the whole tree without build tags), policy (the packages built with the policy tag) or all. Each part is skipped only when the other one is named, so any other value runs both (ADR 0270)."
     required: false
     default: all
+  shard:
+    description: "i/n: the untagged part runs share i of n of its tests (scripts/ci-test-parts -shard), and go vet with share 1. Empty runs everything."
+    required: false
+    default: ""
   forbidden-words:
     description: The words internal to the maintainers, from the repository variable MASH_FORBIDDEN_WORDS (a composite action cannot read vars, so the calling job passes it in).
     required: false
@@ -25,7 +29,7 @@ runs:
         set -euo pipefail
         go mod verify
     - name: go vet
-      if: ${{ inputs.part != 'policy' }}
+      if: ${{ inputs.part != 'policy' && (inputs.shard == '' || startsWith(inputs.shard, '1/')) }}
       shell: bash
       run: go vet ./...
     # -timeout 30m, for each part: under -race the longest part of cmd/mashctl takes about 12 minutes on a quiet Linux
@@ -33,16 +37,21 @@ runs:
     # short. A real hang still fails.
     # -count=1: the self-hosted runner keeps Go's test cache, which replays a stale pass for tests that read files Go
     # does not track (fixture repos, scripts/ci-changes, binaries they build), as scripts/releasecheck did (#1387).
-    # scripts/ci-test-parts is go test -count=1 -race, with the tests of cmd/mashctl and of internal/endpoint, each of which one
-    # process runs almost wholly one after the other, run as four processes per package side by side. It fails unless every test
-    # of those packages is in exactly one part (ADR 0275, ADR 0285).
+    # scripts/ci-test-parts is go test -count=1 -race, with the tests of cmd/mashctl, internal/endpoint and cmd/mash, each of
+    # which one process runs almost wholly one after the other, in parts, a process each, side by side: four per package, or
+    # eight with a shard, which runs its share of them and of the other packages. It fails
+    # unless every test of the split packages is in exactly one part (ADR 0275, ADR 0285).
     - name: go test
       if: ${{ inputs.part != 'policy' }}
       shell: bash
       env:
         # The words internal to the maintainers (data through env): the standalone source scan in cmd/mash fails on any of them.
         MASH_FORBIDDEN_WORDS: ${{ inputs.forbidden-words }}
-      run: go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 30m ./...
+        SHARD: ${{ inputs.shard }}
+      run: |
+        parts=4
+        if [ -n "$SHARD" ]; then parts=8; fi
+        go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -split ./cmd/mash/ -parts "$parts" -timeout 30m ${SHARD:+-shard "$SHARD"} ./...
     # The policy command is built only with the policy tag (ADR 0231; releases never link the engine), so the tagged
     # build is vetted and tested here too, or its path would never run.
     - name: go vet and go test with the policy tag

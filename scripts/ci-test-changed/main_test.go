@@ -2,25 +2,29 @@ package main
 
 import (
 	"bytes"
-	"go/build"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// module is a small repository with one of each thing the rule looks at: a chain of imports (low, mid, top), an import from
-// a test only, one the policy build alone has and one the race build alone has, and tests that name paths in each of the ways the tests of this repository do.
+// module is a small repository with one of each thing the rule looks at: packages that import a changed one, long packages,
+// files only the policy build compiles, and tests that name paths in each of the ways the tests of this repository do.
 var module = map[string]string{
 	"go.mod": "module example.com/m\n\ngo 1.27\n",
 
 	"internal/low/low.go":               "package low\n\nconst X = 1\n",
 	"internal/low/low_test.go":          "package low\n\nimport \"testing\"\n\nfunc TestLow(t *testing.T) {\n\tif X != 1 {\n\t\tt.Fatal(X)\n\t}\n}\n",
 	"internal/low/testdata/a.golden":    "a\n",
+	"mash.go":                           "package mash\n",
+	"mash_test.go":                      "package mash\n\nimport \"testing\"\n\nfunc TestRoot(t *testing.T) {}\n",
+	"cmd/mash/main_test.go":             "package main\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\nfunc TestMash(t *testing.T) {}\nfunc ExampleMash() {}\nfunc FuzzMash(f *testing.F) { f.Skip() }\nfunc Testify() {}\nfunc helper() {}\n",
+	"scripts/releasecheck/main.go":      "package main\n\nfunc main() {}\n",
+	"scripts/releasecheck/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestRelease(t *testing.T) {}\n",
+	"internal/names/github_test.go":     "package names\n\nconst g, h = \"../../.github/named.yml\", \"go.mod\"\n",
+	".github/named.yml":                 "n: 1\n",
 	"internal/mid/mid.go":               "package mid\n\nimport _ \"example.com/m/internal/low\"\n",
 	"internal/top/top.go":               "package top\n\nimport _ \"example.com/m/internal/mid\"\n",
 	"internal/bytest/bytest.go":         "package bytest\n",
@@ -53,9 +57,6 @@ var module = map[string]string{
 	"scripts/built/main_test.go":        "package main\n",
 	"internal/builds/builds.go":         "package builds\n",
 	"internal/builds/builds_test.go":    "package builds\n\nimport \"path/filepath\"\n\nfunc cmd(root string) string { return filepath.Join(root, \"scripts\", \"built\") }\n",
-	"internal/raceonly/raceonly.go":     "package raceonly\n",
-	"internal/raced/raced.go":           "package raced\n",
-	"internal/raced/raced_test.go":      "//go:build race\n\npackage raced\n\nimport _ \"example.com/m/internal/raceonly\"\n",
 	"scripts/skills_test.sh":            "cat \"$root/skills/setup/SKILL.md\" \"${root}/plugin/hooks.json\"\n",
 	"scripts/unnamed.sh":                "true\n",
 	"skills/setup/SKILL.md":             "s\n",
@@ -94,13 +95,9 @@ var module = map[string]string{
 }
 
 const (
-	parts    = "go run ./scripts/ci-test-parts -split ./"
-	inFour   = " -parts 4 -timeout 30m "
-	quick    = parts + "cmd/mashctl" + inFour + "-skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
-	quickTag = parts + "cmd/mashctl" + inFour + "-tags policy -skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
-	plainCmd = "go test -count=1 -race -timeout 30m "
-	tagCmd   = "go test -count=1 -race -timeout 30m -tags policy "
-	without  = " (without ^(TestEndpoint|TestStrict|TestConformance$))"
+	plainCmd = "go test -count=1 -timeout 15m "
+	tagCmd   = "go test -count=1 -timeout 15m -tags policy "
+	noTest   = ", a long package: no test in a changed test file, nothing runs there"
 )
 
 func gitIn(t *testing.T, args ...string) string {
@@ -110,13 +107,6 @@ func gitIn(t *testing.T, args ...string) string {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
-}
-
-// setTreeTests replaces treeTests for one test.
-func setTreeTests(t *testing.T, tests []treeTest) {
-	was := treeTests
-	treeTests = tests
-	t.Cleanup(func() { treeTests = was })
 }
 
 // change makes the repository, commits files over it (an empty content deletes the file), moves into it and returns the
@@ -165,7 +155,6 @@ func touch(files ...string) map[string]string {
 }
 
 func TestChoose(t *testing.T) {
-	setTreeTests(t, nil) // TestChooseTreeTests has them
 	merge := func(ms ...map[string]string) map[string]string {
 		out := map[string]string{}
 		for _, m := range ms {
@@ -173,196 +162,168 @@ func TestChoose(t *testing.T) {
 		}
 		return out
 	}
+	// noRule is all that is printed for a path no rule knows.
+	noRule := func(p string) []string {
+		return []string{p + ": no rule for this path, nothing runs for it", "no test to run"}
+	}
 	for _, c := range []struct {
 		name  string
 		files map[string]string
-		full  string   // the reason for the full suite
-		lines []string // otherwise all that is printed, in order, the commands after "+ "
+		lines []string // all that is printed, in order, the commands after "+ "
 	}{
-		{"go.mod", touch("go.mod"), "go.mod changed", nil},
-		{"go.sum", map[string]string{"go.sum": "\n"}, "go.sum changed", nil},
-		{"a workflow beside a package", touch(".github/workflows/ci.yml", "internal/alone/alone.go"), ".github/workflows/ci.yml changed", nil},
-		{"this command", touch("scripts/ci-test-changed/main.go"), "scripts/ci-test-changed/main.go changed", nil},
-		{"a path no rule knows", touch("LICENSE", "docs/named.md"), "LICENSE: no rule for this path", nil},
-		{"a new top-level folder", map[string]string{"tools/x.json": "{}\n"}, "tools/x.json: no rule for this path", nil},
-		{"a package that is gone", map[string]string{"internal/top/top.go": ""}, "internal/top/top.go: no rule for this path", nil},
-		{"a Go file neither build compiles", touch("scripts/e2e/e2e_test.go"), "scripts/e2e/e2e_test.go: no rule for this path", nil},
-		{"a data file of no package", touch("internal/orphan/testdata/x.golden"), "internal/orphan/testdata/x.golden: no rule for this path", nil},
-		{"nothing", nil, "no path changed", nil},
-		{"a file name with a newline and a quote", map[string]string{"docs/a\n\"b\".md": "x\n"}, "", []string{
-			"docs/a\n\"b\".md: no test names it", "no package to test",
+		{"go.mod", touch("go.mod"), noRule("go.mod")},
+		{"go.sum", map[string]string{"go.sum": "\n"}, noRule("go.sum")},
+		{"a workflow no test names beside a package", touch(".github/workflows/ci.yml", "internal/alone/alone.go"), []string{
+			".github/workflows/ci.yml: no test names it",
+			"internal/alone: changed: internal/alone/alone.go",
+			"+ " + plainCmd + "./internal/alone",
+		}},
+		{"a file under .github a test names", touch(".github/named.yml"), []string{
+			"internal/names: its tests name .github/named.yml", "+ " + plainCmd + "./internal/names",
+		}},
+		{"this command", touch("scripts/ci-test-changed/main.go"), []string{
+			"scripts/ci-test-changed: changed: scripts/ci-test-changed/main.go", "+ " + plainCmd + "./scripts/ci-test-changed",
+		}},
+		{"a file no test names", touch("LICENSE", "docs/named.md"), []string{
+			"LICENSE: no test names it",
+			"internal/names: its tests name docs/named.md",
+			"+ " + plainCmd + "./internal/names",
+		}},
+		{"a new top-level folder", map[string]string{"tools/x.json": "{}\n"}, []string{"tools/x.json: no test names it", "no test to run"}},
+		{"a package that is gone", map[string]string{"internal/top/top.go": ""}, noRule("internal/top/top.go")},
+		{"a Go file neither build compiles", touch("scripts/e2e/e2e_test.go"), noRule("scripts/e2e/e2e_test.go")},
+		{"a data file of no package", touch("internal/orphan/testdata/x.golden"), []string{"internal/orphan/testdata/x.golden: no test names it", "no test to run"}},
+		{"nothing", nil, []string{"no test to run"}},
+		{"a file name with a newline and a quote", map[string]string{"docs/a\n\"b\".md": "x\n"}, []string{
+			"docs/a\n\"b\".md: no test names it", "no test to run",
 		}},
 
-		{"a package and all that import it", touch("internal/low/low.go"), "", []string{
-			"internal/bytest: its tests import internal/mid", // and not internal/usestest, which does not get bytest's tests
+		{"a package and not those that import it", touch("internal/low/low.go"), []string{
 			"internal/low: changed: internal/low/low.go",
-			"internal/mid: imports internal/low",
-			"internal/top: imports internal/mid",
-			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
+			"+ " + plainCmd + "./internal/low",
 		}},
-		{"two files of a package, one of them a test", touch("internal/low/low.go", "internal/low/low_test.go", "internal/top/top.go"), "", []string{
-			"internal/bytest: its tests import internal/mid",
+		{"two files of a package, one of them a test", touch("internal/low/low.go", "internal/low/low_test.go", "internal/top/top.go"), []string{
 			"internal/low: changed: internal/low/low.go and 1 more",
-			"internal/mid: imports internal/low",
 			"internal/top: changed: internal/top/top.go",
-			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
+			"+ " + plainCmd + "./internal/low ./internal/top",
 		}},
-		{"a package in a folder named like a test binary", touch("internal/leaf/leaf.go"), "", []string{
-			"internal/dot.test: imports internal/leaf",
-			"internal/leaf: changed: internal/leaf/leaf.go",
-			"+ " + plainCmd + "./internal/dot.test ./internal/leaf",
+		{"a package in a folder named like a test binary", touch("internal/dot.test/dot.go"), []string{
+			"internal/dot.test: changed: internal/dot.test/dot.go",
+			"+ " + plainCmd + "./internal/dot.test",
 		}},
-		{"a data file of a package", touch("internal/low/testdata/a.golden"), "", []string{
-			"internal/bytest: its tests import internal/mid",
+		{"a data file of a package", touch("internal/low/testdata/a.golden"), []string{
 			"internal/low: changed: internal/low/testdata/a.golden",
-			"internal/mid: imports internal/low",
-			"internal/top: imports internal/mid",
-			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
+			"+ " + plainCmd + "./internal/low",
 		}},
-		{"an embedded file", touch("internal/embeds/words.md"), "", []string{
+		{"an embedded file", touch("internal/embeds/words.md"), []string{
 			"internal/embeds: changed: internal/embeds/words.md",
 			"+ " + plainCmd + "./internal/embeds",
 		}},
-		{"a file only a test embeds", touch("scripts/embedtest/only.txt"), "", []string{
+		{"a file only a test embeds", touch("scripts/embedtest/only.txt"), []string{
 			"scripts/embedtest: changed: scripts/embedtest/only.txt",
 			"+ " + plainCmd + "./scripts/embedtest",
 		}},
-		{"an import only the race build has", touch("internal/raceonly/raceonly.go"), "", []string{
-			"internal/raced: its tests import internal/raceonly",
-			"internal/raceonly: changed: internal/raceonly/raceonly.go",
-			"+ " + plainCmd + "./internal/raced ./internal/raceonly",
-		}},
-		{"a command the tests of another package build", touch("scripts/built/main.go"), "", []string{
-			"internal/builds: its tests name scripts/built",
+		{"a command the tests of another package build", touch("scripts/built/main.go"), []string{
 			"scripts/built: changed: scripts/built/main.go",
-			"+ " + plainCmd + "./internal/builds ./scripts/built",
-		}},
-		{"a test of a command the tests of another package build", touch("scripts/built/main_test.go"), "", []string{
-			"scripts/built: changed: scripts/built/main_test.go",
 			"+ " + plainCmd + "./scripts/built",
 		}},
 
-		{"internal/endpoint runs in parts, with the other packages", touch("internal/endpoint/endpoint.go", "internal/alone/alone.go"), "", []string{
-			"cmd/mash: imports internal/alone",
-			"internal/alone: changed: internal/alone/alone.go",
+		{"the long packages with no changed test", touch("mash.go", "cmd/mash/main.go", "cmd/mashctl/main.go", "internal/endpoint/endpoint.go", "scripts/releasecheck/main.go"), []string{
+			".: changed: mash.go",
+			"." + noTest,
+			"cmd/mash: changed: cmd/mash/main.go",
+			"cmd/mash" + noTest,
+			"cmd/mashctl: changed: cmd/mashctl/main.go",
+			"cmd/mashctl" + noTest,
 			"internal/endpoint: changed: internal/endpoint/endpoint.go",
-			"+ " + parts + "internal/endpoint" + inFour + "./cmd/mash ./internal/alone ./internal/endpoint",
+			"internal/endpoint" + noTest,
+			"scripts/releasecheck: changed: scripts/releasecheck/main.go",
+			"scripts/releasecheck" + noTest,
+			"no test to run",
 		}},
-		{"internal/endpoint and mashctl", touch("internal/endpoint/endpoint.go", "cmd/mashctl/unix.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/unix.go" + without,
-			"internal/endpoint: changed: internal/endpoint/endpoint.go",
-			"+ " + parts + "internal/endpoint" + inFour + "./internal/endpoint",
-			"+ " + quick,
+		{"the long packages with changed tests", touch("mash_test.go", "cmd/mash/main_test.go", "internal/endpoint/a_test.go", "scripts/releasecheck/main_test.go", "internal/alone/alone.go"), []string{
+			".: changed: mash_test.go",
+			"., a long package: only TestRoot, of the changed test files",
+			"cmd/mash: changed: cmd/mash/main_test.go",
+			"cmd/mash, a long package: only ExampleMash FuzzMash TestMash, of the changed test files",
+			"internal/alone: changed: internal/alone/alone.go",
+			"internal/endpoint: changed: internal/endpoint/a_test.go",
+			"internal/endpoint, a long package: only TestC TestD TestEndpointA TestStrictB, of the changed test files",
+			"scripts/releasecheck: changed: scripts/releasecheck/main_test.go",
+			"scripts/releasecheck, a long package: only TestRelease, of the changed test files",
+			"+ " + plainCmd + "./internal/alone",
+			"+ " + plainCmd + "-run ^(TestRoot)$ .",
+			"+ " + plainCmd + "-run ^(ExampleMash|FuzzMash|TestMash)$ ./cmd/mash",
+			"+ " + plainCmd + "-run ^(TestC|TestD|TestEndpointA|TestStrictB)$ ./internal/endpoint",
+			"+ " + plainCmd + "-run ^(TestRelease)$ ./scripts/releasecheck",
+		}},
+		{"a changed test file of mashctl", touch("cmd/mashctl/endpoint_test.go"), []string{
+			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go",
+			"cmd/mashctl, a long package: only TestConformance TestEndpointAdd TestQuick, of the changed test files",
+			"+ " + plainCmd + "-run ^(TestConformance|TestEndpointAdd|TestQuick)$ ./cmd/mashctl",
+		}},
+		{"a deleted test file", map[string]string{"cmd/mashctl/endpoint_test.go": ""}, []string{
+			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go",
+			"cmd/mashctl" + noTest,
+			"no test to run",
+		}},
+		{"a data file of mashctl", touch("cmd/mashctl/testdata/list.golden"), []string{
+			"cmd/mashctl: changed: cmd/mashctl/testdata/list.golden",
+			"cmd/mashctl" + noTest,
+			"no test to run",
 		}},
 
-		{"mashctl through an import runs the quick tests", touch("cmd/mashctl/main.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/main.go" + without,
-			"+ " + quick,
+		{"a policy-tagged file", touch("cmd/mashctl/policy.go"), []string{
+			"cmd/mashctl: changed: cmd/mashctl/policy.go",
+			"cmd/mashctl" + noTest,
+			"no test to run",
 		}},
-		{"mashctl and another command", touch("internal/alone/alone.go", "cmd/mashctl/unix.go"), "", []string{
-			"cmd/mash: imports internal/alone",
-			"cmd/mashctl: changed: cmd/mashctl/unix.go" + without,
-			"internal/alone: changed: internal/alone/alone.go",
-			"+ " + plainCmd + "./cmd/mash ./internal/alone",
-			"+ " + quick,
+		{"a test file both builds compile beside a policy-tagged file", touch("cmd/mashctl/policy.go", "cmd/mashctl/endpoint_test.go"), []string{
+			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go and 1 more",
+			"cmd/mashctl, a long package: only TestConformance TestEndpointAdd TestQuick, of the changed test files",
+			"+ " + plainCmd + "-run ^(TestConformance|TestEndpointAdd|TestQuick)$ ./cmd/mashctl",
 		}},
-		{"the slow tests of a changed test file", touch("cmd/mashctl/endpoint_test.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go" + without,
-			"cmd/mashctl, also TestConformance TestEndpointAdd: in a changed test file",
-			"+ " + quick,
-			"+ " + plainCmd + "-run ^(TestConformance|TestEndpointAdd)$ ./cmd/mashctl",
+		{"a policy-tagged test file", touch("cmd/mashctl/policy_test.go"), []string{
+			"cmd/mashctl: changed: cmd/mashctl/policy_test.go",
+			"cmd/mashctl, policy tag: only TestEndpointPolicy TestPolicyQuick, of the changed test files",
+			"+ " + tagCmd + "-run ^(TestEndpointPolicy|TestPolicyQuick)$ ./cmd/mashctl",
 		}},
-		{"a deleted test file", map[string]string{"cmd/mashctl/endpoint_test.go": ""}, "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go" + without,
-			"+ " + quick,
-		}},
-		{"a data file of mashctl", touch("cmd/mashctl/testdata/list.golden"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/testdata/list.golden" + without,
-			"+ " + quick,
-		}},
-
-		{"an import only the policy build has", touch("internal/tagged/tagged.go"), "", []string{
-			"cmd/mashctl: imports internal/tagged" + without,
-			"internal/tagged: changed: internal/tagged/tagged.go",
-			"+ " + plainCmd + "./internal/tagged",
-			"+ " + quick,
-		}},
-		{"a policy-tagged file", touch("cmd/mashctl/policy.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/policy.go" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
-			"+ " + quick,
-			"+ " + quickTag,
-		}},
-		{"a file of the policy build with another condition", touch("cmd/mashctl/policy_unix.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/policy_unix.go" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
-			"+ " + quick,
-			"+ " + quickTag,
-		}},
-		{"a test file both builds compile beside a policy-tagged file", touch("cmd/mashctl/policy.go", "cmd/mashctl/endpoint_test.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go and 1 more" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
-			"cmd/mashctl, also TestConformance TestEndpointAdd: in a changed test file",
-			"cmd/mashctl, policy tag, also TestConformance TestEndpointAdd: in a changed test file",
-			"+ " + quick,
-			"+ " + plainCmd + "-run ^(TestConformance|TestEndpointAdd)$ ./cmd/mashctl",
-			"+ " + quickTag,
-			"+ " + tagCmd + "-run ^(TestConformance|TestEndpointAdd)$ ./cmd/mashctl",
-		}},
-		{"a deleted policy-tagged file", map[string]string{"cmd/mashctl/policy.go": ""}, "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/policy.go" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
-			"+ " + quick,
-			"+ " + quickTag,
-		}},
-		{"a file the policy build leaves out", touch("cmd/mashctl/policy_off.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/policy_off.go" + without,
-			"+ " + quick,
-		}},
-		{"a policy-tagged test file", touch("cmd/mashctl/policy_test.go"), "", []string{
-			"cmd/mashctl: changed: cmd/mashctl/policy_test.go" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
-			"cmd/mashctl, policy tag, also TestEndpointPolicy: in a changed test file",
-			"+ " + quick,
-			"+ " + quickTag,
-			"+ " + tagCmd + "-run ^(TestEndpointPolicy)$ ./cmd/mashctl",
-		}},
-		{"internal/features", touch("internal/features/features.go"), "", []string{
-			"cmd/mashctl: imports internal/policycheck" + without,
-			"cmd/mashctl, policy tag: the change touches the policy build" + without,
+		{"internal/features", touch("internal/features/features.go"), []string{
 			"internal/features: changed: internal/features/features.go",
 			"internal/features, policy tag: the change touches the policy build",
-			"internal/policycheck: imports internal/features",
+			"+ " + plainCmd + "./internal/features",
+			"+ " + tagCmd + "./internal/features",
+		}},
+		{"internal/policycheck", touch("internal/policycheck/check.go"), []string{
+			"internal/policycheck: changed: internal/policycheck/check.go",
 			"internal/policycheck, policy tag: the change touches the policy build",
-			"+ " + plainCmd + "./internal/features ./internal/policycheck",
-			"+ " + quick,
-			"+ " + quickTag,
-			"+ " + tagCmd + "./internal/features ./internal/policycheck",
+			"+ " + plainCmd + "./internal/policycheck",
+			"+ " + tagCmd + "./internal/policycheck",
 		}},
 
-		{"a path in a literal", touch("docs/named.md"), "", []string{
+		{"a path in a literal", touch("docs/named.md"), []string{
 			"internal/names: its tests name docs/named.md", "+ " + plainCmd + "./internal/names",
 		}},
-		{"a path in the middle of a literal", touch("docs/prose.md"), "", []string{
+		{"a path in the middle of a literal", touch("docs/prose.md"), []string{
 			"internal/names: its tests name docs/prose.md", "+ " + plainCmd + "./internal/names",
 		}},
-		{"a joined path", touch("contracts/joined.md"), "", []string{
+		{"a joined path", touch("contracts/joined.md"), []string{
 			"internal/names: its tests name contracts/joined.md", "+ " + plainCmd + "./internal/names",
 		}},
-		{"a pattern", touch("docs/reference/mash-send.md"), "", []string{
+		{"a pattern", touch("docs/reference/mash-send.md"), []string{
 			"internal/names: its tests name docs/reference/mash-send.md", "+ " + plainCmd + "./internal/names",
 		}},
-		{"a folder", touch("spec/mash.json"), "", []string{
+		{"a folder", touch("spec/mash.json"), []string{
 			"internal/specdir: its tests name spec/mash.json", "+ " + plainCmd + "./internal/specdir",
 		}},
-		{"a path beside the test", touch("scripts/tool/words.txt"), "", []string{
+		{"a path beside the test", touch("scripts/tool/words.txt"), []string{
 			"scripts/tool: its tests name scripts/tool/words.txt", "+ " + plainCmd + "./scripts/tool",
 		}},
-		{"paths a shell test names", touch("skills/setup/SKILL.md", "plugin/hooks.json"), "", []string{
+		{"paths a shell test names", touch("skills/setup/SKILL.md", "plugin/hooks.json"), []string{
 			"internal/names: its tests name plugin/hooks.json", "+ " + plainCmd + "./internal/names",
 		}},
 		{"paths no test names", touch("docs/unnamed.md", "docs/e2e-only.md", "docs/evidence/run/main.txt", "scripts/unnamed.sh", "plugin/other.json",
-			"changelog.d/1.fixed.md", "ci/signers", ".claude-plugin/marketplace.json", "NOTES.md", "internal/low/README.md"), "", []string{
+			"changelog.d/1.fixed.md", "ci/signers", ".claude-plugin/marketplace.json", "NOTES.md", "internal/low/README.md"), []string{
 			".claude-plugin/marketplace.json: no test names it",
 			"NOTES.md: no test names it",
 			"changelog.d/1.fixed.md: no test names it",
@@ -373,83 +334,13 @@ func TestChoose(t *testing.T) {
 			"internal/low/README.md: no test names it",
 			"plugin/other.json: no test names it",
 			"scripts/unnamed.sh: no test names it",
-			"no package to test",
+			"no test to run",
 		}},
-		{"code and documentation", merge(touch("internal/alone/alone.go"), touch("spec/mash.json", "NOTES.md")), "", []string{
+		{"code and documentation", merge(touch("internal/alone/alone.go"), touch("spec/mash.json", "NOTES.md")), []string{
 			"NOTES.md: no test names it",
-			"cmd/mash: imports internal/alone",
 			"internal/alone: changed: internal/alone/alone.go",
 			"internal/specdir: its tests name spec/mash.json",
-			"+ " + plainCmd + "./cmd/mash ./internal/alone ./internal/specdir",
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			base := change(t, c.files)
-			var out, errs bytes.Buffer
-			code := run([]string{"-n", base}, &out, &errs)
-			want, wantCode := strings.Join(c.lines, "\n")+"\n", 0
-			if c.full != "" {
-				want, wantCode = "the full suite: "+c.full+"\n", 3
-			}
-			if out.String() != want || code != wantCode || errs.Len() != 0 {
-				t.Errorf("exit %d, want %d\n%s\nwant\n%s\nstderr %s", code, wantCode, &out, want, &errs)
-			}
-		})
-	}
-}
-
-// A Go file under cmd/, internal/ or scripts/ that is no test runs the tests that read the whole tree, but for those of a package
-// that is chosen anyway.
-func TestChooseTreeTests(t *testing.T) {
-	setTreeTests(t, []treeTest{{"internal/low", "TestLow"}, {"internal/low", "TestMore"}, {"internal/names", "TestNames"}, {"internal/gone", "TestGone"}})
-	both := []string{
-		"internal/low, TestLow: reads the whole tree",
-		"internal/low, TestMore: reads the whole tree",
-		"internal/names, TestNames: reads the whole tree",
-	}
-	bothCmd := "+ " + plainCmd + "-run ^(TestLow|TestMore|TestNames)$ ./internal/low ./internal/names"
-	alone := []string{"cmd/mash: imports internal/alone", "internal/alone: changed: internal/alone/alone.go"}
-	aloneCmd := "+ " + plainCmd + "./cmd/mash ./internal/alone"
-	for _, c := range []struct {
-		name  string
-		files map[string]string
-		lines []string
-	}{
-		{"a changed file", touch("internal/alone/alone.go"), slices.Concat(alone, both, []string{aloneCmd, bothCmd})},
-		{"an added file", map[string]string{"internal/alone/more.go": "package alone\n"}, slices.Concat(
-			[]string{"cmd/mash: imports internal/alone", "internal/alone: changed: internal/alone/more.go"}, both, []string{aloneCmd, bothCmd})},
-		{"a deleted file", map[string]string{"cmd/mashctl/unix.go": ""}, slices.Concat(
-			[]string{"cmd/mashctl: changed: cmd/mashctl/unix.go" + without}, both, []string{"+ " + quick, bothCmd})},
-		{"a renamed file", map[string]string{"internal/alone/alone.go": "", "internal/alone/new.go": module["internal/alone/alone.go"]}, slices.Concat(
-			[]string{"cmd/mash: imports internal/alone", "internal/alone: changed: internal/alone/alone.go and 1 more"}, both, []string{aloneCmd, bothCmd})},
-		{"a package that is chosen", touch("internal/low/low.go"), []string{
-			"internal/bytest: its tests import internal/mid",
-			"internal/low: changed: internal/low/low.go",
-			"internal/mid: imports internal/low",
-			"internal/top: imports internal/mid",
-			"internal/names, TestNames: reads the whole tree",
-			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
-			"+ " + plainCmd + "-run ^(TestNames)$ ./internal/names",
-		}},
-		{"a test file", touch("cmd/mashctl/strict_test.go"), []string{
-			"cmd/mashctl: changed: cmd/mashctl/strict_test.go" + without,
-			"cmd/mashctl, also TestStrictSpec: in a changed test file",
-			"+ " + quick,
-			"+ " + plainCmd + "-run ^(TestStrictSpec)$ ./cmd/mashctl",
-		}},
-		{"a file under scripts", touch("scripts/built/main.go"), slices.Concat(
-			[]string{"internal/builds: its tests name scripts/built", "scripts/built: changed: scripts/built/main.go"}, both,
-			[]string{"+ " + plainCmd + "./internal/builds ./scripts/built", bothCmd})},
-		{"a test file under scripts", touch("scripts/built/main_test.go"), []string{
-			"scripts/built: changed: scripts/built/main_test.go",
-			"+ " + plainCmd + "./scripts/built",
-		}},
-		{"a data file", touch("internal/low/testdata/a.golden"), []string{
-			"internal/bytest: its tests import internal/mid",
-			"internal/low: changed: internal/low/testdata/a.golden",
-			"internal/mid: imports internal/low",
-			"internal/top: imports internal/mid",
-			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
+			"+ " + plainCmd + "./internal/alone ./internal/specdir",
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -463,30 +354,12 @@ func TestChooseTreeTests(t *testing.T) {
 	}
 }
 
-// Each of treeTests is a test of its package that the plain build compiles: after a rename, -run would match nothing and pass.
-func TestTreeTestsExist(t *testing.T) {
-	for _, tt := range treeTests {
-		files, err := filepath.Glob("../../" + tt.pkg + "/*_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		decl := regexp.MustCompile(`(?m)^func ` + tt.test + `\(t \*testing\.T\)`)
-		if !slices.ContainsFunc(files, func(f string) bool {
-			b, err := os.ReadFile(f)
-			ok, merr := build.Default.MatchFile(filepath.Dir(f), filepath.Base(f))
-			return err == nil && merr == nil && ok && decl.Match(b)
-		}) {
-			t.Errorf("no test %s in %s", tt.test, tt.pkg)
-		}
-	}
-}
-
-// What cannot be worked out is the full suite, not a pass.
-func TestRunDoubtIsTheFullSuite(t *testing.T) {
+// What cannot be worked out fails, and says why.
+func TestRunFailedChoice(t *testing.T) {
 	change(t, map[string]string{"internal/top/top.go": "package top\n\nimport _ \"example.com/m/internal/none\"\n"})
 	for name, base := range map[string]string{"an unknown base": "0123456789012345678901234567890123456789", "a module that does not load": "HEAD^"} {
 		var out, errs bytes.Buffer
-		if code := run([]string{"-n", base}, &out, &errs); code != 3 || !strings.HasPrefix(out.String(), "the full suite: ") {
+		if code := run([]string{"-n", base}, &out, &errs); code != 1 || !strings.HasPrefix(errs.String(), "ci-test-changed: cannot choose the tests: ") {
 			t.Errorf("%s: exit %d: %s%s", name, code, &out, &errs)
 		}
 	}
@@ -496,78 +369,40 @@ func TestRunDoubtIsTheFullSuite(t *testing.T) {
 	}
 }
 
-// Without -n the tests run: exit 0 when they pass, 1 when one fails, and a failure does not keep the later commands from running.
+// Without -n the tests run: exit 0 when they pass, 1 when one fails, and a failure does not keep the later commands from
+// running. In a long package a test of a file that did not change does not run.
 func TestRunTests(t *testing.T) {
-	// The command runs ci-test-parts of the checkout: the fixture gets this repository's, and mashctl enough quick tests.
-	src, err := os.ReadFile("../ci-test-parts/main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	install := func() {
-		t.Helper()
-		for f, body := range map[string]string{
-			"scripts/ci-test-parts/main.go": string(src),
-			"cmd/mashctl/more_test.go":      "package main\n\nimport \"testing\"\n\nfunc TestE(t *testing.T) {}\nfunc TestF(t *testing.T) {}\nfunc TestG(t *testing.T) {}\n",
-		} {
-			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	here, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	setTreeTests(t, nil)
-	base := change(t, touch("internal/low/low.go", "cmd/mashctl/main.go", "internal/endpoint/endpoint.go"))
-	install()
+	base := change(t, touch("internal/low/low.go", "cmd/mashctl/endpoint_test.go"))
+	if err := os.WriteFile("cmd/mashctl/broken_test.go", []byte("package main\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { t.Fatal(\"ran\") }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var out, errs bytes.Buffer
 	code := run([]string{base}, &out, &errs)
-	for _, want := range []string{"ok  \texample.com/m/internal/low", "ok  \texample.com/m/internal/endpoint (part 4 of 4, 1 tests)", "ok  \texample.com/m/cmd/mashctl (part 4 of 4, 1 tests)"} {
+	for _, want := range []string{"ok  \texample.com/m/internal/low", "ok  \texample.com/m/cmd/mashctl"} {
 		if code != 0 || !strings.Contains(out.String(), want) {
 			t.Fatalf("exit %d, want %q: %s%s", code, want, &out, &errs)
 		}
 	}
 	t.Chdir(here)
-	broken := touch("cmd/mashctl/main.go")
+	broken := touch("cmd/mashctl/endpoint_test.go")
 	broken["internal/low/low.go"] = "package low\n\nconst X = 2\n"
 	base = change(t, broken)
-	install()
 	out.Reset()
 	if code := run([]string{base}, &out, &errs); code != 1 || !strings.Contains(out.String(), "--- FAIL: TestLow") || !strings.Contains(out.String(), "ok  \texample.com/m/cmd/mashctl") {
 		t.Fatalf("exit %d: %s%s", code, &out, &errs)
 	}
 }
 
-// CI builds main.go alone, from the base revision: a second file or an import from outside the standard library would break the
-// job on every later pull request, not on the one that adds it.
-func TestTheCommandIsOneFile(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil || !slices.Equal(files, []string{"main.go", "main_test.go"}) {
-		t.Errorf("files %v, %v", files, err)
-	}
-	out, err := exec.Command("go", "list", "-f", "{{join .Imports \" \"}}", ".").CombinedOutput()
-	if err != nil || strings.Contains(string(out), ".") {
-		t.Errorf("imports %s, %v", out, err)
-	}
-}
-
-// The package at the module root is one folder like any other: its sources are read by the tree tests, and its test
-// data is part of it.
+// The package at the module root is one folder like any other: its test data is part of it.
 func TestRootPackagePaths(t *testing.T) {
-	for p, want := range map[string]bool{"mash.go": true, "example/main.go": true, "mash_test.go": false, "docs/x.go": false} {
-		if got := treeSource(p); got != want {
-			t.Errorf("treeSource(%q) = %v", p, got)
-		}
-	}
 	pkgs := map[string]*pkg{".": {}}
 	for _, p := range []string{"mash.go", "testdata/api.txt", "testdata/x.go", "testdata/x.md"} {
-		owners, _, ok := classify(p, pkgs)
-		if !ok || len(owners) != 1 || owners[0] != "." {
-			t.Errorf("classify(%q) = %q, %v", p, owners, ok)
+		if owners, _ := classify(p, pkgs); len(owners) != 1 || owners[0] != "." {
+			t.Errorf("classify(%q) = %q", p, owners)
 		}
 	}
 }
