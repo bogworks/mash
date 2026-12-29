@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -13,10 +14,13 @@ import (
 // level on the changes job's code output; no workflow-level paths filter exists, because a required check that never
 // reports stalls the merge queue. scripts/ci-changes is the classifier; docs/branch-protection.md states the rule.
 
-// heavyIf is the job-level condition of every heavy job in ci.yml that gates (test, test-policy, reproducible): skipped when
+// heavyIf is the job-level condition of the heavy jobs in ci.yml that gate (test-part, test, reproducible): skipped when
 // changes answered code=false and on an ordinary pull request push (ADR 0273), run when changes failed (an empty output), and
 // never run after a cancellation. It runs on a queue draft and on a push.
 const heavyIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
+
+// policyIf is heavyIf for test-policy, which is also skipped when changes said policy=false.
+const policyIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.policy != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
 
 // Every workflow may filter by branch or tag, but none by path: the checks pr-check, adr-lint, label-reset, test (linux),
 // reproducible, lint, govulncheck and codeql all come from these files, and a check a path filter keeps from running never
@@ -41,7 +45,7 @@ func TestDocsOnly_noWorkflowLevelPathFilter(t *testing.T) {
 // Each heavy job needs changes and is skipped by the changes output; every cheap or required job is not.
 func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 	heavy := map[string][]string{
-		"ci.yml":       {"test", "test-policy", "test-changed", "reproducible", "conformance"},
+		"ci.yml":       {"test-part", "test", "test-policy", "test-changed", "reproducible", "conformance"},
 		"lint.yml":     {"lint"},
 		"security.yml": {"govulncheck", "codeql"},
 	}
@@ -66,9 +70,9 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 			}
 		}
 	}
-	for _, jn := range []string{"test", "test-policy", "reproducible"} {
-		if got := load(t, "ci.yml").Jobs[jn].If; got != heavyIf {
-			t.Errorf("ci.yml/%s if = %q, want %q", jn, got, heavyIf)
+	for jn, want := range map[string]string{"test-part": heavyIf, "test": heavyIf, "test-policy": policyIf, "reproducible": heavyIf} {
+		if got := load(t, "ci.yml").Jobs[jn].If; got != want {
+			t.Errorf("ci.yml/%s if = %q, want %q", jn, got, want)
 		}
 	}
 	// The macOS and eph legs never run per change; they live in release.yml (tag) and nightly.yml (schedule on main).
@@ -112,11 +116,15 @@ func TestDocsOnly_everyChangesJobRunsTheSharedClassifier(t *testing.T) {
 		if j.Outputs["code"] != "${{ steps.diff.outputs.code }}" {
 			t.Errorf("%s changes outputs %v", f, j.Outputs)
 		}
-		var run, ref, event, prHead string
+		var run, ref, event, prHead, baseRef string
 		for _, st := range j.Steps {
 			if st.ID == "diff" {
-				run, ref, event, prHead = st.Run, st.Env["HEAD_REF"], st.Env["EVENT"], st.Env["PR_HEAD"]
+				run, ref, event, prHead, baseRef = st.Run, st.Env["HEAD_REF"], st.Env["EVENT"], st.Env["PR_HEAD"], st.Env["BASE_REF"]
 			}
+		}
+		// Only ci.yml has a job that reads the policy answer.
+		if f == "ci.yml" && (j.Outputs["policy"] != "${{ steps.diff.outputs.policy }}" || baseRef != "${{ github.base_ref }}") {
+			t.Errorf("ci.yml changes: outputs %v, BASE_REF %q", j.Outputs, baseRef)
 		}
 		for _, want := range []string{"git diff --no-renames --name-only", "bash scripts/ci-changes", `>> "$GITHUB_OUTPUT"`, "set -euo pipefail", `git show "$BASE:scripts/ci-changes"`, `.github/`} {
 			if !strings.Contains(run, want) {
@@ -134,12 +142,41 @@ func TestDocsOnly_everyChangesJobRunsTheSharedClassifier(t *testing.T) {
 	}
 }
 
-// ciChanges runs scripts/ci-changes as the workflows do: paths on stdin, EVENT and HEAD_REF in the environment.
+// ciChanges runs scripts/ci-changes as the workflows do, for a pull request into main: paths on stdin, EVENT, HEAD_REF and
+// BASE_REF in the environment. It returns both lines.
 func ciChanges(t *testing.T, event, headRef string, files ...string) string {
 	t.Helper()
-	cmd := exec.Command("bash", "scripts/ci-changes")
-	cmd.Dir = "../.."
-	cmd.Env = append(os.Environ(), "EVENT="+event, "HEAD_REF="+headRef)
+	return ciChangesInto(t, "main", event, headRef, files...)
+}
+
+func ciChangesInto(t *testing.T, baseRef, event, headRef string, files ...string) string {
+	t.Helper()
+	script, err := filepath.Abs("../../scripts/ci-changes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	commitTaggedVersion(t, dir)
+	return ciChangesIn(t, dir, script, baseRef, event, headRef, files...)
+}
+
+// commitTaggedVersion commits a plugin.json whose version has its release tag, as on main between a tag and the next
+// release preparation.
+func commitTaggedVersion(t *testing.T, dir string) {
+	t.Helper()
+	writeRepoFile(t, dir, "plugin/.claude-plugin/plugin.json", "{\n  \"name\": \"mash\",\n  \"version\": \"1.2.3\",\n}\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "version")
+	git(t, dir, "tag", "v1.2.3")
+}
+
+// ciChangesIn runs the classifier in the checkout dir.
+func ciChangesIn(t *testing.T, dir, script, baseRef, event, headRef string, files ...string) string {
+	t.Helper()
+	cmd := exec.Command("bash", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "EVENT="+event, "HEAD_REF="+headRef, "BASE_REF="+baseRef)
 	cmd.Stdin = strings.NewReader(strings.Join(files, "\n") + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -239,9 +276,112 @@ func TestDocsOnly_classifier(t *testing.T) {
 		{"a manifest in a plugin directory stays code", pr, "f/x", []string{"plugin/.claude-plugin/plugin.json"}, "true"},
 		{"a template outside docs stays code", pr, "f/x", []string{"briefings/a.tmpl"}, "true"},
 	} {
-		if got := ciChanges(t, c.event, c.ref, c.files...); got != "code="+c.code {
+		if got, _, _ := strings.Cut(ciChanges(t, c.event, c.ref, c.files...), "\n"); got != "code="+c.code {
 			t.Errorf("%s: %s, want code=%s", c.name, got, c.code)
 		}
+	}
+}
+
+func TestDocsOnly_classifierPolicy(t *testing.T) {
+	const pr = "pull_request"
+	for _, c := range []struct {
+		name, base, event string
+		files             []string
+		policy            string
+	}{
+		{"other code", "main", pr, []string{"cmd/mash/cli.go", "internal/x.go"}, "false"},
+		{"other code on a push", "", "push", []string{"internal/x.go"}, "false"},
+		{"documentation", "main", pr, []string{"docs/a.md"}, "false"},
+		{"documentation with policy in its path", "main", pr, []string{"docs/policy.md", "internal/policy/README.md", "internal/features/a.md"}, "false"},
+		{"a policy package", "main", pr, []string{"docs/a.md", "internal/policy/engine/x.go"}, "true"},
+		{"a policy file of mashctl", "main", pr, []string{"cmd/mashctl/policy_show.go"}, "true"},
+		{"internal/policycheck", "main", pr, []string{"internal/policycheck/check.go"}, "true"},
+		{"internal/features", "main", pr, []string{"internal/features/features.go"}, "true"},
+		{"internal/listset", "main", pr, []string{"internal/listset/listset.go"}, "true"},
+		{"the endpoint generation", "main", pr, []string{"cmd/mashctl/endpoint_generation_off.go"}, "true"},
+		{"go.mod", "main", pr, []string{"go.mod"}, "true"},
+		{"go.sum", "main", "push", []string{"go.sum"}, "true"},
+		{"a quoted path (git escapes it)", "main", pr, []string{`"internal/features/\303\251.go"`}, "true"},
+		{"other code into a release line", "release/0.6", pr, []string{"internal/x.go"}, "true"},
+		{"documentation into a release line", "release/0.6", pr, []string{"docs/a.md"}, "true"},
+		{"no paths", "main", pr, nil, "true"},
+		{"a merge group", "", "merge_group", []string{"internal/x.go"}, "true"},
+		{"a schedule", "", "schedule", []string{"internal/x.go"}, "true"},
+	} {
+		_, got, _ := strings.Cut(ciChangesInto(t, c.base, c.event, "f/x", c.files...), "\n")
+		if got != "policy="+c.policy {
+			t.Errorf("%s: %q, want policy=%s", c.name, got, c.policy)
+		}
+	}
+}
+
+// From a release preparation to its tag every code change gets the policy run, whatever it touches: the candidate may be any of
+// them. The real manifest's version line is read, too.
+func TestDocsOnly_classifierPolicyUntilTheVersionIsTagged(t *testing.T) {
+	script, err := filepath.Abs("../../scripts/ci-changes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile("../../plugin/.claude-plugin/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`"version": "([^"]+)"`).FindSubmatch(manifest)
+	if m == nil {
+		t.Fatal("plugin.json has no version")
+	}
+	version, _, _ := strings.Cut(string(m[1]), "-pin.")
+	with := func(v string) string { return strings.Replace(string(manifest), string(m[1]), v, 1) }
+	for _, c := range []struct {
+		name, manifest, tag, file, want string
+	}{
+		{"tagged", with(version), "v" + version, "internal/x.go", "code=true\npolicy=false"},
+		{"pinned after its tag", with(version + "-pin.2"), "v" + version, "internal/x.go", "code=true\npolicy=false"},
+		{"prepared, not tagged", with("9.8.7"), "v" + version, "internal/x.go", "code=true\npolicy=true"},
+		{"a longer version's tag", with("9.8.7"), "v9.8.70", "internal/x.go", "code=true\npolicy=true"},
+		{"documentation, not tagged", with("9.8.7"), "v" + version, "docs/a.md", "code=false\npolicy=false"},
+		{"no version", "{}\n", "v" + version, "internal/x.go", "code=true\npolicy=true"},
+		{"no manifest", "", "v" + version, "internal/x.go", "code=true\npolicy=true"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git(t, dir, "init", "-q")
+			writeRepoFile(t, dir, "README.txt", "x\n")
+			if c.manifest != "" {
+				writeRepoFile(t, dir, "plugin/.claude-plugin/plugin.json", c.manifest)
+			}
+			git(t, dir, "add", "-A")
+			git(t, dir, "commit", "-q", "-m", "base")
+			git(t, dir, "tag", c.tag)
+			if got := ciChangesIn(t, dir, script, "main", "pull_request", "f/x", c.file); got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Every file whose build constraint names the policy tag is policy code by the classifier, so a new one cannot slip past.
+func TestDocsOnly_policyTaggedFilesArePolicyCode(t *testing.T) {
+	constraint := regexp.MustCompile(`(?m)^//go:build .*\bpolicy\b`)
+	n := 0
+	for _, f := range strings.Split(git(t, "../..", "ls-files", "-z", "--", "*.go"), "\x00") {
+		if f == "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("../..", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !constraint.Match(b) {
+			continue
+		}
+		n++
+		if got := ciChanges(t, "pull_request", "f/x", f); got != "code=true\npolicy=true" {
+			t.Errorf("%s: %q, want policy code", f, got)
+		}
+	}
+	if n == 0 {
+		t.Error("no tracked .go file names the policy tag: the guard checks nothing")
 	}
 }
 
@@ -315,22 +455,25 @@ func TestDocsOnly_diffStepHardening(t *testing.T) {
 		changes    []change
 		want       string
 	}{
-		{"docs only", "pull_request", true, []change{{"docs/a.md", "x\n"}}, "code=false"},
+		{"docs only", "pull_request", true, []change{{"docs/a.md", "x\n"}}, "code=false\npolicy=false"},
 		{"rewritten classifier plus Go", "pull_request", true, []change{{"scripts/ci-changes", rewritten}, {"internal/x.go", "package x\n"}}, "code=true"},
 		{"rewritten classifier plus docs", "pull_request", true, []change{{"scripts/ci-changes", rewritten}, {"docs/a.md", "x\n"}}, "code=true"},
 		{"workflow change", "pull_request", true, []change{{".github/workflows/x.yml", "on: push\n"}}, "code=true"},
 		{"workflow change beside docs", "pull_request", true, []change{{".github/workflows/x.yml", "on: push\n"}, {"docs/a.md", "x\n"}}, "code=true"},
 		{"base without the classifier", "pull_request", false, []change{{"docs/a.md", "x\n"}}, "code=true"},
-		{"push, docs only", "push", true, []change{{"docs/a.md", "x\n"}}, "code=false"},
+		{"push, docs only", "push", true, []change{{"docs/a.md", "x\n"}}, "code=false\npolicy=false"},
 		{"push rewriting the classifier", "push", true, []change{{"scripts/ci-changes", rewritten}, {"docs/a.md", "x\n"}}, "code=true"},
 		{"push touching a workflow", "push", true, []change{{".github/workflows/x.yml", "on: push\n"}, {"docs/a.md", "x\n"}}, "code=true"},
-		{"push with code", "push", true, []change{{"internal/x.go", "package x\n"}, {"docs/a.md", "x\n"}}, "code=true"},
+		{"push with code", "push", true, []change{{"internal/x.go", "package x\n"}, {"docs/a.md", "x\n"}}, "code=true\npolicy=false"},
+		{"push with policy code", "push", true, []change{{"internal/listset/x.go", "package x\n"}}, "code=true\npolicy=true"},
+		{"code", "pull_request", true, []change{{"internal/x.go", "package x\n"}}, "code=true\npolicy=false"},
 		{"push whose previous head is not in the checkout", "push-nobefore", true, []change{{"docs/a.md", "x\n"}}, "code=true"},
 	} {
 		for wf, script := range diffStepScripts(t) {
 			t.Run(c.name+"/"+wf, func(t *testing.T) {
 				dir := t.TempDir()
 				git(t, dir, "init", "-q")
+				commitTaggedVersion(t, dir)
 				writeRepoFile(t, dir, "README.txt", "base\n")
 				if c.baseHasCls {
 					writeRepoFile(t, dir, "scripts/ci-changes", string(real))
@@ -366,7 +509,7 @@ func runDiffStep(t *testing.T, dir, script, event, prHead, before string) string
 	outFile := filepath.Join(t.TempDir(), "output")
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "EVENT="+event, "PR_HEAD="+prHead, "BEFORE="+before, "HEAD_REF=x", "REPO=", "GITHUB_OUTPUT="+outFile, "RUNNER_TEMP="+t.TempDir())
+	cmd.Env = append(os.Environ(), "EVENT="+event, "PR_HEAD="+prHead, "BEFORE="+before, "HEAD_REF=x", "BASE_REF=main", "REPO=", "GITHUB_OUTPUT="+outFile, "RUNNER_TEMP="+t.TempDir())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -390,10 +533,10 @@ func TestDocsOnly_pullRequestBehindAMovedMain(t *testing.T) {
 		after func(t *testing.T, dir, head string) string
 		want  string
 	}{
-		{"docs, main moved by code", "docs/a.md", false, nil, "code=false"},
-		{"docs with main merged into the branch", "docs/a.md", true, nil, "code=false"},
-		{"code, main moved by code", "internal/x.go", false, nil, "code=true"},
-		{"code with main merged into the branch", "internal/x.go", true, nil, "code=true"},
+		{"docs, main moved by code", "docs/a.md", false, nil, "code=false\npolicy=false"},
+		{"docs with main merged into the branch", "docs/a.md", true, nil, "code=false\npolicy=false"},
+		{"code, main moved by code", "internal/x.go", false, nil, "code=true\npolicy=false"},
+		{"code with main merged into the branch", "internal/x.go", true, nil, "code=true\npolicy=false"},
 		{"workflow with main merged into the branch", ".github/workflows/x.yml", true, nil, "code=true"},
 		{"docs, HEAD is the head itself and no merge", "docs/a.md", false, func(t *testing.T, dir, head string) string {
 			git(t, dir, "checkout", "-q", "--detach", head)
@@ -434,6 +577,7 @@ func TestDocsOnly_pullRequestBehindAMovedMain(t *testing.T) {
 					git(t, dir, "commit", "-q", "-m", path)
 				}
 				git(t, dir, "init", "-q", "-b", "main")
+				commitTaggedVersion(t, dir)
 				commit("scripts/ci-changes", string(real))
 				git(t, dir, "checkout", "-q", "-b", "pr")
 				commit(c.path, "the pull request\n")

@@ -789,7 +789,7 @@ func TestMergify_docsRegexAgreesWithTheClassifier(t *testing.T) {
 		}
 	}
 	for _, p := range paths {
-		classifierDocs := ciChanges(t, "pull_request", "f/x", p) == "code=false"
+		classifierDocs := strings.HasPrefix(ciChanges(t, "pull_request", "f/x", p), "code=false\n")
 		regexDocs := !codeRegexMatches(t, re, p)
 		if classifierDocs != regexDocs {
 			t.Errorf("%q: scripts/ci-changes docs-only=%v, the docs queue regex docs-only=%v", p, classifierDocs, regexDocs)

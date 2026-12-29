@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# ci-changes: does this change need the full CI job set? Prints "code=true" or "code=false" on stdout (the changes
-# jobs of ci.yml, lint.yml and security.yml append it to $GITHUB_OUTPUT). The changed paths are read from stdin, one per
+# ci-changes: does this change need the full CI job set? Prints "code=true" or "code=false", then "policy=true" or
+# "policy=false", on stdout (the changes jobs of ci.yml, lint.yml and security.yml append both to $GITHUB_OUTPUT). The changed paths are read from stdin, one per
 # line, as `git diff --no-renames --name-only` prints them (a rename lists both paths).
 #
 # Environment:
 #   EVENT     the workflow's github.event_name
 #   HEAD_REF  the pull request's head ref (github.head_ref; empty on other events)
+#   BASE_REF  the pull request's base branch (github.base_ref; ci.yml sets it)
+#
+# policy=false (test (linux, policy) may be skipped) only when the paths are judged as below, BASE_REF does not start with
+# release/ and no changed path is policy code: a path with "policy" in it, internal/features/, internal/listset/,
+# cmd/mashctl/endpoint_generation*, go.mod or go.sum. A change to other code can break the policy build unseen until the
+# nightly run. Documentation is never policy code. A code change also needs a tag for the version in the checkout's
+# plugin/.claude-plugin/plugin.json (without -pin.N): from a release preparation to its tag there is none, so every
+# candidate gets its policy run. A version that cannot be read counts as untagged.
 #
 # code=false only for a pull request, a Mergify merge-queue draft or a push to main whose changed paths are nothing but
 # documentation: every path is under docs/ or is a *.md file.
@@ -35,19 +43,38 @@ is_docs() {
 	return 1
 }
 
+# is_policy succeeds for a changed path that is policy code. A path git quotes cannot be matched and counts as one.
+is_policy() {
+	if is_docs "$1"; then return 1; fi
+	case "$1" in
+	*policy* | internal/features/* | internal/listset/* | cmd/mashctl/endpoint_generation* | go.mod | go.sum | \"*) return 0 ;;
+	esac
+	return 1
+}
+
+# version_tagged succeeds when the version in the checkout's plugin.json has its release tag.
+version_tagged() {
+	local v
+	v="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' plugin/.claude-plugin/plugin.json 2>/dev/null || true)"
+	git rev-parse -q --verify "refs/tags/v${v%-pin.*}" >/dev/null 2>&1
+}
+
 files="$(cat)"
 code=true
+policy=true
 case "${EVENT:-}" in
 pull_request | push)
 	if [ -n "$files" ]; then
 		code=false
+		policy=false
 		while IFS= read -r f; do
-			if ! is_docs "$f"; then
-				code=true
-				break
-			fi
+			if ! is_docs "$f"; then code=true; fi
+			if is_policy "$f"; then policy=true; fi
 		done <<<"$files"
+		case "${BASE_REF:-}" in release/*) policy=true ;; esac
+		if [ "$code" = true ] && ! version_tagged; then policy=true; fi
 	fi
 	;;
 esac
 echo "code=$code"
+echo "policy=$policy"

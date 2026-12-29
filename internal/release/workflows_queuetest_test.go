@@ -35,12 +35,12 @@ func labelUses(v any, path, label string, out map[string]string) {
 	}
 }
 
-// On a queue draft test (linux) and test (linux, policy) run on [self-hosted, mash-queue-test], and off it on rh-linux as before. No
+// On a queue draft the halves of test (linux) and test (linux, policy) run on [self-hosted, mash-queue-test], and off it on rh-linux as before. No
 // other place in any workflow names the label, whatever form it takes: not another job, a matrix, a step or an env value.
 func TestQueueTestRunners_onlyTheTwoLinuxTestJobs(t *testing.T) {
 	const form = `${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue-test"]') || fromJSON('["self-hosted","rh-linux"]') }}`
 	want := map[string]string{
-		"ci.yml/jobs/test/runs-on":        form,
+		"ci.yml/jobs/test-part/runs-on":   form,
 		"ci.yml/jobs/test-policy/runs-on": form,
 	}
 	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
@@ -63,7 +63,7 @@ func TestQueueTestRunners_onlyTheTwoLinuxTestJobs(t *testing.T) {
 		t.Errorf("places that name %s:\n got %q\nwant %q", queueTestLabel, got, want)
 	}
 	jobs := load(t, "ci.yml").Jobs
-	for id, name := range map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)"} {
+	for id, name := range map[string]string{"test-part": "test (linux, part ${{ matrix.shard }} of 2)", "test-policy": "test (linux, policy)"} {
 		if jobs[id].Name != name {
 			t.Errorf("ci.yml job %s is named %q, want %q", id, jobs[id].Name, name)
 		}
@@ -77,8 +77,8 @@ func TestCITable_namesTheQueueTestRunners(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"On a queue draft `test (linux)` and `test (linux, policy)` run on the runners labelled `" + queueTestLabel + "`, and no other job does",
-		"When no runner carries `" + queueTestLabel + "`, both tests wait until one gets the label.",
+		"On a queue draft the two halves of `test (linux)` and `test (linux, policy)` run on the runners labelled `" + queueTestLabel + "`, and no other job does",
+		"When no runner carries `" + queueTestLabel + "`, these jobs wait until one gets the label.",
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("docs/ci-table.md does not say %q", want)

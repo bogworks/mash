@@ -2,8 +2,8 @@ name: ci
 # A push to main skips the heavy jobs when the paths it added are docs-only (scripts/ci-changes; the merge queue's fast-forward of
 # a docs-only batch is one): the release gate (internal/release CheckCIWalk) judges such a head by the newest commit below
 # it whose tests ran, provided every commit between is docs-only. Every job runs on a
-# self-hosted runner picked by literal labels: [self-hosted, rh-linux] or [self-hosted, rh-gate] (ADR 0079). The required jobs pick [self-hosted, mash-queue] instead on Mergify's own merge-queue draft: head branch `mergify/merge-queue/` by github.head_ref, head repository this repository, author mergify[bot], the same guard as adr-lint.yml because a PR author controls the branch name, ADR 0222; under the same guard test and test-policy pick [self-hosted, mash-queue-test], runners of their own, ADR 0278. The macOS leg runs in release.yml on tags, the eph pilot in nightly.yml; they never run per change, ADR 0160. A pull
-# request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, test-policy, test-changed, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
+# self-hosted runner picked by literal labels: [self-hosted, rh-linux] or [self-hosted, rh-gate] (ADR 0079). The required jobs pick [self-hosted, mash-queue] instead on Mergify's own merge-queue draft: head branch `mergify/merge-queue/` by github.head_ref, head repository this repository, author mergify[bot], the same guard as adr-lint.yml because a PR author controls the branch name, ADR 0222; under the same guard test-part and test-policy pick [self-hosted, mash-queue-test], runners of their own, ADR 0278. The macOS leg runs in release.yml on tags, the eph pilot in nightly.yml; they never run per change, ADR 0160. A pull
+# request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test-part, test, test-policy, test-changed, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
 on:
   push:
     branches: [main]
@@ -24,6 +24,7 @@ jobs:
   # touches only documentation (Markdown anywhere, anything under docs/) is docs-only (code=false). A Mergify merge-queue draft
   # is classified by its diff against main, which is the whole batch (docs-only only when every queued pull request is), and
   # a push by the paths it added. A merge group and a schedule always count as code. The heavy jobs skip on code=false at job level; the check names stay, a skipped job reports as skipped.
+  # It also says policy=false when no changed path is policy code, and then test-policy is skipped too.
   changes:
     timeout-minutes: 5
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
@@ -32,6 +33,7 @@ jobs:
       actions: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      policy: ${{ steps.diff.outputs.policy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +43,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -95,31 +98,18 @@ jobs:
           else
             bash scripts/ci-changes <<<"$files" >> "$GITHUB_OUTPUT"
           fi
-  test:
-    # The name is explicit and the job is not matrixed: the check name is exactly test (linux), a required check
-    # (release.RequiredChecks).
-    name: test (linux)
+  # The Linux suite without the policy tag, in two halves side by side (scripts/ci-test-parts -shard); test is its one verdict.
+  test-part:
+    name: test (linux, part ${{ matrix.shard }} of 2)
     needs: changes
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # A heavy job: skipped when changes says docs-only (code=false), and on an ordinary pull request push, where the full
     # suite waits for the queue's draft (ADR 0273). !cancelled() lets it run when changes itself failed (the output is then
     # empty, not false), so a broken classifier runs the work rather than skipping it; pr-check fails on a changes job that
     # did not succeed.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
-    timeout-minutes: 75
-    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue-test"]') || fromJSON('["self-hosted","rh-linux"]') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/go-test
-        with:
-          part: untagged
-          forbidden-words: ${{ vars.MASH_FORBIDDEN_WORDS }}
-  # The other part of the Linux suite: the packages built with the policy tag, vetted and tested. It runs beside test, on a
-  # runner of its own, and is required exactly as test is (release.RequiredChecks, pr-check; ADR 0270).
-  test-policy:
-    # Named explicitly and not matrixed, as test is: the check name is exactly test (linux, policy), a required check.
-    name: test (linux, policy)
-    needs: changes
-    # A heavy job, skipped as test is: on a docs-only change and on an ordinary pull request push.
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 45
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue-test"]') || fromJSON('["self-hosted","rh-linux"]') }}
@@ -127,64 +117,76 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/go-test
         with:
+          part: untagged
+          shard: ${{ matrix.shard }}/2
+          forbidden-words: ${{ vars.MASH_FORBIDDEN_WORDS }}
+  # The release gate, full-tier, pr-check and the release lines' queue read this one name; it is green only when both halves
+  # passed. The name is explicit and the job is not matrixed: a required check (release.RequiredChecks).
+  test:
+    name: test (linux)
+    needs: [changes, test-part]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
+    timeout-minutes: 5
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
+    steps:
+      - name: Both halves passed
+        env:
+          PARTS: ${{ needs.test-part.result }}
+        run: |
+          set -eu
+          [ "$PARTS" = success ] || { echo "test-part: $PARTS" >&2; exit 1; }
+  # The other part of the Linux suite: the packages built with the policy tag, vetted and tested. It runs beside test-part, on
+  # a runner of its own, and is required as test is (release.RequiredChecks, pr-check; ADR 0270).
+  test-policy:
+    # Named explicitly and not matrixed, as test is: the check name is exactly test (linux, policy), a required check.
+    name: test (linux, policy)
+    needs: changes
+    # A heavy job, skipped as test is, and when changes says no policy code changed (policy=false). The release gate refuses a
+    # commit on which it was skipped.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.policy != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
+    timeout-minutes: 45
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue-test"]') || fromJSON('["self-hosted","rh-linux"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/go-test
+        with:
           part: policy
-  # The tests an ordinary pull request push can break, run on the push (ADR 0274): the changed packages, what imports them, and
-  # the packages whose tests name a changed file, with the race detector. scripts/ci-test-changed chooses and states the rule. It is
-  # built from the base revision, not the pull request's (hardening, as in changes); a base without it, a doubt of its own, and a
-  # change to .github/, the module files or scripts/ci-test-changed itself run the full suite, both parts, through the go-test action.
-  # The check answers early and is no gate: the name is its own, never a required check's (release.RequiredChecks), and the
-  # queue's full run stays what a merge needs (full-tier).
+  # What an ordinary pull request push can break, checked on the push (ADR 0274): build and vet of the whole tree, then the tests
+  # scripts/ci-test-changed chooses, which states the rule. The tool comes from the checkout: the queue's full run is the gate, and
+  # this file comes from the pull request too. The check answers early and is no gate: the name is its own, never a required
+  # check's (release.RequiredChecks), and the queue's full run stays what a merge needs (full-tier).
   test-changed:
     name: test (changed)
     needs: changes
     # Ordinary pull request pushes with code only: a queue draft and main run the full suite instead.
     if: github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') && needs.changes.outputs.code != 'false'
-    timeout-minutes: 75
+    timeout-minutes: 30
     runs-on: [self-hosted, rh-linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The Go setup of the go-test action.
       - name: Go caches
-        run: if [ -f scripts/ci-go-caches ]; then scripts/ci-go-caches race; fi
+        run: if [ -f scripts/ci-go-caches ]; then scripts/ci-go-caches check; fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
       - name: Verify the module cache against go.sum
         run: go mod verify
-      - id: changed
-        name: Choose the packages and test them
+      - name: Build and vet, with the policy packages under their tag
+        run: |
+          set -euo pipefail
+          go build ./...
+          go vet ./...
+          go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+      - name: Choose the tests and run them
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           # As in the go-test action: the source scan in cmd/mash fails on any of these words.
           MASH_FORBIDDEN_WORDS: ${{ vars.MASH_FORBIDDEN_WORDS }}
-        run: |
-          set -euo pipefail
-          full() {
-            echo "the full suite: $1"
-            echo "full=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          tool="$RUNNER_TEMP/ci-test-changed"
-          mkdir -p "$tool"
-          git show "$BASE:scripts/ci-test-changed/main.go" > "$tool/main.go" || full "the base revision has no scripts/ci-test-changed"
-          go build -o "$tool/tool" "$tool/main.go" || full "the base revision's scripts/ci-test-changed does not build"
-          code=0
-          "$tool/tool" "$BASE" || code=$?
-          case "$code" in
-            0) ;;
-            1) echo "a test failed" >&2; exit 1 ;;
-            *) full "scripts/ci-test-changed did not choose (exit $code)" ;;
-          esac
-      - name: The full suite
-        if: ${{ steps.changed.outputs.full == 'true' }}
-        uses: ./.github/actions/go-test
-        with:
-          part: all
-          forbidden-words: ${{ vars.MASH_FORBIDDEN_WORDS }}
+        run: go run ./scripts/ci-test-changed "$BASE"
   # The macOS and eph legs never run per change: test (macos) runs on tagged releases only (release.yml) and test (linux, eph) nightly on main
   # (nightly.yml); neither runs per change. docs/ci-table.md is the one table, pinned by internal/release/ci_table_test.go.
   # The release gate (scripts/release-check, release.RequiredChecks) requires a check run named exactly "reproducible"
@@ -340,10 +342,10 @@ jobs:
           else
             echo "the base revision has no scripts/repofiles (the pull request that adds it): nothing to run it with"
           fi
-  # The queue's own required check (ADR 0273). A pull request push does not run the two test jobs or reproducible, and its
+  # The queue's own required check (ADR 0273). A pull request push does not run the test jobs or reproducible, and its
   # pr-check accepts that, yet Mergify can merge a pull request that is already on top of main from the front of an idle queue
   # on the push's own checks, without a draft. This job runs on a queue draft only and passes when the three succeeded there,
-  # or the change is docs-only; the default queue's merge_conditions require it, and a skipped job is not a success, so the
+  # or the change is docs-only (test-policy may also be skipped when changes said policy=false); the default queue's merge_conditions require it, and a skipped job is not a success, so the
   # checks of a push cannot satisfy it.
   full-tier:
     needs: [changes, test, test-policy, reproducible]
@@ -355,6 +357,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          POLICY_CODE: ${{ needs.changes.outputs.policy }}
           TEST: ${{ needs.test.result }}
           POLICY: ${{ needs.test-policy.result }}
           REPRO: ${{ needs.reproducible.result }}
@@ -369,11 +372,11 @@ jobs:
             exit 0
           fi
           [ "$TEST" = success ] || { echo "test: $TEST" >&2; exit 1; }
-          [ "$POLICY" = success ] || { echo "test-policy: $POLICY" >&2; exit 1; }
+          [ "$POLICY" = success ] || [ "$CODE/${POLICY_CODE:-}/$POLICY" = true/false/skipped ] || { echo "test-policy: $POLICY" >&2; exit 1; }
           [ "$REPRO" = success ] || { echo "reproducible: $REPRO" >&2; exit 1; }
   # The one check scripts/review-pr waits for before a Codex review: it passes only if every job above passed. A heavy job
   # (test, test-policy, reproducible) may be skipped only when changes succeeded and said code=false (a docs-only pull request), or,
-  # with code=true, on an ordinary pull request push (ADR 0273); test-changed is the other way round (ADR 0274): with code=true it
+  # with code=true, on an ordinary pull request push (ADR 0273), or for test-policy when changes said policy=false; test-changed is the other way round (ADR 0274): with code=true it
   # must succeed on an ordinary push and is skipped everywhere else. Any other skip, a failure and a cancellation all fail it.
   # always(), so a failed or skipped job still gives a verdict.
   pr-check:
@@ -386,6 +389,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          POLICY_CODE: ${{ needs.changes.outputs.policy }}
           TEST: ${{ needs.test.result }}
           POLICY: ${{ needs.test-policy.result }}
           REPRO: ${{ needs.reproducible.result }}
@@ -402,6 +406,8 @@ jobs:
           [ "$DOCS" = success ] || { echo "docs-lint: $DOCS" >&2; exit 1; }
           # A heavy job passed when it succeeded, or when it was skipped on a docs-only pull request (code=false).
           for job in test:"$TEST" test-policy:"$POLICY" reproducible:"$REPRO"; do
+            # test-policy is also rightly skipped when changes said that code changed, but no policy code.
+            if [ "$CODE/${POLICY_CODE:-}/$job" = true/false/test-policy:skipped ]; then continue; fi
             case "$CODE/${job#*:}" in
               */success | false/skipped) ;;
               # The heavy jobs run on a queue draft and a push, not on an ordinary pull request push: skipped there is a pass.

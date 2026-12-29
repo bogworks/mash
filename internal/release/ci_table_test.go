@@ -41,6 +41,7 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 	// Each condition this table knows is matched WHOLE (no substring: an extra `&& ...` must fail this test, not pass it).
 	const heavy = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
 	const notOnPlainPR = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
+	const notOnPlainPRPolicy = "${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.policy != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}" // test (linux, policy)
 	const prOnly = "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'"
 	const pushOnly = "github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') && needs.changes.outputs.code != 'false'" // test (changed): every push but a queue draft
 	const draftOnly = "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}"
@@ -51,7 +52,7 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 		base = map[string]bool{"pr": base["pr"]}
 	case cond == draftOnly:
 		base = map[string]bool{"draft": base["draft"]}
-	case cond == notOnPlainPR:
+	case cond == notOnPlainPR || cond == notOnPlainPRPolicy:
 		delete(base, "pr")
 	case file == "release.yml" && cond == "${{ github.event_name == 'push' }}":
 		delete(base, "main")
@@ -76,7 +77,7 @@ func TestCITable_matchesTheWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkName := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)", "test-changed": "test (changed)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)", "policy-e2e": "test (policy e2e)"}
+	checkName := map[string]string{"test": "test (linux)", "test-part": "test (linux, part N of 2)", "test-policy": "test (linux, policy)", "test-changed": "test (changed)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)", "policy-e2e": "test (policy e2e)"}
 	rows := 0
 	seen := map[string]bool{}
 	for _, ln := range strings.Split(string(b), "\n") {

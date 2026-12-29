@@ -172,7 +172,8 @@ func TestQueueDraftRuns_script(t *testing.T) {
 func TestQueueJobsUseQueueRunners(t *testing.T) {
 	want := map[string]string{
 		"ci.yml/changes":                gateLabels,
-		"ci.yml/test":                   linuxLabels,
+		"ci.yml/test":                   gateLabels,
+		"ci.yml/test-part":              linuxLabels,
 		"ci.yml/test-policy":            linuxLabels,
 		"ci.yml/reproducible":           linuxLabels,
 		"ci.yml/adr-numbers":            gateLabels,
