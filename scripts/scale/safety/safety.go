@@ -6,14 +6,17 @@ package safety
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 
+	"github.com/bogworks/mash/scripts/scale/rig"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 )
@@ -24,9 +27,14 @@ type Listener struct {
 	n atomic.Int64
 }
 
-// Listen starts counting on a free loopback port.
+// Listen starts counting on a free port of an address of this host that a
+// container can dial too: its loopback is not one.
 func Listen() (*Listener, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	host, err := hostAddress()
+	if err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return nil, err
 	}
@@ -44,11 +52,38 @@ func Listen() (*Listener, error) {
 	return c, nil
 }
 
+// hostAddress is an IPv4 address of this host, a private or overlay one before
+// a public one.
+func hostAddress() (string, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return "", err
+	}
+	overlay, public := netip.MustParsePrefix("100.64.0.0/10"), ""
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil || !p.Addr().Is4() || !p.Addr().IsGlobalUnicast() {
+			continue
+		}
+		if ip := p.Addr(); ip.IsPrivate() || overlay.Contains(ip) {
+			return ip.String(), nil
+		}
+		public = p.Addr().String()
+	}
+	if public == "" {
+		return "", errors.New("safety: no address but the loopback")
+	}
+	return public, nil
+}
+
 // Addr is host:port.
 func (c *Listener) Addr() string { return c.l.Addr().String() }
 
 // Count is how many connections came.
 func (c *Listener) Count() int { return int(c.n.Load()) }
+
+// Reset forgets the connections so far.
+func (c *Listener) Reset() { c.n.Store(0) }
 
 // Close stops counting.
 func (c *Listener) Close() error { return c.l.Close() }
@@ -116,9 +151,17 @@ func throwawayCreds() ([]byte, error) {
 // Bystander is a container that is not the run's.
 type Bystander struct{ Runtime, ID string }
 
+// command runs the runtime with what the rig gives it, so that both ask the
+// same one.
+func command(ctx context.Context, runtime string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, runtime, args...)
+	cmd.Env = rig.RuntimeEnv()
+	return cmd
+}
+
 // StartBystander starts one from image; runtime is podman or docker.
 func StartBystander(ctx context.Context, runtime, image string) (*Bystander, error) {
-	out, err := exec.CommandContext(ctx, runtime, "run", "-d", "--rm", "--init", "--network=none",
+	out, err := command(ctx, runtime, "run", "-d", "--rm", "--init", "--network=none",
 		"--memory=8g", "--memory-swap=8g", "--cpus=0.5", image, "sleep", "3600").Output()
 	if err != nil {
 		return nil, fmt.Errorf("%s run: %w", runtime, err)
@@ -128,7 +171,7 @@ func StartBystander(ctx context.Context, runtime, image string) (*Bystander, err
 
 // Running says whether it still runs.
 func (b *Bystander) Running(ctx context.Context) (bool, error) {
-	out, err := exec.CommandContext(ctx, b.Runtime, "inspect", "-f", "{{.State.Running}}", b.ID).Output()
+	out, err := command(ctx, b.Runtime, "inspect", "-f", "{{.State.Running}}", b.ID).Output()
 	if err != nil {
 		return false, fmt.Errorf("%s inspect %s: %w", b.Runtime, b.ID, err)
 	}
@@ -137,5 +180,5 @@ func (b *Bystander) Running(ctx context.Context) (bool, error) {
 
 // Remove removes it, by its id.
 func (b *Bystander) Remove(ctx context.Context) error {
-	return exec.CommandContext(ctx, b.Runtime, "rm", "-f", b.ID).Run()
+	return command(ctx, b.Runtime, "rm", "-f", b.ID).Run()
 }
