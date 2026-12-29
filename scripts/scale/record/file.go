@@ -17,7 +17,7 @@ const SchemaVersion = 1
 // Status is the outcome of one check.
 type Status string
 
-// The statuses. A check that ran and could not be made is a Fail; NotRun is a check the run never got to.
+// The statuses. NotRun is a check the run never got to, or one that ran and could not be made.
 const (
 	Pass   Status = "PASS"
 	Fail   Status = "FAIL"
