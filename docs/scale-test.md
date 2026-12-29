@@ -44,7 +44,7 @@ result. To stop it early, press Ctrl-C once and wait until it says that the cont
 |---|---|---|
 | `PASS` | 0 | all six checks were made and passed |
 | `FAIL` | 1 | at least one check failed |
-| `COULD NOT DECIDE` | 4 | no check failed, but at least one could not be made (`NOT RUN`) |
+| `COULD NOT DECIDE` | 5 | no check failed, but at least one could not be made (`NOT RUN`) |
 
 **After PASS:** keep the record and give it to the release check with `--scale scale-<commit>.json`. It counts for that
 commit and those binaries only: if the candidate changes, run the test again.
