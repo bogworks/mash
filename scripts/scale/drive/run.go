@@ -197,7 +197,7 @@ func (r *run) sends(ph record.Phase) []plan.Send {
 }
 
 func (r *run) issue(s plan.Send) {
-	r.sessions[s.From].s.Send(s.To, plan.Body(s.Mark), s.Kind)
+	r.sessions[s.From].s.Send(s.To, s.Mark, plan.Body(s.Mark), s.Kind)
 }
 
 // sendAll issues the sends in their order, each at base plus its offset less from.

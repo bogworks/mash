@@ -499,13 +499,13 @@ func TestStandInProcess(t *testing.T) {
 		t.Errorf("report %+v", r)
 	}
 	s.On()
-	s.Send("alice.g1.n003", "Scale test mail.", record.Task)
+	s.Send("alice.g1.n003", "scalemark-000002", "Scale test mail.", record.Task)
 	s.Prompt()
 	s.Off()
 	s.Close()
 	<-x.mu
 	want := `{"op":"on"}
-{"kind":"task","mark":"Scale test mail.","op":"send","to":"alice.g1.n003"}
+{"id":"scalemark-000002","kind":"task","mark":"scalemark-000002","op":"send","text":"Scale test mail.","to":"alice.g1.n003"}
 {"op":"prompt"}
 {"op":"off"}
 `

@@ -156,11 +156,12 @@ func (s *fakeSession) Prompt() {
 	}
 }
 
-func (s *fakeSession) Send(to, body string, kind record.Kind) {
+func (s *fakeSession) Send(to, mark, text string, kind record.Kind) {
+	body := mark + "\n" + text
 	s.work <- func() {
 		time.Sleep(100 * time.Millisecond)
 		s.m.mu.Lock()
-		r := Report{What: SentMail, Mark: body, To: to, Hash: record.BodySHA256(body), OK: true}
+		r := Report{What: SentMail, Mark: mark, To: to, Hash: record.BodySHA256(body), OK: true}
 		silenced := s.m.cut == s.e.Machine
 		if !s.on || s.m.down || silenced || time.Since(s.m.startedAt) < s.m.back {
 			r.OK, r.Error = false, "mash: the server is not reachable"

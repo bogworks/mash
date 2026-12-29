@@ -24,18 +24,23 @@ import (
 //
 //	{"op":"on"}      start a session
 //	{"op":"off"}     end it, with its mash serve
-//	{"op":"send","to":"owner.group.name","mark":"<the whole body>","kind":"task"}
+//	{"op":"send","to":"owner.group.name","mark":M,"text":T,"kind":"task","id":M}
 //	{"op":"prompt"}  one turn of an idle session, as when its user types (the hook, then what it shows)
 //
-// The body sent is exactly "mark" when there is no "text". It writes one JSON event a line to standard output:
+// The body of a send is M, with T on the lines after it. "id" is the send tool's key: the driver gives the mark, so
+// every try of a mail has the same one. The program does one command at a time, and takes a wake between two of them,
+// so a send that waits for its answer (up to 60 s) holds back what was said after it.
 //
-//	{"at":RFC3339,"event":E,...} with E one of
-//	"on"                                              the session is up
+// It writes one JSON event a line to standard output; the driver writes the ledger from them:
+//
+//	{"at":RFC3339,"event":E,"endpoint":A,...} with E one of
+//	"on"      pid                                     the session is up
 //	"off"                                             it has ended and its mash serve is gone
-//	"idle"                                            a turn ended; after "on", every send and every wake
-//	"sent"    mark, to, hash, ok, error               the answer to a send command, accepted or not, once
-//	"arrived" mark (first line), from, hash, order,   a whole message shown by the hook or given by the read
-//	          via "hook" or "read", kind              tool, each time; order is 1, 2, 3... for the process
+//	"idle"                                            a turn ended; after "on", a prompt, a wake and a send of
+//	                                                  a session that is on
+//	"sent"    mark, to, hash, kind, ok, error         the answer to a send command, accepted or not, once
+//	"arrived" mark (the body's first line), from,     a whole message shown by the hook or given by the read
+//	          hash, order, via "hook" or "read", kind tool, each time; order is 1, 2, 3... for the process
 //	"wake"                                            a channel event came
 //	"error"   error                                   what it could not do; an unknown op says "unknown command"
 //
@@ -75,7 +80,7 @@ type Report struct {
 type Session interface {
 	On()
 	Off()
-	Send(to, body string, kind record.Kind)
+	Send(to, mark, text string, kind record.Kind) // the body is mark, a newline and text
 	Prompt()
 	Close() // ends the program and waits for it
 }
@@ -105,7 +110,8 @@ func NewStandIn(x Executor, serverURL string, log io.Writer) StandIn {
 	return processStandIn{x, serverURL, log}
 }
 
-const closeWait = 45 * time.Second
+// closeWait lets the program finish a send that waits for its answer (60 s) and stop its mash serve (20 s).
+const closeWait = 90 * time.Second
 
 type process struct {
 	mu       sync.Mutex
@@ -128,6 +134,13 @@ func (s processStandIn) Start(ctx context.Context, e record.Endpoint, report fun
 		var r Report
 		if err := json.Unmarshal(b, &r); err != nil || r.What == "" {
 			exited(fmt.Errorf("the stand-in of %s wrote a line that is no event", e.Address))
+			return
+		}
+		// The sessions that Close ends say "off": that is not one that ended by itself.
+		p.mu.Lock()
+		closed := p.closed
+		p.mu.Unlock()
+		if closed && r.What == SessionOff {
 			return
 		}
 		report(r)
@@ -175,8 +188,8 @@ func (p *process) say(c map[string]string) {
 func (p *process) On()     { p.say(map[string]string{"op": "on"}) }
 func (p *process) Off()    { p.say(map[string]string{"op": "off"}) }
 func (p *process) Prompt() { p.say(map[string]string{"op": "prompt"}) }
-func (p *process) Send(to, body string, kind record.Kind) {
-	p.say(map[string]string{"op": "send", "to": to, "mark": body, "kind": string(kind)})
+func (p *process) Send(to, mark, text string, kind record.Kind) {
+	p.say(map[string]string{"op": "send", "to": to, "mark": mark, "text": text, "kind": string(kind), "id": mark})
 }
 
 func (p *process) Close() {

@@ -15,7 +15,7 @@ import (
 // The waits of the run. None of them is a pass mark: those are the judge's.
 const (
 	bringUpWait   = 5 * time.Minute  // for every session to be up
-	probeWait     = time.Minute      // for the stand-in's answer to a first prompt
+	probeWait     = 2 * time.Minute  // for a prompt, off or on: a send ahead of it may wait 60 s for its answer
 	answerWait    = 3 * time.Minute  // for the answer to a send
 	drainWait     = 3 * time.Minute  // for accepted mail, after the last send
 	catchUpWait   = 5 * time.Minute  // for the mail that waited for the endpoint that was off
