@@ -251,7 +251,7 @@ func Judge(events []record.Event, p record.Profile, finished []record.Phase) Rep
 	if left := r.sumAccepted - r.sumArrived; left > 0 {
 		found[0].unmade.add("%d accepted but not arrived when the run ended", left)
 	}
-	found[0].summary = fmt.Sprintf("mail: %d of %d arrived once, at the right session, in order", r.sumArrived, r.sumAccepted)
+	found[0].summary = fmt.Sprintf("mail: %d of %d arrived once, at the right mailbox, in order", r.sumArrived, r.sumAccepted)
 	broken := r.broken.lines()
 	for i, o := range found {
 		ran := o.data || (i == 0 && (len(taken.text.keys) > 0 || (!anyData && len(broken) > 0)))
