@@ -598,6 +598,28 @@ func TestRunSessionEndedIsNotAPass(t *testing.T) {
 	}
 }
 
+// A run that breaks off after its last check is made does not pass, though every check is content.
+func TestRunNotCompleteIsNotAPass(t *testing.T) {
+	m := newMesh(record.Standard())
+	o := Options{Commit: commit, Profile: m.profile, Out: t.TempDir(), Stage: m.stage(),
+		Binaries: map[string]string{"mash": strings.Repeat("a", 64)}, Stdout: io.Discard, Stderr: io.Discard}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		Run(ctx, o, onLine{string(record.E2E006) + " ran to its end", cancel}, nil)
+		time.Sleep(time.Minute)
+	})
+	name, _, _ := Names(commit)
+	rec, err := record.ReadFile(filepath.Join(o.Out, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := result{rec: rec}
+	if rec.Result != record.CouldNotDecide || r.statuses() != "PASS,PASS,PASS,PASS,PASS,PASS" {
+		t.Fatalf("result %s, checks %s", rec.Result, r.statuses())
+	}
+}
+
 // While the files are scanned, the record that is staged does not say PASS: a run cut off there leaves no passing one.
 func TestRunStagesNoPass(t *testing.T) {
 	m := newMesh(record.Standard())

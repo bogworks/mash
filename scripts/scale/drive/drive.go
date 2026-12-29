@@ -148,8 +148,8 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 
 	report := judge.Judge(events, o.Profile, finished)
 	result := record.Verdict(report.Checks)
-	// A session that ended by itself may have left every check passing: the run still cannot say it passed.
-	if result == record.Passed && errors.Is(err, errSessionEnded) {
+	// A run that did not go to its end may have left every check passing: it still cannot say it passed.
+	if result == record.Passed && !complete {
 		result = record.CouldNotDecide
 	}
 	if env.RunID == "" {
