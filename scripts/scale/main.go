@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -37,6 +39,12 @@ const wholeRun = 45 * time.Minute
 // commit under test.
 const standInDir = "scripts/scale/standin"
 
+// defaultCPUs is the CPU cap of each container when --cpus is not given: the rig's own default.
+const defaultCPUs = 2
+
+// columns is the widest line of an error message.
+const columns = 80
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	code := run(ctx, os.Args[1:], ".", os.Stdout, os.Stderr)
@@ -48,12 +56,13 @@ func main() {
 func run(ctx context.Context, args []string, root string, stdout, stderr io.Writer) int {
 	p := record.Standard()
 	fs := flag.NewFlagSet("scale-test", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard) // errors are printed below, wrapped
 	fs.IntVar(&p.Endpoints, "endpoints", p.Endpoints, "how many test mailboxes")
 	fs.IntVar(&p.Machines, "machines", p.Machines, "how many container machines")
+	cpus := fs.Float64("cpus", defaultCPUs, "the CPU cap of each container")
 	fs.Usage = func() {} // printed below, once
 	usage := func(w io.Writer) {
-		_, _ = fmt.Fprintln(w, "usage: scripts/scale-test [--endpoints n] [--machines n] <commit>")
+		_, _ = fmt.Fprintln(w, "usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n] <commit>")
 		fs.SetOutput(w)
 		fs.PrintDefaults()
 	}
@@ -62,6 +71,7 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		_, _ = fmt.Fprint(stdout, "\n"+screen.Help)
 		return 0
 	} else if err != nil {
+		printError(stderr, err)
 		usage(stderr)
 		return 2
 	}
@@ -69,14 +79,20 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		usage(stderr)
 		return 2
 	}
+	// NaN fails every comparison, so it is refused by the first one.
+	if !(*cpus > 0) || math.IsInf(*cpus, 1) {
+		printError(stderr, fmt.Errorf("--cpus must be a number above 0, not %v", *cpus))
+		usage(stderr)
+		return 2
+	}
 	// A size that cannot be planned is found before anything is built.
 	if _, err := plan.New(p); err != nil {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
+		printError(stderr, err)
 		return 2
 	}
 	// broke ends a run that stops before there is anything to record.
 	broke := func(err error) int {
-		_, _ = fmt.Fprintln(stderr, "error:", err)
+		printError(stderr, err)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return drive.Cancelled
 		}
@@ -110,9 +126,43 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	o := drive.Options{Commit: commit, Profile: p, Binaries: built.sums, Out: root, Stdout: stdout,
 		Stderr: stderr, Live: terminal(stderr)}
 	if cause == nil {
-		o.Stage = drive.RigStage(built.rig(p), built.plugin, log)
+		o.Stage = drive.RigStage(built.rig(p, *cpus), built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// printError writes err as lines of at most columns characters.
+func printError(w io.Writer, err error) {
+	_, _ = fmt.Fprintln(w, wrap("error: "+err.Error()))
+}
+
+// wrap breaks every line of s that is wider than columns at its spaces. A word wider than a line, such as a long path,
+// is cut.
+func wrap(s string) string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\t", "    "), "\n") {
+		if utf8.RuneCountInString(line) <= columns {
+			out = append(out, line)
+			continue
+		}
+		var cur []rune
+		for _, word := range strings.Fields(line) {
+			next := []rune(word)
+			if len(cur) > 0 && len(cur)+1+len(next) <= columns {
+				cur = append(append(cur, ' '), next...)
+				continue
+			}
+			if len(cur) > 0 {
+				out = append(out, string(cur))
+			}
+			for len(next) > columns {
+				out, next = append(out, string(next[:columns])), next[columns:]
+			}
+			cur = next
+		}
+		out = append(out, string(cur))
+	}
+	return strings.Join(out, "\n")
 }
 
 // terminal says whether a row written to w can be rewritten.
@@ -175,8 +225,8 @@ type programs struct {
 	sums                                       map[string]string // of mash and mashctl
 }
 
-func (b programs) rig(p record.Profile) rig.Config {
-	return rig.Config{Profile: p, Mash: b.mash, Mashctl: b.mashctl, NATSServer: b.natsServer, StandIn: b.standIn}
+func (b programs) rig(p record.Profile, cpus float64) rig.Config {
+	return rig.Config{Profile: p, CPUs: cpus, Mash: b.mash, Mashctl: b.mashctl, NATSServer: b.natsServer, StandIn: b.standIn}
 }
 
 // build makes the four programs in tmp, all for linux/amd64 and with the normal build cache.

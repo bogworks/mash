@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/screen"
@@ -96,5 +97,62 @@ func TestExportIsOfTheCommit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(src, "uncommitted")); !os.IsNotExist(err) {
 		t.Errorf("a file of the working tree was exported: %v", err)
+	}
+}
+
+func TestCPUs(t *testing.T) {
+	dir := repo(t)
+	for _, v := range []string{"0", "-1", "NaN", "Inf", "two", ""} {
+		var out, errOut bytes.Buffer
+		if got := run(context.Background(), []string{"--cpus", v, "HEAD"}, dir, &out, &errOut); got != 2 {
+			t.Errorf("--cpus %q: code %d, want 2: %s", v, got, errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	// A good value gets past the flags: the commit is what is refused.
+	if got := run(context.Background(), []string{"--cpus", "1.5", "no-such-commit"}, dir, &out, &errOut); got != 5 {
+		t.Errorf("--cpus 1.5: code %d, want 5: %s", got, errOut.String())
+	}
+	run(context.Background(), []string{"--help"}, dir, &out, &errOut)
+	for _, want := range []string{"[--cpus n]", "-cpus float", "(default 2)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("help has no %q:\n%s", want, out.String())
+		}
+	}
+	if got := (programs{}).rig(record.Standard(), 1.5).CPUs; got != 1.5 {
+		t.Errorf("rig cap %v, want 1.5", got)
+	}
+}
+
+func TestErrorsFit80Columns(t *testing.T) {
+	dir := repo(t)
+	long := strings.Repeat("x", 200)
+	for _, args := range [][]string{
+		{long}, {"--cpus", long, "HEAD"}, {"--" + long}, {"--endpoints", "1", "HEAD"},
+	} {
+		var out, errOut bytes.Buffer
+		run(context.Background(), args, dir, &out, &errOut)
+		if !strings.HasPrefix(errOut.String(), "error:") {
+			t.Errorf("%.20q: no error:\n%s", args, errOut.String())
+		}
+		for _, line := range strings.Split(errOut.String(), "\n") {
+			if n := utf8.RuneCountInString(line); n > 80 {
+				t.Errorf("%.20q: %d columns: %s", args, n, line)
+			}
+		}
+	}
+}
+
+func TestWrap(t *testing.T) {
+	a, b := strings.Repeat("a", 50), strings.Repeat("é", 100)
+	for in, want := range map[string]string{
+		"short  line\nnext":     "short  line\nnext",
+		a + " " + a:             a + "\n" + a,
+		"x " + b:                "x\n" + b[:160] + "\n" + b[160:],
+		strings.Repeat("y", 80): strings.Repeat("y", 80),
+	} {
+		if got := wrap(in); got != want {
+			t.Errorf("wrap(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

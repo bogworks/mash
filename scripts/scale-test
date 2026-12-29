@@ -1,5 +1,5 @@
 #!/bin/sh
-# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] <commit>
+# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n] <commit>
 # The command is built first and run directly, so its exit code reaches the caller: 0 pass, 1 fail, 2 wrong usage,
 # 3 cancelled, 5 could not decide.
 # The record, the log and the run's directory are written to the repository root.
