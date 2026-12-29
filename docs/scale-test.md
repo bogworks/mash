@@ -28,15 +28,19 @@ end there is one line for each of the six checks, then the result:
 
 | Line | What it checks |
 |---|---|
-| `mail` | every mail of the run arrived once, at the right endpoint, each sender's in order |
+| `mail` | every mail of the run arrived once, at the right mailbox, each sender's in order |
 | `wake` | 10 idle sessions are woken by a task mail within 60 s, and not by an `fyi` |
 | `cut` | one machine loses its network for 3 minutes: the others still exchange mail, and `mash who` shows it offline within 90 s and online within 120 s of the return |
 | `stop` | the server is stopped for 3 minutes: sends are refused with an error, and all endpoints are back within 120 s without a restart |
 | `waiting` | 300 mails sent to an endpoint that is off all arrive when it comes on |
 | `who` | `mash who` matches what was running, at four moments |
 
-The record is `scale-<commit>.json`, with the commit shortened in the name. The run removes its containers, whatever the
-result. To stop it early, press Ctrl-C once and wait until it says that the containers are removed.
+The run writes three things to the root of the checkout, with the commit shortened to 7 characters in the names: the
+record `scale-<commit>.json`, the log `scale-<commit>.log`, and the directory `scale-<commit>.run` with every mail and
+event of the run. It removes its containers, whatever the result. To stop it early, press Ctrl-C once and wait for
+"Containers removed."
+
+Another run of the same commit writes over the record and the log. Move them away first if you still need them.
 
 ## What the result means, and what to do
 
@@ -49,8 +53,8 @@ result. To stop it early, press Ctrl-C once and wait until it says that the cont
 **After PASS:** keep the record and give it to the release check with `--scale scale-<commit>.json`. It counts for that
 commit and those binaries only: if the candidate changes, run the test again.
 
-**After FAIL:** do not tag, and do not repeat the run to get a PASS. Keep the record and the log, and open an issue with
-the failed lines; the record names the endpoints and the mails.
+**After FAIL:** do not tag, and do not repeat the run to get a PASS. Keep the record, the log and the directory, and open
+an issue with the failed lines; the record names the endpoints and the mails.
 
 - Mail missing, doubled, out of order or at the wrong endpoint always holds the release. Fix it, and run the test on the
   new candidate.
