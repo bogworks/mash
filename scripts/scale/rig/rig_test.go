@@ -519,6 +519,92 @@ func TestLeakScan(t *testing.T) {
 	}
 }
 
+// The runtime client runs in /, so a relative directory must not reach it as one.
+func TestRelativeDir(t *testing.T) {
+	cfg, f := testConfig(t)
+	base := t.TempDir()
+	t.Chdir(base)
+	cfg.Dir = "out"
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := "cp cid1:/rig/server/nats.log " + filepath.Join(base, "out", ServerLogFile)
+	if got := f.lines("cp cid1:"); len(got) != 1 || !strings.HasSuffix(got[0], filepath.Join(base, "out", ServerLogFile)) {
+		t.Errorf("the log's copy: %q, want %q", got, want)
+	}
+}
+
+// Of several starts at once on one directory, one gets it; after its Close the directory can be used again.
+func TestOneStartClaimsTheDirectory(t *testing.T) {
+	cfg, _ := testConfig(t)
+	const n = 16
+	rigs, errs := make([]*Rig, n), make([]error, n)
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-begin
+			rigs[i], errs[i] = Start(context.Background(), cfg)
+		})
+	}
+	close(begin)
+	wg.Wait()
+	won := 0
+	for i := range n {
+		if errs[i] == nil {
+			won++
+			if err := rigs[i].Close(); err != nil {
+				t.Error(err)
+			}
+		} else if !strings.Contains(errs[i].Error(), "did not remove") {
+			t.Errorf("start %d: %v", i, errs[i])
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d starts got the directory", won)
+	}
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("after Close: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// The whole of a private key goes, not only the line that names it.
+func TestRedactPrivateKey(t *testing.T) {
+	c, err := newCerts("127.0.0.1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(c.Key)
+	if block == nil {
+		t.Fatal("no key")
+	}
+	lines := strings.Split(strings.TrimSpace(string(c.Key)), "\n")
+	body := lines[1 : len(lines)-1]
+	for name, tc := range map[string]struct{ in, after string }{
+		"whole":  {string(c.Key) + "after", "after"},
+		"no end": {strings.Join(lines[:len(lines)-1], "\n") + "\nafter", ""},
+	} {
+		got := Redact("before " + tc.in)
+		for _, l := range body {
+			if strings.Contains(got, l) {
+				t.Errorf("%s: the key's contents stay: %q", name, got)
+				break
+			}
+		}
+		if !strings.HasPrefix(got, "before [private key removed]") || !strings.HasSuffix(got, tc.after) || strings.Contains(got, "-----END") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func TestUsage(t *testing.T) {
 	var p sampler
 	t0 := time.Unix(1000, 0)
