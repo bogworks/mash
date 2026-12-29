@@ -4,9 +4,10 @@
 //	release-check --assets <version> <X>   after CI drafted the release: is the tag right and are the assets ours?
 //	release-check --consumer <checkout> <X> <version>   as the first form, plus the consumer's check run against X (maintainers only)
 //	release-check [--receipts <dir>] <X> <version>   as the first form; --receipts holds the upgrade-proof receipts to the candidate (REQ-019), required from 0.6.0
+//	release-check [--scale <file>] <X> <version>    as the first form; --scale holds the scale test's record to X, required from 0.7.1
 //	release-check --compat <older> <newer> the published binary of each version reads the mail the other writes (REQ-014)
 //	release-check --policy-tests           run the policy tests of REQ-020 alone (scripts/releasecheck/policytests.txt)
-//	release-check publish [--wait <d>] [--not-latest] [--macos-not-run] [--receipts <dir>] <version> <X>     the whole path, resumable: gate, signed tag, draft, --assets gate, publish, verify
+//	release-check publish [--wait <d>] [--not-latest] [--macos-not-run] [--receipts <dir>] [--scale <file>] <version> <X>     the whole path, resumable: gate, signed tag, draft, --assets gate, publish, verify
 //
 // It verifies the candidate is on main of the release repository; CI's check runs on X succeeded; X builds, from
 // fresh clones in different directories, to identical bytes whose `version` line is exactly "mash v<version> (<first 7 characters of X>)".
@@ -72,6 +73,9 @@ type Options struct {
 	// Receipts is a directory of upgrade-proof receipts (--receipts). From release.SwitchOnVersion the gate requires it;
 	// below, the receipts are checked only when it is given (receipts_gate.go).
 	Receipts string
+	// Scale is the record file of a scale run (--scale). From scaleFrom the gate requires it; below, the record is
+	// checked only when it is given (scale.go).
+	Scale string
 	// Publish selects `release-check publish`; Wait is how long it waits for release.yml's draft (default 45m).
 	Publish bool
 	Wait    time.Duration
@@ -95,6 +99,7 @@ type Options struct {
 	policyTests     func(ctx context.Context, o Options, x string) error                                      // test seam: the whole policy-tests step; default a fresh clone of X
 	unlinked        func(ctx context.Context, o Options, x string) error                                      // test seam: the whole no-policy-package-linked step; default go list in a fresh clone of X
 	expect          func(ctx context.Context, o Options, x string) (Expected, error)                          // test seam: what a receipt must say, from the gate's own builds of X; default realExpected
+	scaleBuild      func(ctx context.Context, o Options, x string) (map[string]string, error)                 // test seam: the sha256, by name, of the gate's own linux/amd64 builds of X; default realScaleBuild
 	hostGOOS        string                                                                                    // test seam: the host's GOOS, which decides whether the candidate's host build serves the linux container; default runtime.GOOS
 }
 
@@ -127,6 +132,16 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 				if o.Receipts = strings.TrimPrefix(a, "--receipts="); o.Receipts == "" {
 					return o, false, errors.New("--receipts needs a directory")
 				}
+			case a == "--scale":
+				if i+1 >= len(rest) || rest[i+1] == "" || strings.HasPrefix(rest[i+1], "--") {
+					return o, false, errors.New("--scale needs a file")
+				}
+				i++
+				o.Scale = rest[i]
+			case strings.HasPrefix(a, "--scale="):
+				if o.Scale = strings.TrimPrefix(a, "--scale="); o.Scale == "" {
+					return o, false, errors.New("--scale needs a file")
+				}
 			case a == "--wait" || strings.HasPrefix(a, "--wait="):
 				v := strings.TrimPrefix(a, "--wait=")
 				if a == "--wait" {
@@ -152,7 +167,7 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 			}
 		}
 		if len(pos) != 2 {
-			return o, false, errors.New("usage: release-check publish [--wait <duration>] [--not-latest] [--macos-not-run] [--receipts <dir>] <version> <X>")
+			return o, false, errors.New("usage: release-check publish [--wait <duration>] [--not-latest] [--macos-not-run] [--receipts <dir>] [--scale <file>] <version> <X>")
 		}
 		if o.MacOSNotRun && !patchRelease(pos[0]) {
 			return o, false, fmt.Errorf("--macos-not-run is only for a patch release (X.Y.Z with Z above 0), not %q: a minor or major release needs test (macos) to succeed", pos[0])
@@ -169,9 +184,12 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 			if a == "--receipts" || strings.HasPrefix(a, "--receipts=") {
 				return o, false, errors.New("--receipts does not combine with --assets")
 			}
+			if a == "--scale" || strings.HasPrefix(a, "--scale=") {
+				return o, false, errors.New("--scale does not combine with --assets")
+			}
 		}
 	}
-	// --receipts <dir> belongs to the check forms (plain and --consumer) and may stand anywhere after the mode.
+	// --receipts <dir> and --scale <file> belong to the check forms (plain and --consumer) and may stand anywhere after the mode.
 	if len(args) > 0 && args[0] != "--assets" {
 		var rest []string
 		for i := 0; i < len(args); i++ {
@@ -186,6 +204,16 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 			case strings.HasPrefix(a, "--receipts="):
 				if o.Receipts = strings.TrimPrefix(a, "--receipts="); o.Receipts == "" {
 					return o, false, errors.New("--receipts needs a directory")
+				}
+			case a == "--scale":
+				if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
+					return o, false, errors.New("--scale needs a file")
+				}
+				i++
+				o.Scale = args[i]
+			case strings.HasPrefix(a, "--scale="):
+				if o.Scale = strings.TrimPrefix(a, "--scale="); o.Scale == "" {
+					return o, false, errors.New("--scale needs a file")
 				}
 			default:
 				rest = append(rest, a)
@@ -213,7 +241,7 @@ func parseArgs(args []string) (o Options, assets bool, err error) {
 		o.Consumer = args[1]
 		return withArgs(o, args[2], args[3]), false, nil
 	case len(args) != 2:
-		return o, false, errors.New("usage: release-check [--receipts <dir>] <X> <version>")
+		return o, false, errors.New("usage: release-check [--receipts <dir>] [--scale <file>] <X> <version>")
 	}
 	return withArgs(o, args[0], args[1]), false, nil
 }
@@ -548,6 +576,8 @@ func check(ctx context.Context, o Options) error {
 	}
 	// From 0.6.0 the upgrade proofs are required; below it they are checked when --receipts is given (REQ-019).
 	receiptsStep(ctx, o, x, r)
+	// From 0.7.1 a passing scale-test record is required; below it one is checked when --scale is given.
+	scaleStep(ctx, o, x, r)
 	if err := r.result(x); err != nil {
 		return err
 	}
