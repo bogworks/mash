@@ -450,6 +450,12 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		if ctx.Err() != nil {
 			return // stdin closed or a signal came: no spool or service to start, and nothing to report
 		}
+		retry := func() {
+			go retrySpool(ctx, ep, func() (spool.Spool, error) {
+				d, err := endpoint.SpoolDir(cfg)
+				return spool.Spool{Dir: d}, err
+			}, adapter.OwnerToken(os.Getenv))
+		}
 		if err != nil {
 			// Storage is reported failing only when the mail is held without the spool (the cases below that hold it):
 			// where mail stays on the channel it is still delivered, so status must not say it cannot be stored.
@@ -459,16 +465,14 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			}
 			if failClosed {
 				ep.Delivery().NoteSpoolFault(err)
-				go retrySpool(ctx, ep, func() (spool.Spool, error) {
-					d, err := endpoint.SpoolDir(cfg)
-					return spool.Spool{Dir: d}, err
-				}, adapter.OwnerToken(os.Getenv))
+				retry()
 			} else if cfg.SpoolFromStart && !noChannel {
 				// Claude drops channel events before its first prompt, yet the channel acks: without a spool, hold
-				// the mail unacked and tell the model to use inbox/read (#16).
+				// the mail unacked and tell the model to use inbox/read (#16). The spool is tried again meanwhile.
 				ep.Delivery().NoChannel()
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools\n", err)
 				notify(fmt.Sprintf("mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools.", err))
+				retry()
 			} else if noChannel {
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked, because host %s takes no channel delivery\n", err, adapter.Name())
 			} else {
@@ -991,7 +995,8 @@ func warnLeaseRollup(ctx context.Context, ep mashdoor.Core, stderr io.Writer) {
 	}
 }
 
-// spoolRetryEvery is how often a spool that failed at start is tried again under MASH_SPOOL_REQUIRED.
+// spoolRetryEvery is how often a spool that failed at start is tried again under MASH_SPOOL_REQUIRED or
+// MASH_SPOOL_FROM_START.
 const spoolRetryEvery = 5 * time.Second
 
 // retrySpool binds the spool in the background once it works, until ctx ends. The held mail was never acked, so the
