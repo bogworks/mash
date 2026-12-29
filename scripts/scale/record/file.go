@@ -148,8 +148,15 @@ func (r Record) Validate() error {
 	case v == Failed && r.Result != Failed:
 		return errors.New("record: a check failed and the result is not FAIL")
 	}
-	if r.Result == Passed && (len(r.Binaries) == 0 || len(r.Machines) == 0) {
-		return errors.New("record: PASS without binaries or machines")
+	seen := map[int]bool{}
+	for _, m := range r.Machines {
+		if m.Number < 1 || m.Number > r.Profile.Machines || seen[m.Number] || m.Host == "" {
+			return fmt.Errorf("record: machine %d on host %q: out of range, listed twice or no host", m.Number, m.Host)
+		}
+		seen[m.Number] = true
+	}
+	if r.Result == Passed && (len(r.Binaries) == 0 || len(seen) != r.Profile.Machines) {
+		return errors.New("record: PASS without binaries or every machine")
 	}
 	return nil
 }

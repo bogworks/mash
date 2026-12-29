@@ -16,7 +16,7 @@ func sample() Record {
 	}
 	return Record{
 		Schema: SchemaVersion, Commit: strings.Repeat("a", 40), Binaries: map[string]string{"mash": BodySHA256("mash")},
-		RunID: "r1", Profile: Standard(), Machines: []Machine{{Number: 1, Host: "h"}},
+		RunID: "r1", Profile: Standard(), Machines: []Machine{{Number: 1, Host: "h"}, {Number: 2, Host: "h"}, {Number: 3, Host: "h"}},
 		Start: t0, End: t0.Add(time.Minute), Checks: checks, Result: Passed,
 		Measurements: []Measurement{{Name: "server memory", Value: "120", Unit: "MB"}},
 	}
@@ -87,6 +87,11 @@ func TestWriteFileRefuses(t *testing.T) {
 		"odd status":    func(r *Record) { r.Checks[2].Status = "SKIP" },
 		"odd result":    func(r *Record) { r.Result = "OK" },
 		"failed hidden": func(r *Record) { r.Checks[2].Status, r.Result = Fail, CouldNotDecide },
+		"one machine":   func(r *Record) { r.Machines = r.Machines[:1] },
+		"machine twice": func(r *Record) { r.Machines[2].Number = 2 },
+		"machine 0":     func(r *Record) { r.Result, r.Machines[0].Number = CouldNotDecide, 0 },
+		"machine 4":     func(r *Record) { r.Result, r.Machines[2].Number = CouldNotDecide, 4 },
+		"no host":       func(r *Record) { r.Result, r.Machines[0].Host = CouldNotDecide, "" },
 	} {
 		r := sample()
 		bad(&r)
