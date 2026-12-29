@@ -33,6 +33,8 @@ type fakeRuntime struct {
 	n     int
 	// hook may answer a command itself: handled says that it did.
 	hook func(args []string) (out string, code int, err error, handled bool)
+	// answers is what a command that contains the key prints.
+	answers map[string]*string
 }
 
 func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
@@ -65,6 +67,11 @@ func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
 		out = "10.89.7.2\n"
 	case slices.Contains(args, "sha256sum"):
 		out = strings.Join(f.sums, "  x\n")
+	}
+	for part, a := range f.answers {
+		if strings.Contains(strings.Join(args, " "), part) {
+			out = *a
+		}
 	}
 	if c.Stdout != nil {
 		_, _ = io.WriteString(c.Stdout, out)
@@ -391,6 +398,74 @@ func TestExecAndFaults(t *testing.T) {
 			t.Fatalf("command %d lacks %q: %q", i, part, got)
 		}
 	}
+}
+
+func TestSilence(t *testing.T) {
+	cfg, f := testConfig(t)
+	const others = `{"ifindex":1,"ifname":"lo"},{"ifindex":3,"ifname":"podman1"},{"ifindex":4,"ifname":"veth0","master":"podman1"}`
+	index, links, fail := "7\n", "["+others+`,{"ifindex":7,"ifname":"veth3","master":"podman1"}]`, ""
+	f.hook = func(args []string) (string, int, error, bool) {
+		l := strings.Join(args, " ")
+		return "it broke", 1, nil, fail != "" && strings.Contains(l, fail)
+	}
+	f.answers = map[string]*string{"/iflink": &index, "-json link show": &links}
+	// The rig samples in the background from its start, so what the runtime reads is changed under its lock.
+	change := func(p *string, to string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		*p = to
+	}
+	r, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	ctx := context.Background()
+	silent := func(want ...string) {
+		t.Helper()
+		if got := f.lines("unshare --rootless-netns ip link set", "network"); !slices.Equal(got, want) {
+			t.Errorf("commands:\n%q\nwant\n%q", got, want)
+		}
+		f.reset()
+	}
+	const set = "unshare --rootless-netns ip link set dev veth3 "
+	f.reset()
+	if err := errors.Join(r.SilenceNetwork(ctx, 3), r.RestoreNetwork(ctx, 3)); err != nil {
+		t.Fatal(err)
+	}
+	silent(set+"nomaster", set+"master podman1")
+
+	// A restore that failed can be made again; after it, a cut is ended the way a cut is.
+	if err := r.SilenceNetwork(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	change(&fail, "master podman1")
+	if r.RestoreNetwork(ctx, 3) == nil {
+		t.Error("a failed restore was not reported")
+	}
+	change(&fail, "")
+	if err := r.RestoreNetwork(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	silent(set+"nomaster", set+"master podman1", set+"master podman1")
+	if err := errors.Join(r.CutNetwork(ctx, 3), r.RestoreNetwork(ctx, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.lines("network"); len(got) != 2 || !strings.HasPrefix(got[1], "network connect ") {
+		t.Errorf("a cut after a silence: %q", got)
+	}
+	f.reset()
+
+	// Nothing is changed when the link is not found, and no success is reported.
+	if r.SilenceNetwork(ctx, 4) == nil {
+		t.Error("silenced a machine that is not there")
+	}
+	for _, bad := range []string{"[" + others + "]", "[" + others + `,{"ifindex":7,"ifname":"veth3"}]`, "no list"} {
+		if change(&links, bad); r.SilenceNetwork(ctx, 3) == nil {
+			t.Errorf("silenced with links %s", bad)
+		}
+	}
+	silent()
 }
 
 func TestCerts(t *testing.T) {

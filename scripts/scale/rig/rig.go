@@ -97,9 +97,10 @@ type Rig struct {
 	sums      map[string]string
 	serverURL string
 
-	mu      sync.Mutex // state
-	closing sync.Mutex // one Close at a time
-	state   State
+	mu       sync.Mutex // state and silenced
+	closing  sync.Mutex // one Close at a time
+	state    State
+	silenced map[int]hostLink // by machine
 
 	usage sampler
 }

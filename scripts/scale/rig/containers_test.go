@@ -109,6 +109,23 @@ func TestTryContainers(t *testing.T) {
 		t.Logf("reached again %.1fs after the restore", time.Since(restored).Seconds())
 		send(2, 0, true)
 
+		if err := r.SilenceNetwork(ctx, 3); err != nil {
+			return err
+		}
+		// Unlike a cut, the machine still has its interface.
+		if code, err := r.Exec(ctx, 3, Command{Args: []string{"grep", "-qx", "1", "/sys/class/net/eth0/carrier"}}); code != 0 || err != nil {
+			t.Errorf("the silenced machine's interface: exit %d %v", code, err)
+		}
+		send(2, 0, false)
+		send(0, 1, true)
+		if err := r.RestoreNetwork(ctx, 3); err != nil {
+			return err
+		}
+		if err := r.CheckReach(ctx); err != nil {
+			return err
+		}
+		send(2, 0, true)
+
 		if err := r.StopServer(ctx); err != nil {
 			return err
 		}
@@ -131,7 +148,10 @@ func TestTryContainers(t *testing.T) {
 		}
 		r.Sample(ctx)
 		usage = r.Usage()
-		cancel() // the removal must work after the context has ended
+		if err := r.SilenceNetwork(ctx, 2); err != nil { // the removal must work on a silenced machine
+			return err
+		}
+		cancel() // and after the context has ended
 		return nil
 	})
 	if !errors.Is(err, context.Canceled) {
