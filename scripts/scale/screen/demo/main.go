@@ -37,7 +37,7 @@ const (
 
 `
 	commit    = "3f2a91c"
-	logFile   = "/home/alice/mash/scale-" + commit + ".log" // made up
+	logName   = "scale-" + commit + ".log" // made up; the screen shows it beside the ledger
 	about     = 35 * time.Minute
 	outageFor = 3 * time.Minute // the length of a cut and of a stop
 )
@@ -147,7 +147,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, live bool
 	report := judge.Judge(slices.Concat(planned, happened), p, finished)
 	sum := screen.Summary{
 		Lines: report.Lines, Checks: report.Checks, Result: record.Verdict(report.Checks), Elapsed: end,
-		LogFile: logFile, Removed: true, Demo: true,
+		LogFile: filepath.Join(filepath.Dir(o.ledgers[0]), logName), Removed: true, Demo: true,
 	}
 	if stopped {
 		sum.Stopped = screen.Stopped{Cause: "machine 2 exited", At: end}

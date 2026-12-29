@@ -118,12 +118,13 @@ warning: 1 mail overdue at 01:40: alice.g2.n002 #3
 }
 
 func TestStopAt(t *testing.T) {
-	code, stdout, stderr, _ := demo("-speed", "0", "-every", "1m", "-stop-at", "2m", ledger(t))
+	file := ledger(t)
+	code, stdout, stderr, _ := demo("-speed", "0", "-every", "1m", "-stop-at", "2m", file)
 	if code != 5 && code != 1 {
 		t.Errorf("exit %d", code)
 	}
 	contains(t, stderr, "02:00    2/100        3       2          1  checking who is online\n\n"+
-		"error: machine 2 exited at 02:00 (checking who is online); run stopped. See "+logFile+"\n")
+		"error: machine 2 exited at 02:00 (checking who is online); run stopped. See "+filepath.Join(filepath.Dir(file), logName)+"\n")
 	if strings.Contains(stderr, "\n03:00 ") {
 		t.Errorf("after the stop:\n%s", stderr)
 	}
