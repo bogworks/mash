@@ -35,6 +35,8 @@ Notes:
 
 ## Upgrading from 0.6.7 to 0.7.0
 
+0.7.0 adds a [Go package](go-package.md) for programs that send and receive mail. Nobody has to use it.
+
 No step for the administrator, and nothing to sign or reissue. From 0.6.6 or older, follow the sections below first.
 
 Do these steps on each machine that has endpoints, and on each machine where you run `mashctl`:
