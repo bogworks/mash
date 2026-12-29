@@ -1,0 +1,1 @@
+**A page about running mash on a locked-down machine**, where the network or the file system is restricted: [mash on a locked-down machine](https://github.com/bogworks/mash/blob/v0.7.0/docs/restricted-network.md). ([#3359](https://github.com/bogworks/mash/pull/3359))
