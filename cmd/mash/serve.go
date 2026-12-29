@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -450,11 +451,11 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		if ctx.Err() != nil {
 			return // stdin closed or a signal came: no spool or service to start, and nothing to report
 		}
-		retry := func() {
+		retry := func(failed func(error)) {
 			go retrySpool(ctx, ep, func() (spool.Spool, error) {
 				d, err := endpoint.SpoolDir(cfg)
 				return spool.Spool{Dir: d}, err
-			}, adapter.OwnerToken(os.Getenv))
+			}, adapter.OwnerToken(os.Getenv), failed)
 		}
 		if err != nil {
 			// Storage is reported failing only when the mail is held without the spool (the cases below that hold it):
@@ -465,14 +466,14 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			}
 			if failClosed {
 				ep.Delivery().NoteSpoolFault(err)
-				retry()
+				retry(func(error) {}) // the fault report above tells of these
 			} else if cfg.SpoolFromStart && !noChannel {
 				// Claude drops channel events before its first prompt, yet the channel acks: without a spool, hold
 				// the mail unacked and tell the model to use inbox/read (#16). The spool is tried again meanwhile.
 				ep.Delivery().NoChannelUntilBound()
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools\n", err)
 				notify(fmt.Sprintf("mash: spool: %v; mail is held in the inbox, unacked (MASH_SPOOL_FROM_START): use the inbox and read tools.", err))
-				retry()
+				retry(spoolRetryReport(stderr, err))
 			} else if noChannel {
 				fmt.Fprintf(stderr, "mash: spool: %v; mail is held in the inbox, unacked, because host %s takes no channel delivery\n", err, adapter.Name())
 			} else {
@@ -1000,8 +1001,8 @@ func warnLeaseRollup(ctx context.Context, ep mashdoor.Core, stderr io.Writer) {
 const spoolRetryEvery = 5 * time.Second
 
 // retrySpool binds the spool in the background once it works, until ctx ends. The held mail was never acked, so the
-// inbox redelivers it and it is spooled from the first message.
-func retrySpool(ctx context.Context, ep mashdoor.Core, mk func() (spool.Spool, error), owner string) {
+// inbox redelivers it and it is spooled from the first message. failed is told of each try that did not bind.
+func retrySpool(ctx context.Context, ep mashdoor.Core, mk func() (spool.Spool, error), owner string, failed func(error)) {
 	t := time.NewTicker(spoolRetryEvery)
 	defer t.Stop()
 	for {
@@ -1021,6 +1022,22 @@ func retrySpool(ctx context.Context, ep mashdoor.Core, mk func() (spool.Spool, e
 			return
 		}
 		ep.Delivery().NoteSpoolFault(err)
+		failed(err)
+	}
+}
+
+// digits is masked when two retry errors are compared: a temporary file's name differs on every try.
+var digits = regexp.MustCompile(`[0-9]+`)
+
+// spoolRetryReport writes one line for a retry that fails for another reason than the one before it, first being the
+// failure at start.
+func spoolRetryReport(w io.Writer, first error) func(error) {
+	last := digits.ReplaceAllString(first.Error(), "#")
+	return func(err error) {
+		if reason := digits.ReplaceAllString(err.Error(), "#"); reason != last {
+			last = reason
+			fmt.Fprintf(w, "mash: spool: %v; the retry failed (MASH_SPOOL_FROM_START): mail is still held in the inbox, unacked\n", err)
+		}
 	}
 }
 

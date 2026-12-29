@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,4 +81,25 @@ func TestServeSpoolFromStartBindsWhenTheFolderWorks(t *testing.T) {
 		t.Fatalf("send: %d %s", code, out)
 	}
 	s.await(t, testWait, func(m map[string]any) bool { return isChannel(m) && strings.Contains(content(m), "third by channel") })
+}
+
+// A failed retry is told once per reason, the failure at start counting as the first; a temporary file's name is not a
+// new reason.
+func TestSpoolRetryReportTellsEachNewReasonOnce(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	failed := spoolRetryReport(&out, errors.New("open /s/.stream-11: permission denied"))
+	for _, reason := range []string{
+		"open /s/.stream-22: permission denied",
+		"nats: timeout",
+		"nats: timeout",
+		"open /s/.stream-33: permission denied",
+	} {
+		failed(errors.New(reason))
+	}
+	const tail = "; the retry failed (MASH_SPOOL_FROM_START): mail is still held in the inbox, unacked\n"
+	want := "mash: spool: nats: timeout" + tail + "mash: spool: open /s/.stream-33: permission denied" + tail
+	if out.String() != want {
+		t.Fatalf("got:\n%swant:\n%s", out.String(), want)
+	}
 }
