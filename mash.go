@@ -41,6 +41,8 @@
 //
 // The package prints nothing. Only OptionsFromEnv reads the environment. Two endpoints in one process share nothing.
 // Every method may be called from several goroutines at once. Endpoints are created and removed with mashctl.
+// mashctl endpoint create owner.group.name writes the endpoint's credentials file into the mash configuration folder of
+// that machine; with --out it writes a join file instead, which mash join installs on the program's machine.
 //
 // A mail received from an Endpoint that was closed or lost its name cannot be confirmed with a new Endpoint: it comes
 // again there.
@@ -94,6 +96,9 @@ type Options struct {
 //
 // It reads MASH_ENDPOINT (owner.group.name), MASH_SERVER (commas between several), MASH_CREDS and others:
 // docs/reference/mash.md.
+//
+// config.json is read from the folder MASH_CONFIG_DIR, else $XDG_CONFIG_HOME/mash, else $HOME/.config/mash.
+// Credentials is the file owner.group.name.creds in that folder, unless MASH_CREDS or "creds" in config.json names one.
 //
 // It prints nothing. What the command would warn of, a config.json that every user can write, is kept in the Options,
 // and Open writes it to Options.Log. With a nil Log it is not shown.
