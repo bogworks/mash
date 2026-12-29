@@ -119,7 +119,7 @@ type Bystander struct{ Runtime, ID string }
 // StartBystander starts one from image; runtime is podman or docker.
 func StartBystander(ctx context.Context, runtime, image string) (*Bystander, error) {
 	out, err := exec.CommandContext(ctx, runtime, "run", "-d", "--rm", "--init", "--network=none",
-		"--memory=8g", "--memory-swap=8g", "--cpus=1", image, "sleep", "3600").Output()
+		"--memory=8g", "--memory-swap=8g", "--cpus=0.5", image, "sleep", "3600").Output()
 	if err != nil {
 		return nil, fmt.Errorf("%s run: %w", runtime, err)
 	}
