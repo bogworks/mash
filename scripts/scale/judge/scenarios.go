@@ -72,29 +72,30 @@ func (r *run) wake() *outcome {
 	if len(sessions) != r.p.WakeSessions {
 		o.unmade.add("%d sessions are planned to get mail, want %d", len(sessions), r.p.WakeSessions)
 	}
+	var slowest time.Duration
 	for _, ep := range sessions {
 		if len(tasks[ep]) != 1 || len(fyis[ep]) != 1 {
 			o.unmade.add("%s is not planned exactly one task and one fyi", ep)
 			continue
 		}
-		r.session(ep, tasks[ep][0], fyis[ep][0], o)
+		slowest = max(slowest, r.session(ep, tasks[ep][0], fyis[ep][0], o))
 	}
-	o.summary = fmt.Sprintf("wake: %d of %d idle woken (limit %s); 0 of %d woken by fyi",
-		len(sessions), r.p.WakeSessions, secs(wakeWithin), r.p.WakeSessions)
+	o.summary = fmt.Sprintf("wake: %d of %d woken, slowest %s (limit %.0f); fyi woke 0 of %d",
+		len(sessions), r.p.WakeSessions, secs(slowest), wakeWithin.Seconds(), r.p.WakeSessions)
 	return o
 }
 
-// session holds one idle session's wakes against its two mails.
-func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
+// session holds one idle session's wakes against its two mails, and says how long after the task it was woken.
+func (r *run) session(ep string, task, fyi record.Send, o *outcome) (took time.Duration) {
 	t, f := r.attempts[task.Mark], r.attempts[fyi.Mark]
 	if len(t) == 0 || len(f) == 0 {
-		return // already said: never sent
+		return took // already said: never sent
 	}
 	sent, fyiSent := t[0].at, f[0].at
 	_, last, ok := r.idleBetween(ep, time.Time{}, sent)
 	if !ok || !last.hookOn {
 		o.unmade.mail(task.Mark, "%s was not idle with hook delivery on before the task", ep)
-		return
+		return took
 	}
 	before := last.at
 	for _, a := range r.sent {
@@ -106,24 +107,27 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 			o.unmade.mail(a.Mark, "%s was called idle with mail still waiting", ep)
 		}
 	}
+	read, got := r.firstArrival(task)
 	woken := false
 	for _, at := range r.wakes[ep] {
+		if got && at.After(read.Add(answerSlack)) {
+			break // not what made the session read the task
+		}
 		if at.After(before) && !at.Before(sent.Add(-answerSlack)) && !at.After(sent.Add(wakeWithin)) {
-			woken = true
+			woken, took = true, at.Sub(sent)
 			break
 		}
 	}
 	if !woken {
 		o.absent(task.Mark, "%s not woken within %s of the task", ep, secs(wakeWithin))
 	}
-	read, got := r.firstArrival(task)
 	if !got {
-		return // already said: missing
+		return took // already said: missing
 	}
 	again, last, ok := r.idleBetween(ep, read, fyiSent)
 	if !ok || !last.hookOn {
 		o.unmade.mail(fyi.Mark, "%s was not idle again with hook delivery on between reading the task and the fyi", ep)
-		return
+		return took
 	}
 	quiet := fyiSent.Add(noWakeFor)
 	for _, at := range r.wakes[ep] {
@@ -137,6 +141,7 @@ func (r *run) session(ep string, task, fyi record.Send, o *outcome) {
 	if at, got := r.firstArrival(fyi); got && at.Before(quiet) {
 		o.unmade.mail(fyi.Mark, "%s was handed the fyi before %s without a wake were over", ep, secs(noWakeFor))
 	}
+	return took
 }
 
 // idleBetween finds the first and the last time ep was seen idle after from and not after to.
@@ -188,28 +193,35 @@ func (r *run) cut() *outcome {
 		case !down(s.From):
 			way := [2]int{r.machine[s.From], r.machine[s.To]}
 			tried[way] = true
-			if got && at.Before(to.at.Add(-edge)) {
+			if got && during(at) {
 				exchanged[way] = true
 			}
 		}
 	}
-	others := 0
+	// Not every two machines: with more than three, the plan sends round a ring of them.
+	sendsOut, hears := map[int]bool{}, map[int]bool{}
 	for a := 1; a <= r.p.Machines; a++ {
 		for b := 1; b <= r.p.Machines; b++ {
-			if a == b || a == from.Machine || b == from.Machine {
+			way := [2]int{a, b}
+			if a == b || !tried[way] {
 				continue
 			}
-			others++
-			switch way := [2]int{a, b}; {
-			case !tried[way]:
-				o.unmade.add("no mail was sent from machine %d to machine %d during the cut", a, b)
-			case !exchanged[way]:
+			sendsOut[a], hears[b] = true, true
+			if !exchanged[way] {
 				o.absent("", "no mail from machine %d arrived at machine %d during the cut", a, b)
 			}
 		}
 	}
-	if others == 0 {
-		o.unmade.add("no two machines were left to exchange mail")
+	for m := 1; m <= r.p.Machines; m++ {
+		if m == from.Machine {
+			continue
+		}
+		if !sendsOut[m] {
+			o.unmade.add("no mail was sent from machine %d to another during the cut", m)
+		}
+		if !hears[m] {
+			o.unmade.add("no mail was sent to machine %d from another during the cut", m)
+		}
 	}
 	if meanwhile == 0 {
 		o.unmade.add("no mail was sent to machine %d during the cut", from.Machine)
@@ -502,9 +514,12 @@ func (r *run) who() *outcome {
 	}
 	cut, restore := when(record.NetworkCut), when(record.NetworkRestore)
 	stop, start := when(record.ServerStop), when(record.ServerStart)
-	var lastSend time.Time
+	var lastMail time.Time // sent or handed over
 	if len(r.sent) > 0 {
-		lastSend = r.sent[len(r.sent)-1].at
+		lastMail = r.sent[len(r.sent)-1].at
+	}
+	if n := len(r.arrived); n > 0 && r.arrived[n-1].at.After(lastMail) {
+		lastMail = r.arrived[n-1].at
 	}
 	healed := func(at time.Time) bool {
 		return !slices.ContainsFunc(r.eps, func(e record.Endpoint) bool { return r.state(e.Address, at) != record.Online })
@@ -519,9 +534,12 @@ func (r *run) who() *outcome {
 			})
 		}},
 		{record.MachineCut, func(at time.Time) bool { return !cut.IsZero() && at.After(cut) && at.Before(restore) }},
-		{record.ServerBack, func(at time.Time) bool { return !stop.IsZero() && !start.IsZero() && at.After(start) }},
+		{record.ServerBack, func(at time.Time) bool {
+			next := r.nextFault(start)
+			return !stop.IsZero() && !start.IsZero() && at.After(start) && (next.IsZero() || at.Before(next))
+		}},
 		{record.End, func(at time.Time) bool {
-			return !cut.IsZero() && !stop.IsZero() && at.After(restore) && at.After(start) && !at.Before(lastSend) && healed(at)
+			return !cut.IsZero() && !stop.IsZero() && at.After(restore) && at.After(start) && !at.Before(lastMail) && healed(at)
 		}},
 	}
 	matched := 0

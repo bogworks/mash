@@ -251,7 +251,7 @@ func Judge(events []record.Event, p record.Profile, finished []record.Phase) Rep
 	if left := r.sumAccepted - r.sumArrived; left > 0 {
 		found[0].unmade.add("%d accepted but not arrived when the run ended", left)
 	}
-	found[0].summary = fmt.Sprintf("mail: %d of %d arrived once, at the right session, in order", r.sumArrived, r.sumAccepted)
+	found[0].summary = fmt.Sprintf("mail: %d of %d arrived once, at the right mailbox, in order", r.sumArrived, r.sumAccepted)
 	broken := r.broken.lines()
 	for i, o := range found {
 		ran := o.data || (i == 0 && (len(taken.text.keys) > 0 || (!anyData && len(broken) > 0)))
@@ -339,6 +339,12 @@ type pair struct{ from, to string }
 
 // integrity looks for lines that do not fit each other, whatever the scenario.
 func (r *run) integrity() {
+	for i, s := range r.plan {
+		if s.Mark != record.Mark(i+1) {
+			r.broken.add("the planned mails are not numbered 1 to %d: lines are lost", len(r.plan))
+			break
+		}
+	}
 	seqs := map[pair][]record.Send{}
 	for _, s := range r.plan {
 		switch s.Phase {
