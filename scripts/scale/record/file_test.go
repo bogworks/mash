@@ -122,7 +122,7 @@ func TestVerdictAndExitCodes(t *testing.T) {
 	if Verdict(c) != Failed {
 		t.Error("a failed check does not fail the run")
 	}
-	for r, want := range map[Result]int{Passed: 0, Failed: 1, CouldNotDecide: 4, "": 4} {
+	for r, want := range map[Result]int{Passed: 0, Failed: 1, CouldNotDecide: 5, "": 5} {
 		if r.ExitCode() != want {
 			t.Errorf("%q: %d", r, r.ExitCode())
 		}
