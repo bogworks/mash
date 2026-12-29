@@ -242,7 +242,7 @@ func slowest(events []record.Event) []record.Measurement {
 	var worst time.Duration
 	found := false
 	for _, e := range events {
-		if s := e.Sent; s != nil && s.Accepted {
+		if s := e.Sent; s != nil && s.Outcome == record.Accepted {
 			taken[s.Mark], at[s.Mark] = *s, e.Time
 		}
 	}

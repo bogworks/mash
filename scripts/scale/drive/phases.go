@@ -23,7 +23,7 @@ const (
 	pollEvery     = 4 * time.Second  // between asks of mash who
 	beforeLimit   = 5 * time.Second  // how long before a time limit mash who is asked again
 	progressEvery = 10 * time.Second
-	retryEvery    = 5 * time.Second   // between tries of a send refused while the server comes back
+	retryEvery    = 5 * time.Second   // between tries of a send not accepted while the server comes back
 	retryFor      = 120 * time.Second // and until how long after the server's start it is tried
 	// The pass marks of the judge, which say how long mash who is watched.
 	offlineLimit = 90 * time.Second

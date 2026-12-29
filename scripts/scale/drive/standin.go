@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,7 +39,7 @@ import (
 //	"off"                                             it has ended and its mash serve is gone
 //	"idle"                                            a turn ended; after "on", a prompt, a wake and a send of
 //	                                                  a session that is on
-//	"sent"    mark, to, hash, kind, ok, error         the answer to a send command, accepted or not, once
+//	"sent"    mark, to, hash, kind, ok, error         how a send command ended, once; outcome reads ok and error
 //	"arrived" mark (the body's first line), from,     a whole message shown by the hook or given by the read
 //	          hash, order, via "hook" or "read", kind tool, each time; order is 1, 2, 3... for the process
 //	"wake"                                            a channel event came
@@ -73,6 +74,28 @@ type Report struct {
 	Error string    `json:"error"`
 	Order int       `json:"order"`
 	OK    bool      `json:"ok"`
+}
+
+// The texts of a failed send that say what became of it.
+const (
+	mayHaveArrived = "may or may not have been delivered" // mash's own words for a send it cannot tell of
+	toolAnswer     = "error: "                            // how every error that mash's send tool answers with begins
+	sessionOff     = "the session is off"                 // the stand-in's own: nothing was sent
+)
+
+// outcome is how the send of a "sent" report ended. Refused is only what says that nothing was sent: an error that
+// mash answered with, without mayHaveArrived, or a session that was off. Whatever else the stand-in gives is its own
+// account of getting no answer (no answer in time, mash serve gone, the call cut off or its result empty), and so is
+// any text not known here: the mail may have been taken.
+func outcome(p Report) record.Outcome {
+	switch {
+	case p.OK:
+		return record.Accepted
+	case p.Error == sessionOff,
+		strings.HasPrefix(p.Error, toolAnswer) && !strings.Contains(p.Error, mayHaveArrived):
+		return record.Refused
+	}
+	return record.Unknown
 }
 
 // Session is the played agent session of one endpoint. The calls do not wait for the session to act: what comes of

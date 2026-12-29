@@ -123,11 +123,15 @@ func (r *run) report(address string, p Report) {
 		s.turns++
 	case SentMail:
 		mark := record.FindMark(p.Mark)
-		r.addLocked(record.Event{Time: p.At, Sent: &record.Attempt{Mark: mark, From: address, To: p.To, Accepted: p.OK,
-			Error: rig.Redact(p.Error), BodySHA256: p.Hash}})
+		how, said := outcome(p), p.Error
+		if how != record.Accepted && said == "" {
+			said = "the send failed and nothing said why"
+		}
+		r.addLocked(record.Event{Time: p.At, Sent: &record.Attempt{Mark: mark, From: address, To: p.To, Outcome: how,
+			Error: rig.Redact(said), BodySHA256: p.Hash}})
 		r.answered[mark] = p.At
 		r.answers[mark]++
-		if p.OK {
+		if how == record.Accepted {
 			r.accepted[mark] = p.At
 		}
 	case Arrived:
@@ -210,8 +214,8 @@ func (r *run) sendAll(ctx context.Context, list []plan.Send, base time.Time, fro
 	}
 }
 
-// sendUntilTaken is sendAll for the mail of a server that is coming back: a refused send goes again, with the same
-// mark, until it is accepted or by has passed. Each try is its own line of the ledger. The later mail of a sender to a
+// sendUntilTaken is sendAll for the mail of a server that is coming back: a send that is refused, or whose outcome is
+// unknown, goes again, with the same mark and send id, until it is accepted or by has passed. Each try is its own line of the ledger. The later mail of a sender to a
 // receiver is held until the one before it is accepted, so one that never is takes those after it with it. It returns
 // when no send is left to be tried.
 func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Time, from time.Duration, by time.Time) {
@@ -236,8 +240,8 @@ func (r *run) sendUntilTaken(ctx context.Context, list []plan.Send, base time.Ti
 	}
 }
 
-// tryUntil sends s and, while the answer is a refusal, sends it again, no try beginning after by. It is true once the
-// send is accepted. A try that gets no answer is the last.
+// tryUntil sends s and, while a try is refused or unknown, sends it again, no try beginning after by. It is true once
+// the send is accepted. A try of which the stand-in reports nothing within answerWait is the last.
 func (r *run) tryUntil(ctx context.Context, s plan.Send, by time.Time) bool {
 	for {
 		r.mu.Lock()

@@ -213,16 +213,22 @@ func TestRunRetriesWhileServerComesBack(t *testing.T) {
 		profile record.Profile
 		back    time.Duration
 		taken   bool
+		unsure  bool
 	}{
-		{"accepted in time", record.Standard(), 100 * time.Second, true},
-		{"later mail held for the earlier", small, 100 * time.Second, true},
+		{"accepted in time", record.Standard(), 100 * time.Second, true, false},
+		{"unknown, then accepted", record.Standard(), 100 * time.Second, true, true},
+		{"later mail held for the earlier", small, 100 * time.Second, true, false},
 		// Under 120 s after the first refusal, over it after the server's start.
-		{"taken too late", record.Standard(), 125 * time.Second, false},
-		{"never", record.Standard(), 5 * time.Minute, false},
+		{"taken too late", record.Standard(), 125 * time.Second, false, false},
+		{"never", record.Standard(), 5 * time.Minute, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := newMesh(c.profile)
-			m.back = c.back
+			m.back, m.unsure = c.back, c.unsure
+			notTaken := record.Refused
+			if c.unsure {
+				notTaken = record.Unknown
+			}
 			r := runFake(t, m, Options{}, nil, 0)
 			sent, refused, after := tries(t, r)
 			if c.taken && (r.code != 0 || r.rec.Result != record.Passed) {
@@ -232,7 +238,7 @@ func TestRunRetriesWhileServerComesBack(t *testing.T) {
 				t.Errorf("code %d, checks %s:\n%s", r.code, r.statuses(), r.output)
 			}
 			for _, mark := range refused {
-				if len(sent[mark]) != 1 || sent[mark][0].Sent.Accepted {
+				if len(sent[mark]) != 1 || sent[mark][0].Sent.Outcome != notTaken {
 					t.Errorf("%s, meant to be refused: %d tries", mark, len(sent[mark]))
 				}
 			}
@@ -256,18 +262,18 @@ func TestRunRetriesWhileServerComesBack(t *testing.T) {
 				}
 				if before, ok := last[[2]string{s.From, s.To}]; ok {
 					held++
-					if !before.Sent.Accepted || list[0].Time.Before(before.Time) {
+					if before.Sent.Outcome != record.Accepted || list[0].Time.Before(before.Time) {
 						t.Errorf("%s was sent before the mail ahead of it was accepted", s.Mark)
 					}
 				}
 				for i, e := range list[1:] {
-					if d := e.Time.Sub(list[i].Time); d < retryEvery || d > retryEvery+time.Second || list[i].Sent.Accepted {
-						t.Errorf("%s: try %d came %v after one accepted=%v", s.Mark, i+2, d, list[i].Sent.Accepted)
+					if d := e.Time.Sub(list[i].Time); d < retryEvery || d > retryEvery+time.Second || list[i].Sent.Outcome != notTaken {
+						t.Errorf("%s: try %d came %v after one %s", s.Mark, i+2, d, list[i].Sent.Outcome)
 					}
 				}
 				for _, e := range list {
-					if !e.Sent.Accepted && e.Sent.Error == "" {
-						t.Errorf("%s: a refusal without its text", s.Mark)
+					if e.Sent.Outcome != record.Accepted && e.Sent.Error == "" {
+						t.Errorf("%s: a failed try without its text", s.Mark)
 					}
 				}
 				if len(list) > 1 {
@@ -276,8 +282,8 @@ func TestRunRetriesWhileServerComesBack(t *testing.T) {
 				end := list[len(list)-1]
 				last[[2]string{s.From, s.To}] = end
 				span := end.Time.Sub(start)
-				if end.Sent.Accepted != c.taken || span > retryFor+time.Second || (!c.taken && span < retryFor-retryEvery) {
-					t.Errorf("%s: %d tries up to %v after the start, the last accepted=%v", s.Mark, len(list), span, end.Sent.Accepted)
+				if (end.Sent.Outcome == record.Accepted) != c.taken || span > retryFor+time.Second || (!c.taken && span < retryFor-retryEvery) {
+					t.Errorf("%s: %d tries up to %v after the start, the last %s", s.Mark, len(list), span, end.Sent.Outcome)
 				}
 			}
 			if retried == 0 {
@@ -297,6 +303,66 @@ func TestRunSlowRefusal(t *testing.T) {
 	r := runFake(t, m, Options{}, nil, 0)
 	if r.code != 0 || r.rec.Result != record.Passed || len(m.early) != 0 {
 		t.Fatalf("code %d, unanswered at the start %v:\n%s", r.code, m.early, r.output)
+	}
+}
+
+func TestOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ok   bool
+		text string
+		want record.Outcome
+	}{
+		{"sent", true, "", record.Accepted},
+		{"mash says no", false, "error: mash: send to alice.g1.n002: nats: no response", record.Refused},
+		{"with a hint", false, "error: alice.g1.n001 cannot sign in\nhint: run mash doctor", record.Refused},
+		{"session off", false, "the session is off", record.Refused},
+		{"mash is unsure", false, "error: mash: send to alice.g1.n002 timed out; the message may or may not have " +
+			"been delivered. Retry with --id k", record.Unknown},
+		{"no answer in time", false, "no answer to tools/call within 1m0s", record.Unknown},
+		{"serve gone", false, "mash serve exited", record.Unknown},
+		{"serve's input gone", false, "write |1: broken pipe", record.Unknown},
+		{"cut off", false, "context canceled", record.Unknown},
+		{"empty result", false, "the send tool returned nothing", record.Unknown},
+		{"nothing said", false, "", record.Unknown},
+	} {
+		if got := outcome(Report{What: SentMail, OK: c.ok, Error: c.text}); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// Every try that is not accepted is written with a text, and only an accepted mail is waited for and counted.
+func TestReportSent(t *testing.T) {
+	p, err := plan.New(record.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := record.OpenWriter(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	r := newRun(p, nil, screen.New(io.Discard, io.Discard, false), io.Discard, w, time.Now())
+	s := p.Sends[0]
+	for _, c := range []struct {
+		ok   bool
+		text string
+		want record.Outcome
+	}{
+		{false, "", record.Unknown},
+		{false, "error: mash: no", record.Refused},
+		{true, "", record.Accepted},
+	} {
+		r.report(s.From, Report{At: time.Now(), What: SentMail, Mark: s.Mark, To: s.To,
+			Hash: record.BodySHA256("x"), OK: c.ok, Error: c.text})
+		a := r.events[len(r.events)-1].Sent
+		if a.Outcome != c.want || (a.Error == "") != c.ok {
+			t.Errorf("%+v: written %+v", c, a)
+		}
+		if _, waited := r.accepted[s.Mark]; waited != c.ok || r.arrivedLocked([]plan.Send{s}) == c.ok {
+			t.Errorf("%+v: waited for %v", c, waited)
+		}
 	}
 }
 

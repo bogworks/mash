@@ -27,6 +27,7 @@ type mesh struct {
 	startedAt time.Time
 	slow      time.Duration // how long a send to the stopped server waits for its refusal
 	early     []string      // marks still unanswered when the server was started
+	unsure    bool          // a server that does not answer leaves the sender unsure, as a timed-out send does
 	waiting   map[string]bool
 
 	lose        string // mark of a mail the server takes and never hands over
@@ -164,7 +165,10 @@ func (s *fakeSession) Send(to, mark, text string, kind record.Kind) {
 		r := Report{What: SentMail, Mark: mark, To: to, Hash: record.BodySHA256(body), OK: true}
 		silenced := s.m.cut == s.e.Machine
 		if !s.on || s.m.down || silenced || time.Since(s.m.startedAt) < s.m.back {
-			r.OK, r.Error = false, "mash: the server is not reachable"
+			r.OK, r.Error = false, "error: mash: send to "+to+": the server is not reachable"
+			if s.m.unsure {
+				r.Error = "error: mash: send to " + to + " timed out; the message may or may not have been delivered."
+			}
 		}
 		var wait time.Duration
 		if silenced {
