@@ -15,6 +15,10 @@ const (
 	CutFor  = 3 * time.Minute  // E2E-003: the network is cut from offset 0 for this long
 	StopAt  = 30 * time.Second // E2E-004: the server is stopped at this offset
 	StopFor = 3 * time.Minute  // and started again this much later
+	FlowFor = 10 * time.Minute // E2E-001: from its first send to its last arrival
+	FYIAt   = 90 * time.Second // E2E-002: the fyi mails start at this offset
+	AfterBy = 70 * time.Second // E2E-004: the mails after the restart are sent within this
+	OffFor  = 2 * time.Minute  // E2E-005: the mails to the endpoint that is off are sent within this
 )
 
 const (
@@ -115,7 +119,7 @@ func (p *Plan) flow() {
 	all, hot := p.Profile.FlowMails, p.Profile.HotMails
 	toMailbox, other := 0, 0
 	for i := range all {
-		at := spread(i, all, 0, 10*time.Minute-30*time.Second)
+		at := spread(i, all, 0, FlowFor-30*time.Second)
 		if (i+1)*hot/all > i*hot/all {
 			from := p.spreadOut[1+toMailbox%fewSenders]
 			toMailbox++
@@ -144,7 +148,7 @@ func (p *Plan) wake() {
 	for _, k := range []struct {
 		kind  record.Kind
 		start time.Duration
-	}{{record.Task, 0}, {record.FYI, 90 * time.Second}} {
+	}{{record.Task, 0}, {record.FYI, FYIAt}} {
 		for i, to := range p.Idle {
 			p.add(record.E2E002, senders[i%len(senders)], to, k.kind, k.start+time.Duration(i)*time.Second)
 		}
@@ -188,7 +192,7 @@ func (p *Plan) outage() {
 	}{
 		{outageWaiting, 0, StopAt - 10*time.Second, false},
 		{outageRefused, StopAt + 10*time.Second, StopAt + StopFor - 10*time.Second, true},
-		{p.Profile.StopMails - outageWaiting, StopAt + StopFor + 10*time.Second, StopAt + StopFor + 70*time.Second, false},
+		{p.Profile.StopMails - outageWaiting, StopAt + StopFor + 10*time.Second, StopAt + StopFor + AfterBy, false},
 	} {
 		for k := range part.count {
 			p.add(record.E2E004, p.spreadOut[i%n], p.spreadOut[(i+1)%n], record.Task,
@@ -203,7 +207,7 @@ func (p *Plan) catchup() {
 	all := p.Profile.WaitingMails
 	for i := range all {
 		p.add(record.E2E005, p.spreadOut[2+i%fewSenders], p.Off, record.Task,
-			spread(i, all, 0, 2*time.Minute))
+			spread(i, all, 0, OffFor))
 	}
 }
 
