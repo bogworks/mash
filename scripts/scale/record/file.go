@@ -34,7 +34,7 @@ const (
 	CouldNotDecide Result = "COULD NOT DECIDE"
 )
 
-// ExitCode is the exit code of a run with this result: 0 PASS, 1 FAIL, 4 anything else.
+// ExitCode is the exit code of a run with this result: 0 PASS, 1 FAIL, 5 anything else.
 func (r Result) ExitCode() int {
 	switch r {
 	case Passed:
@@ -42,7 +42,7 @@ func (r Result) ExitCode() int {
 	case Failed:
 		return 1
 	}
-	return 4
+	return 5
 }
 
 // Check is one of the six checks of a run.
