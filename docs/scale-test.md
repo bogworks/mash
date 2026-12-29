@@ -1,0 +1,61 @@
+# The scale test
+
+The scale test runs a release candidate with 100 endpoints on 3 machines and one server. It sends 2,450 mails, cuts one
+machine's network, stops the server, and checks that every mail arrived once and in order. The "machines" are containers
+on one host. The endpoints are test mailboxes that run the real `mash serve`; there are no AI sessions.
+
+Make one run on every release candidate. From 0.7.1 the [release check](release.md) refuses a candidate without the
+record of a run that passed.
+
+## What it needs
+
+- A Linux amd64 host with podman and network access, and the Go toolchain that builds mash.
+- Room for four containers. Each is limited to 8 GB of memory and 2 processors. They are expected to use about 3 GB
+  together, and less than 2 GB of disk (estimates).
+- A quiet host. The run has time limits, and other heavy work, such as CI jobs, can make it miss one.
+- The full commit of the candidate, the one that will be tagged.
+
+It needs no NATS server and no mash setup: it makes its own server, keys and mailboxes, and does not read yours.
+
+## Run it
+
+From a clean checkout of the candidate:
+
+    scripts/scale-test <commit>
+
+A run is expected to take 20 to 30 minutes (an estimate), and is ended after 45. Progress is shown while it runs. At the
+end there is one line for each of the six checks, then the result:
+
+| Line | What it checks |
+|---|---|
+| `mail` | every mail of the run arrived once, at the right endpoint, each sender's in order |
+| `wake` | 10 idle sessions are woken by a task mail within 60 s, and not by an `fyi` |
+| `cut` | one machine loses its network for 3 minutes: the others still exchange mail, and `mash who` shows it offline within 90 s and online within 120 s of the return |
+| `stop` | the server is stopped for 3 minutes: sends are refused with an error, and all endpoints are back within 120 s without a restart |
+| `waiting` | 300 mails sent to an endpoint that is off all arrive when it comes on |
+| `who` | `mash who` matches what was running, at four moments |
+
+The record is `scale-<commit>.json`, with the commit shortened in the name. The run removes its containers, whatever the
+result. To stop it early, press Ctrl-C once and wait until it says that the containers are removed.
+
+## What the result means, and what to do
+
+| Result | Exit | Meaning |
+|---|---|---|
+| `PASS` | 0 | all six checks were made and passed |
+| `FAIL` | 1 | at least one check failed |
+| `COULD NOT DECIDE` | 4 | no check failed, but at least one could not be made (`NOT RUN`) |
+
+**After PASS:** keep the record and give it to the release check with `--scale scale-<commit>.json`. It counts for that
+commit and those binaries only: if the candidate changes, run the test again.
+
+**After FAIL:** do not tag, and do not repeat the run to get a PASS. Keep the record and the log, and open an issue with
+the failed lines; the record names the endpoints and the mails.
+
+- Mail missing, doubled, out of order or at the wrong endpoint always holds the release. Fix it, and run the test on the
+  new candidate.
+- A missed time limit holds the release until the maintainer decides. Say what else ran on the host at the time. The
+  release check has no switch that lets it through.
+
+**After COULD NOT DECIDE:** this says nothing about mash, and the release still waits. The `error:` line and the log say
+what stopped the run, for example a container that did not start. Put that right and run the test again.
