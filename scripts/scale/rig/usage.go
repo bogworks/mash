@@ -22,8 +22,11 @@ type Usage struct {
 
 type cgroupSample struct {
 	peak, current, cpuUsec, oomKills int64
-	at                               time.Time
+	up                               time.Duration // the host's time since its start, read with cpuUsec
 }
+
+// sampleMin is the shortest interval that is measured: the time has steps of 10 ms.
+const sampleMin = time.Second
 
 type sampler struct {
 	mu     sync.Mutex
@@ -33,16 +36,22 @@ type sampler struct {
 	done   chan struct{}
 }
 
+// The time is read beside the processor time: the answer itself may take a second or more to come back, and not always
+// the same, so the time of its arrival would make a short interval out of a long one.
 const sampleScript = `cd /sys/fs/cgroup || exit 1
 [ -r memory.peak ] && { read -r v < memory.peak; echo "peak $v"; }
 read -r v < memory.current; echo "current $v"
+read -r v _ < /proc/uptime; echo "up $v"
 while read -r k v; do echo "$k $v"; done < cpu.stat
 while read -r k v; do echo "$k $v"; done < memory.events`
 
-func parseSample(out string, at time.Time) cgroupSample {
-	s := cgroupSample{at: at}
+func parseSample(out string) cgroupSample {
+	var s cgroupSample
 	for _, line := range strings.Split(out, "\n") {
 		k, v, _ := strings.Cut(line, " ")
+		if up, err := strconv.ParseFloat(v, 64); k == "up" && err == nil {
+			s.up = time.Duration(up * float64(time.Second))
+		}
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			continue
@@ -75,9 +84,11 @@ func (p *sampler) add(name string, s cgroupSample) {
 	u.PeakMemory = max(u.PeakMemory, s.peak, s.current)
 	u.OOMKills = max(u.OOMKills, s.oomKills)
 	if l, ok := p.last[name]; ok {
-		if d := s.at.Sub(l.at).Microseconds(); d > 0 {
-			u.PeakCPUs = max(u.PeakCPUs, float64(s.cpuUsec-l.cpuUsec)/float64(d))
+		d := s.up - l.up
+		if d < sampleMin {
+			return // the next sample is compared with the same one
 		}
+		u.PeakCPUs = max(u.PeakCPUs, float64(s.cpuUsec-l.cpuUsec)/float64(d.Microseconds()))
 	}
 	p.last[name] = s
 }
@@ -97,7 +108,7 @@ func (r *Rig) Sample(ctx context.Context) {
 			defer cancel()
 			out, err := r.execIn(cctx, c, nil, "sh", "-c", sampleScript)
 			if err == nil {
-				r.usage.add(names[i], parseSample(out, time.Now()))
+				r.usage.add(names[i], parseSample(out))
 			}
 		}()
 	}

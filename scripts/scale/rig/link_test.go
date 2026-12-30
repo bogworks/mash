@@ -394,7 +394,7 @@ func TestLinkMeasured(t *testing.T) {
 	f.answers = map[string]*string{"/dev/tcp/$1": &trips}
 	var log strings.Builder
 	cfg.Log = &log
-	cfg.Runtime = &clockRuntime{fakeRuntime: f, off: -300 * time.Millisecond}
+	cfg.Runtime = &clockRuntime{fakeRuntime: f, off: -300 * time.Millisecond, wait: 100 * time.Millisecond}
 	r, err := Start(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -402,12 +402,19 @@ func TestLinkMeasured(t *testing.T) {
 	defer func() { _ = r.Close() }()
 	got := r.Links()
 	trip := record.Measurement{Name: "machine 2 round trip to the server", Value: "0.42", Unit: "ms"}
-	if len(got) != 2 || got[0] != trip ||
-		got[1].Name != "machine 2 clock ahead" || got[1].Unit != "ms" {
+	if len(got) != 3 || got[0] != trip ||
+		got[1].Name != "machine 2 clock ahead" || got[1].Unit != "ms" ||
+		got[2].Name != "machine 2 clock ahead, give or take" || got[2].Unit != "ms" {
 		t.Fatalf("measured %+v", got)
 	}
 	if ms, err := strconv.Atoi(got[1].Value); err != nil || ms < -350 || ms > -250 {
 		t.Errorf("clock ahead %s ms, want about -300", got[1].Value)
+	}
+	if ms, err := strconv.Atoi(got[2].Value); err != nil || ms < 50 || ms > 100 { // half of the 100 ms that the answer took
+		t.Errorf("give or take %s ms, want about 50", got[2].Value)
+	}
+	if want := "clock ahead " + got[1].Value + " ms, give or take " + got[2].Value + " ms\n"; !strings.Contains(log.String(), want) {
+		t.Errorf("no %q in the log: %s", want, log.String())
 	}
 	if !strings.Contains(log.String(), "machine 2 on second: round trip to the server 0.42 ms, clock ahead -") {
 		t.Errorf("log: %s", log.String())
