@@ -56,6 +56,16 @@ func TestMain(m *testing.M) {
 		case "stuck":
 			signal.Ignore(syscall.SIGQUIT)
 			time.Sleep(time.Hour)
+		case "alone":
+			lock := os.Getenv("FIXTURE_LOG") + ".lock"
+			if err := os.Mkdir(lock, 0o700); err != nil {
+				fmt.Println("another part is running:", err)
+				os.Exit(1)
+			}
+			time.Sleep(time.Second)
+			rc := m.Run()
+			os.Remove(lock)
+			os.Exit(rc)
 		}
 	}
 	rc := m.Run()
@@ -513,6 +523,7 @@ func TestRun_refusesArguments(t *testing.T) {
 		{[]string{"-parts", "3", "-timeout", "5m", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "0", "-timeout", "5m", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "3", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-atonce", "-1", "-timeout", "5m", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "99", "-timeout", "5m", "./..."}, 1, "too few for 99 parts"},
 		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "./other"}, 1, "fixture/slow is not one of the packages"},
 		{[]string{"-split", "./...", "-parts", "3", "-timeout", "5m", "./..."}, 1, "is 3 packages, want 1"},
@@ -532,6 +543,25 @@ func TestRun_refusesArguments(t *testing.T) {
 		if rc := run(tc.args, &out, &out); rc != tc.rc || !strings.Contains(out.String(), tc.want) {
 			t.Errorf("%q: exit %d, want %d and an output with %q:\n%s", tc.args, rc, tc.rc, tc.want, out.String())
 		}
+	}
+}
+
+// With -atonce 1 no two parts of a package run at the same time, and every test still runs. Each part of the fixture fails
+// when it finds another one running.
+func TestRun_atonce(t *testing.T) {
+	log := newFixture(t, "alone")
+	var out bytes.Buffer
+	w := &lockedWriter{w: &out}
+	if rc := run([]string{"-split", "./slow", "-parts", "3", "-atonce", "1", "-timeout", "5m", "./..."}, w, w); rc != 0 {
+		t.Fatalf("exit %d:\n%s", rc, out.String())
+	}
+	for i := range 3 {
+		if part := fmt.Sprintf("fixture/slow (part %d of 3, ", i+1); !strings.Contains(out.String(), part) {
+			t.Errorf("part %d did not run:\n%s", i+1, out.String())
+		}
+	}
+	if got := ran(t, log); len(got) == 0 {
+		t.Error("no test ran")
 	}
 }
 

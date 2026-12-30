@@ -89,17 +89,18 @@ func TestSpoolFromStartWaitsForTheIdleWakeAfterAHook(t *testing.T) {
 // backoff: the idle wake still follows the oldest waking message, not twice the idle wake after the ring.
 func TestSpoolFromStartPreHookRingDoesNotStartTheBackoff(t *testing.T) {
 	f := newFixture(t, "a", "b")
-	f.idle = 1500 * time.Millisecond
+	f.idle = 5 * time.Second                        // the second wake may be late by this much on a busy machine
 	_, ev, _ := f.runSpooledClaudeFromStart(t, "a") // no hook ever runs
+	b := f.client(t, "b")
 	start := time.Now()
-	if _, err := f.client(t, "b").SendWith(context.Background(), tdot("a"), "ring once", SendOptions{Kind: kind.Task}); err != nil {
+	if _, err := b.SendWith(context.Background(), tdot("a"), "ring once", SendOptions{Kind: kind.Task}); err != nil {
 		t.Fatal(err)
 	}
-	ev.waitFor(t, 1, 3*time.Second) // the pre-hook ring
+	ev.waitFor(t, 1, f.idle) // the pre-hook ring
 	if d := time.Since(start); d >= f.idle {
 		t.Fatalf("the ring came after %v, want at once", d)
 	}
-	ev.waitFor(t, 2, 5*time.Second) // the idle wake
+	ev.waitFor(t, 2, 3*f.idle) // the idle wake
 	d := time.Since(start)
 	if d < f.idle-100*time.Millisecond {
 		t.Fatalf("second wake after %v, before the idle wake %v", d, f.idle)

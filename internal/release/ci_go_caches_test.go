@@ -380,12 +380,12 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		return got
 	}
 	untagged, policy, all := suite("untagged", ""), suite("policy", ""), suite("all", "")
-	const test = "go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -split ./cmd/mash/ -parts "
+	const test = "go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -split ./cmd/mash/ -parts 8 -atonce 4 -timeout 30m "
 	// The first shard vets too, the others only test.
-	if got, want := suite("untagged", "1/2"), []string{"go vet ./...", test + "8 -timeout 30m -shard 1/2 ./..."}; !slices.Equal(got, want) {
+	if got, want := suite("untagged", "1/2"), []string{"go vet ./...", test + "-shard 1/2 ./..."}; !slices.Equal(got, want) {
 		t.Errorf("shard 1/2 runs %q, want %q", got, want)
 	}
-	if got, want := suite("untagged", "2/2"), []string{test + "8 -timeout 30m -shard 2/2 ./..."}; !slices.Equal(got, want) {
+	if got, want := suite("untagged", "2/2"), []string{test + "-shard 2/2 ./..."}; !slices.Equal(got, want) {
 		t.Errorf("shard 2/2 runs %q, want %q", got, want)
 	}
 	for _, tc := range []struct {
@@ -394,7 +394,7 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	}{
 		{"untagged", untagged, []string{
 			"go vet ./...",
-			test + "4 -timeout 30m ./...",
+			test + "./...",
 		}},
 		{"policy", policy, []string{
 			"go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/",

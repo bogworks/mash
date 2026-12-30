@@ -1,12 +1,15 @@
 // Command ci-test-parts is the go test step of .github/actions/go-test: go test -count=1 -race over the packages given,
 // with the tests of each slow package named by -split run in several processes side by side (ADR 0275, ADR 0285).
 //
-//	ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>
+//	ci-test-parts -split <package>... -parts <n> -timeout <d> [-atonce <n>] [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>
 //
 // The packages other than the split ones run in one go test command, beside the parts. The test binary of each split
 // package is built once and run once per part, as go test runs it: in the package's directory, with the environment and
 // the timeout given. Each part has a temporary folder of its own (TMPDIR). -skip leaves out what go test -skip leaves
 // out, for a pattern without a slash.
+//
+// -atonce n runs at most n parts of a package at the same time; the next starts when one ends, and its timeout starts then.
+// More parts than that make each part shorter without more processes side by side.
 //
 // No list of tests is kept anywhere: the binary lists its tests (tests, examples and fuzz targets, whose seeds run as
 // tests), and test number i goes to part i modulo n. That order is the order of the source files, so slow tests that
@@ -64,6 +67,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	})
 	n := fs.Int("parts", 0, "the number of parts of each split package")
 	timeout := fs.Duration("timeout", 0, "the timeout of one package, and of one part")
+	atonce := fs.Int("atonce", 0, "run at most this many parts of a package at the same time; 0 is all of them")
 	tags := fs.String("tags", "", "build tags")
 	skip := fs.String("skip", "", "leave out the tests this pattern matches, as go test -skip does; no slash")
 	shard := fs.String("shard", "", "i/n: run share i of n of the parts and of the other packages")
@@ -72,11 +76,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	i, of, shardOK := parseShard(*shard)
 	skipped, err := regexp.Compile(*skip)
-	if len(split) == 0 || slices.Contains(split, "") || *n < 1 || *timeout <= 0 || fs.NArg() == 0 || err != nil || strings.Contains(*skip, "/") || !shardOK || of > *n {
-		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>")
+	if len(split) == 0 || slices.Contains(split, "") || *n < 1 || *atonce < 0 || *timeout <= 0 || fs.NArg() == 0 || err != nil || strings.Contains(*skip, "/") || !shardOK || of > *n {
+		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package>... -parts <n> -timeout <d> [-atonce <n>] [-tags <tags>] [-skip <pattern>] [-shard <i>/<n>] <packages>")
 		return 2
 	}
 	r := &runner{n: *n, shard: i, shards: of, timeout: *timeout, tags: *tags, out: &lockedWriter{w: stdout}, err: &lockedWriter{w: stderr}}
+	if r.atonce = *atonce; r.atonce == 0 {
+		r.atonce = *n
+	}
 	if *shard != "" {
 		fmt.Fprintf(r.out, "shard %d of %d\n", i, of)
 	}
@@ -105,7 +112,7 @@ func parseShard(s string) (i, n int, ok bool) {
 func (r *runner) mine(k int) bool { return k%r.shards == r.shard-1 }
 
 type runner struct {
-	n             int
+	n, atonce     int
 	shard, shards int
 	timeout       time.Duration
 	tags          string
@@ -162,11 +169,14 @@ func (r *runner) run(split, patterns []string) error {
 		})
 	}
 	for k, p := range pkgs {
+		running := make(chan struct{}, r.atonce)
 		for i, tests := range p.parts {
 			if !r.mine(i) {
 				continue
 			}
 			wg.Go(func() {
+				running <- struct{}{}
+				defer func() { <-running }()
 				slot := k*r.n + i
 				name := fmt.Sprintf("%s (part %d of %d, %d tests)", p.path, i+1, len(p.parts), len(tests))
 				partTmp := filepath.Join(tmp, fmt.Sprintf("%d-%d", k+1, i+1))
