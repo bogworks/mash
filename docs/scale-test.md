@@ -2,7 +2,8 @@
 
 The scale test runs a release candidate with 100 endpoints on 3 machines and one server. It sends 2,450 mails, cuts one
 machine's network, stops the server, and checks that every mail arrived once and in order. The "machines" are containers
-on one host. The endpoints are test mailboxes that run the real `mash serve`; there are no AI sessions.
+on one host, or [on two](#run-it-on-two-hosts). The endpoints are test mailboxes that run the real `mash serve`; there are
+no AI sessions.
 
 Make one run on every release candidate. From 0.7.1 the [release check](release.md) refuses a candidate without the
 record of a run that passed.
@@ -41,6 +42,29 @@ event of the run. It removes its containers, whatever the result, and warns if i
 To stop it early, press Ctrl-C once and wait for the line that begins with `RESULT:`.
 
 Another run of the same commit writes over the record and the log. Move them away first if you still need them.
+
+## Run it on two hosts
+
+One of the machines can run on a second host, so that its mail crosses a real network:
+
+    scripts/scale-test --second-host bob@192.0.2.20 --publish 192.0.2.10:4222 <commit>
+
+- `--second-host` is what you would give `ssh` to reach the second host. ssh must get in without asking for anything.
+- `--publish` is an IP address of the first host, and a free port on it, that both hosts can reach. The test's server
+  listens there while the run lasts. It takes TLS connections and signed-in users only.
+
+The second host needs:
+
+- Linux on amd64 with podman and network access, and room for one container with the limits above.
+- podman's socket, for the user that ssh signs in as: `systemctl --user enable --now podman.socket`.
+- That user's services running without a login: `loginctl enable-linger`.
+- A clock within one second of the first host's. The run stops at the start if it is not. Keep both on time synchronization: a
+  smaller difference is in the record (`clock ahead`) but is not taken off the times that are judged (#3453).
+
+It needs no Go and no checkout. The run copies the programs there, and removes its container at the end.
+
+If the ssh connection is lost, the run stops with `the connection to <host> was lost`, and cannot pass. The container on
+the second host may then still be there. The file `rig-ids.json` in the run's directory names it.
 
 ## What the result means, and what to do
 
