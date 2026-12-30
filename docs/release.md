@@ -365,6 +365,10 @@ amd64 machine with network access. Each makes one container and removes it. Keep
    here because the default, `origin/main`, is refused when X is the newest commit on main. If a change since the
    previous release alters the handling of repeated mail on purpose, the lines differ: name that change in the record.
 
+## Before every release: the scale test
+
+Run the [scale test](scale-test.md) on X, and keep its record: from 0.7.1 the gate of step 3 needs it (`--scale <file>`).
+
 ## Before a minor release: the live stranger tier
 
 Before tagging a minor release, run the live tier of the "setups unlike ours" matrix against the

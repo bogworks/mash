@@ -47,7 +47,7 @@ Start with the [README](../README.md). What changed in each release: [CHANGELOG]
 - [Architecture](architecture.md)
 - [mash and the SAP Go SDK](sdk-mapping.md): which pieces move onto the SDK, which stay in mash, and why
 - [Decisions (ADRs)](decisions/INDEX.md)
-- [Releasing](release.md)
+- [Releasing](release.md) and [the scale test](scale-test.md) that each release candidate must pass
 - [Review gate](review/in-session-loop.md)
 
 ## Internal records (not user documentation)
