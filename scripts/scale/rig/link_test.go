@@ -472,6 +472,13 @@ func TestNothingMeasuredHere(t *testing.T) {
 
 // The scripts that run in a machine's container, in a real bash against a listener here.
 func TestLinkScripts(t *testing.T) {
+	major, err := exec.Command("bash", "-c", "echo ${BASH_VERSINFO[0]}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(string(major))); err != nil || n < 5 {
+		t.Skipf("bash %q here has no EPOCHREALTIME, which came with bash 5; the machines' image has it", major)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
