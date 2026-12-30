@@ -94,6 +94,9 @@ to the first address. For the second, copy the options and set `Address` and
 folder rule holds only when neither `MASH_CREDS` nor `"creds"` in `config.json`
 names a file.
 
+[The two-endpoint example](../example_test.go), `Example_twoEndpoints`, does
+this: Alice and Bob write to each other, and each reads what the other sent.
+
 A longer program, which saves its mail and answers prompts, is
 [the example](../example/main.go). In a checkout of mash,
 `go run ./example FOLDER` runs it. From your own module, which has added mash,
@@ -316,7 +319,8 @@ when the endpoint answered; false does not prove that it is down.
 
 ## Try it
 
-While your program runs as Alice, write to it as Bob:
+The first program ends at once. While [the example](../example/main.go) runs as
+Alice, write to it as Bob:
 
 ```sh
 MASH_ENDPOINT=team.dev.bob mash send team.dev.alice "hello"
