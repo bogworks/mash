@@ -10,12 +10,17 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/bogworks/mash/scripts/scale/drive"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
+// repo makes a repository of one commit. A run in it finds 1 TiB of disk free, whatever this machine has.
 func repo(t *testing.T) string {
 	t.Helper()
+	old := freeDisk
+	t.Cleanup(func() { freeDisk = old })
+	freeDisk = func(string) (uint64, error) { return 1 << 40, nil }
 	dir := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-q"},
@@ -181,6 +186,36 @@ func TestErrorsFit80Columns(t *testing.T) {
 				t.Errorf("%.20q: %d columns: %s", args, n, line)
 			}
 		}
+	}
+}
+
+func TestBatchSize(t *testing.T) {
+	for _, c := range []struct {
+		processors, machines int
+		cpus                 float64
+		want                 int
+	}{{4, 3, 2, 32}, {64, 3, 2, 48}, {64, 3, 0.5, 12}, {4, 3, 0.01, 1}, {64, 3, 0.3, 8}} {
+		if got := batchSize(c.processors, c.machines, c.cpus); got != c.want {
+			t.Errorf("%d processors, %d machines of %v: %d, want %d", c.processors, c.machines, c.cpus, got, c.want)
+		}
+	}
+}
+
+func TestCheckDisk(t *testing.T) {
+	const need = 4 << 30 // 3 GiB and 2 MiB for each of 512
+	if err := checkDisk(need, 512); err != nil {
+		t.Error(err)
+	}
+	err := checkDisk(need-1, 512)
+	if err == nil || !strings.Contains(err.Error(), "needs 4096 MiB, 4095 MiB are free") {
+		t.Errorf("one byte short: %v", err)
+	}
+}
+
+func TestLimitsAreSaid(t *testing.T) {
+	const want = "Limits: 25 min for all sessions to start, 80 min for the whole run."
+	if got := limitsLine(drive.Limits(500)); got != want {
+		t.Errorf("limits for 500: %q", got)
 	}
 }
 

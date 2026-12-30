@@ -51,6 +51,9 @@ type Plan struct {
 	spreadOut []string
 }
 
+// SpreadOut is the addresses of Endpoints with one of each machine in turn.
+func (p Plan) SpreadOut() []string { return slices.Clone(p.spreadOut) }
+
 // Body is the whole text of the mail with this mark. It is one line, so that it
 // reads the same when it is shown quoted.
 func Body(mark string) string {

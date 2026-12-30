@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -31,9 +32,6 @@ import (
 	"github.com/bogworks/mash/scripts/scale/rig"
 	"github.com/bogworks/mash/scripts/scale/screen"
 )
-
-// wholeRun is how long a run may take before it is ended.
-const wholeRun = 45 * time.Minute
 
 // standInDir is the stand-in program's source. It is part of the test, so it is built from this checkout, not from the
 // commit under test.
@@ -114,6 +112,15 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	if err != nil {
 		return broke(err)
 	}
+	// Before anything is written: a run that would fill the disk is refused.
+	free, err := freeDisk(root)
+	if err != nil {
+		return broke(fmt.Errorf("the free disk of %s: %w", root, err))
+	}
+	if err := checkDisk(free, p.Endpoints); err != nil {
+		return broke(err)
+	}
+	startUp, wholeRun := drive.Limits(p.Endpoints)
 	ctx, cancel := context.WithTimeoutCause(ctx, wholeRun, fmt.Errorf("the run took longer than %v", wholeRun))
 	defer cancel()
 
@@ -129,7 +136,12 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	o := drive.Options{Commit: commit, Profile: p, Out: root, Stdout: stdout, Stderr: stderr, Live: terminal(stderr)}
+	limits := limitsLine(startUp, wholeRun)
+	_, _ = fmt.Fprintln(stderr, limits)
+	_, _ = fmt.Fprintln(log, limits)
+
+	o := drive.Options{Commit: commit, Profile: p, Out: root, Stdout: stdout, Stderr: stderr, Live: terminal(stderr),
+		Batch: batchSize(runtime.NumCPU(), p.Machines, *cpus)}
 	// Connected before the build, so that a host that cannot be used is heard of at once.
 	var link *rig.Link
 	var cause error
@@ -157,6 +169,35 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		o.Stage = drive.RigStage(cfg, built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// freeDisk says how many bytes are free to write in dir. Tests give their own.
+var freeDisk = func(dir string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// limitsLine says which limits hold for the run.
+func limitsLine(startUp, whole time.Duration) string {
+	return fmt.Sprintf("Limits: %.3g min for all sessions to start, %.3g min for the whole run.",
+		startUp.Minutes(), whole.Minutes())
+}
+
+// batchSize is how many sessions are started together: 8 for each processor the containers can use.
+func batchSize(processors, machines int, cpus float64) int {
+	return max(1, int(math.Ceil(8*min(float64(processors), float64(machines)*cpus))))
+}
+
+// checkDisk refuses a run with less than 3 GiB and 2 MiB for each endpoint free where it writes.
+func checkDisk(free uint64, endpoints int) error {
+	need := 3<<30 + uint64(endpoints)<<21
+	if free < need {
+		return fmt.Errorf("too little free disk: the run needs %d MiB, %d MiB are free", need>>20, free>>20)
+	}
+	return nil
 }
 
 // checkSecondHost says what is wrong with --second-host and --publish, of which both or neither are given.

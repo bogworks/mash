@@ -35,6 +35,7 @@ type run struct {
 	log    io.Writer
 	start  time.Time
 	abort  context.CancelCauseFunc
+	batch  int // how many sessions are started together; 0: all
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced at every report

@@ -48,6 +48,7 @@ type Options struct {
 	Live     bool              // Stderr is a terminal
 	Stage    Stage
 	Hosts    int // how many hosts the containers are on; 0: 1
+	Batch    int // how many sessions are started together, the next when those are up; 0: all
 	// Lost, when not nil, is closed when the connection to the host named Second is lost: the run then stops.
 	Lost   <-chan struct{}
 	Second string
@@ -195,6 +196,7 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 			}
 			defer func() { ferr = errors.Join(ferr, w.Close()) }()
 			r := newRun(p, e.World, scr, log, w, start)
+			r.batch = o.Batch
 			defer func() {
 				r.mu.Lock()
 				defer r.mu.Unlock()

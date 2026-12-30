@@ -34,6 +34,11 @@ type mesh struct {
 	noPrompt    bool   // the stand-in does not know "prompt"
 	dies        bool   // one session ends by itself, and is back at once: no check sees it
 	cutUnlisted bool   // mash who never shows the cut machine offline
+
+	stuck   string            // the address of a session that never comes up
+	onTakes time.Duration     // how long a session takes to come up
+	started []record.Endpoint // in the order of the starts
+	onAt    []int             // how many sessions were on at each start
 }
 
 type fakeMail struct {
@@ -61,6 +66,13 @@ func newMesh(p record.Profile) *mesh {
 func (m *mesh) Start(_ context.Context, e record.Endpoint, report func(Report), _ func(error)) (Session, error) {
 	s := &fakeSession{m: m, e: e, report: report, work: make(chan func(), 10000), done: make(chan struct{})}
 	m.mu.Lock()
+	on := 0
+	for _, x := range m.sessions {
+		if x.on {
+			on++
+		}
+	}
+	m.started, m.onAt = append(m.started, e), append(m.onAt, on)
 	m.sessions[e.Address] = s
 	m.mu.Unlock()
 	go func() {
@@ -127,6 +139,10 @@ func (s *fakeSession) poke() {
 
 func (s *fakeSession) On() {
 	s.work <- func() {
+		if s.e.Address == s.m.stuck {
+			return
+		}
+		time.Sleep(s.m.onTakes)
 		s.m.mu.Lock()
 		s.m.starts++
 		s.on, s.pid = true, s.m.starts
