@@ -144,10 +144,17 @@ func (r *Rig) remove(ctx context.Context, res Resource) error {
 }
 
 // Close removes everything the run made, containers before the network and the newest first, by the recorded ids. It
-// goes on past a failure and returns them all. It may be called again, to try what failed.
+// goes on past a failure and returns them all. It may be called again, to try what failed. Once all is removed and that
+// is saved, it does nothing more: the directory may by then hold a newer run's record.
 func (r *Rig) Close() error {
 	r.closing.Lock()
 	defer r.closing.Unlock()
+	r.mu.Lock()
+	closed := r.state.Closed
+	r.mu.Unlock()
+	if closed {
+		return nil
+	}
 	r.stopSampling()
 	r.keepServerLog()
 	r.mu.Lock()
@@ -176,7 +183,11 @@ func (r *Rig) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.state.Closed = err == nil
-	return errors.Join(err, r.save())
+	serr := r.save()
+	if serr != nil {
+		r.state.Closed = false // not saved: a later Close tries again
+	}
+	return errors.Join(err, serr)
 }
 
 // keepServerLog copies the server's log out while its container is still there. A log that is not there, or does not

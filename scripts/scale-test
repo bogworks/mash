@@ -1,0 +1,23 @@
+#!/bin/sh
+# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n] <commit>
+# The command is built first and run directly, so its exit code reaches the caller: 0 pass, 1 fail, 2 wrong usage,
+# 3 cancelled, 5 could not decide.
+# The record, the log and the run's directory are written to the repository root.
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)" || exit 5
+tmp="$(mktemp -d)" || exit 5
+trap 'rm -rf "$tmp"' EXIT
+# An interrupt during the build cancels. Later it goes to the command, which takes the containers down; this script
+# waits for it.
+cancelled=
+trap 'cancelled=1' INT TERM HUP
+cd "$root" || exit 5
+toolchain="$(sed -n 's/^const Toolchain = "\(.*\)"$/\1/p' internal/release/build.go)" || toolchain=
+[ -n "$toolchain" ] || { echo "scale-test: cannot read the toolchain from internal/release/build.go" >&2; exit 5; }
+GOWORK=off GOENV=off GOFLAGS= GOEXPERIMENT= GOTOOLCHAIN="$toolchain" CGO_ENABLED=0 go build -o "$tmp/scale" ./scripts/scale || {
+	[ -z "$cancelled" ] || exit 3
+	echo "scale-test: cannot build the test" >&2
+	exit 5
+}
+[ -z "$cancelled" ] || exit 3
+"$tmp/scale" "$@"

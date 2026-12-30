@@ -119,7 +119,7 @@ func (p *Plan) flow() {
 	all, hot := p.Profile.FlowMails, p.Profile.HotMails
 	toMailbox, other := 0, 0
 	for i := range all {
-		at := spread(i, all, 0, FlowFor-30*time.Second)
+		at := spread(i, all, 0, FlowFor-90*time.Second) // the last mail has its wake time left
 		if (i+1)*hot/all > i*hot/all {
 			from := p.spreadOut[1+toMailbox%fewSenders]
 			toMailbox++
@@ -182,8 +182,14 @@ func (p *Plan) cut() {
 }
 
 // outage: mail left waiting, then sends that must fail, then new mail.
+//
+// The waiting mail is fyi, and goes to endpoints that send nothing before the stop: a task would wake its receiver,
+// and a send of its own would show it what waits, so either way it would be read before the server is stopped. The
+// driver prompts the receivers once the server is back. With few endpoints a receiver gets more than one.
 func (p *Plan) outage() {
 	n := len(p.spreadOut)
+	// The first ones receive, and as many from the second half send: no endpoint does both.
+	pairs := min(outageWaiting, n/2)
 	i := 0
 	for _, part := range []struct {
 		count       int
@@ -195,8 +201,11 @@ func (p *Plan) outage() {
 		{p.Profile.StopMails - outageWaiting, StopAt + StopFor + 10*time.Second, StopAt + StopFor + AfterBy, false},
 	} {
 		for k := range part.count {
-			p.add(record.E2E004, p.spreadOut[i%n], p.spreadOut[(i+1)%n], record.Task,
-				spread(k, part.count, part.first, part.last))
+			from, to, kind := p.spreadOut[i%n], p.spreadOut[(i+1)%n], record.Task
+			if part.first < StopAt {
+				from, to, kind = p.spreadOut[n/2+k%pairs], p.spreadOut[k%pairs], record.FYI
+			}
+			p.add(record.E2E004, from, to, kind, spread(k, part.count, part.first, part.last))
 			p.Sends[len(p.Sends)-1].ExpectRefused = part.refused
 			i++
 		}

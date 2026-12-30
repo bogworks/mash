@@ -156,8 +156,8 @@ func TestStartAndClose(t *testing.T) {
 	if got := r.Endpoints(); len(got) != 4 || got[3].Machine != 3 {
 		t.Errorf("endpoints: %v", got)
 	}
-	if len(r.Binaries()) != 4 || len(r.Machines()) != 3 || r.ServerURL() != "tls://10.89.7.2:4222" {
-		t.Errorf("binaries %v, machines %v, server %s", r.Binaries(), r.Machines(), r.ServerURL())
+	if len(r.sums) != 4 || len(r.Machines()) != 3 || r.ServerURL() != "tls://10.89.7.2:4222" {
+		t.Errorf("binaries %v, machines %v, server %s", r.sums, r.Machines(), r.ServerURL())
 	}
 	if err := errors.Join(r.Close(), r.Close()); err != nil {
 		t.Fatal(err)
@@ -648,6 +648,33 @@ func TestOneStartClaimsTheDirectory(t *testing.T) {
 	}
 	if err := r.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+// A rig that is closed does not write again over the record of a newer run in the same directory.
+func TestSecondCloseLeavesNewerRecord(t *testing.T) {
+	cfg, _ := testConfig(t)
+	a, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadState(filepath.Join(cfg.Dir, IDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.RunID != b.RunID() || s.Closed || len(s.Resources) != 5 {
+		t.Errorf("the newer run's record: %+v", s)
 	}
 }
 

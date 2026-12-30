@@ -432,15 +432,6 @@ func (r *Rig) ServerURL() string { return r.serverURL }
 // Endpoints lists the endpoints and the machine of each, as record.Endpoints does.
 func (r *Rig) Endpoints() []record.Endpoint { return slices.Clone(r.endpoints) }
 
-// Binaries is the sha256 of each program the rig copied in, by name, for the record.
-func (r *Rig) Binaries() map[string]string {
-	out := map[string]string{}
-	for n, s := range r.sums {
-		out[n] = s
-	}
-	return out
-}
-
 // Machines is the machines of this rig for the record.
 func (r *Rig) Machines() []record.Machine {
 	host, err := os.Hostname()

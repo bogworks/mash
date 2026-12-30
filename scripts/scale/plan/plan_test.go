@@ -165,11 +165,32 @@ func TestCut(t *testing.T) {
 }
 
 func TestOutage(t *testing.T) {
-	p, _ := made(t, 100, 3)
-	for _, s := range in(p, record.E2E004) {
-		down := s.At >= StopAt && s.At < StopAt+StopFor
-		if down != s.ExpectRefused {
-			t.Errorf("%s at %s: refused %v", s.Mark, s.At, s.ExpectRefused)
+	odd := []struct{ endpoints, machines int }{{21, 3}, {39, 3}, {41, 3}}
+	for _, size := range append(slices.Clone(sizes), odd...) {
+		p, _ := made(t, size.endpoints, size.machines)
+		senders, receivers, waiting := map[string]bool{}, map[string]bool{}, 0
+		for _, s := range in(p, record.E2E004) {
+			down := s.At >= StopAt && s.At < StopAt+StopFor
+			if down != s.ExpectRefused {
+				t.Errorf("%v: %s at %s: refused %v", size, s.Mark, s.At, s.ExpectRefused)
+			}
+			want := record.Task
+			if s.At < StopAt {
+				want = record.FYI
+				senders[s.From], receivers[s.To] = true, true
+				waiting++
+			}
+			if s.Kind != want {
+				t.Errorf("%v: %s at %s: %s, want %s", size, s.Mark, s.At, s.Kind, want)
+			}
+		}
+		if waiting != 20 || len(receivers) != min(20, size.endpoints/2) {
+			t.Errorf("%v: %d waiting for %d endpoints", size, waiting, len(receivers))
+		}
+		for a := range receivers {
+			if senders[a] {
+				t.Errorf("%v: %s waits for mail and sends before the stop", size, a)
+			}
 		}
 	}
 }
