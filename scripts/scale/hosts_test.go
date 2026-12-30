@@ -23,7 +23,7 @@ func TestSecondHostUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"--second-host", "second", "HEAD"},
 		{"--publish", "192.0.2.10:14222", "HEAD"},
-		{"--second-host", "second", "--publish", "192.0.2.10:14222", "--machines", "1", "HEAD"},
+		{"--second-host", "second", "--publish", "192.0.2.10:14222", "--machines", "2", "HEAD"},
 		{"--second-host", "-x", "--publish", "192.0.2.10:14222", "HEAD"},
 		{"--second-host", "second", "--publish", "127.0.0.1:14222", "HEAD"},
 		{"--second-host", "second", "--publish", "192.0.2.10", "HEAD"},
@@ -124,7 +124,11 @@ func TestLinkClosedWhenTheBuildFails(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	fakeSSH(t, `for a; do [ "$a" = -N ] && { echo $$ > `+pidFile+`; exec sleep 60; }; done
 echo '/run/user/1000/podman/podman.sock|true|amd64'`, pidFile)
-	tmp := t.TempDir()
+	tmp, err := os.MkdirTemp("", "t") // short: a socket's path has a limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	t.Setenv("TMPDIR", tmp)
 	var out, errOut bytes.Buffer
 	var during []string

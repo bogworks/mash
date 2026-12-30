@@ -168,8 +168,8 @@ func checkSecondHost(second, publish string, machines int) error {
 		return errors.New("--second-host and --publish need each other")
 	case strings.HasPrefix(second, "-"):
 		return errors.New("--second-host needs an ssh destination")
-	case machines < 2:
-		return errors.New("--second-host needs --machines of 2 or more")
+	case machines < 3:
+		return errors.New("--second-host needs --machines of 3 or more")
 	case rig.CheckPublish(publish) != nil:
 		return errors.New("--publish needs an IP address of this host and a port, as 192.0.2.10:4222")
 	}
