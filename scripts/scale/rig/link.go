@@ -319,10 +319,13 @@ func (r *Rig) measureLink(ctx context.Context, m int, c container) error {
 	ahead := theirs.Sub(before.Add(round / 2))
 	ms := strconv.FormatFloat(trip.Seconds()*1000, 'f', 2, 64)
 	aheadMS := strconv.FormatInt(ahead.Round(time.Millisecond).Milliseconds(), 10)
-	r.logf("machine %d on %s: round trip to the server %s ms, clock ahead %s ms", m, c.host.Name, ms, aheadMS)
+	marginMS := strconv.FormatInt((round / 2).Round(time.Millisecond).Milliseconds(), 10)
+	r.logf("machine %d on %s: round trip to the server %s ms, clock ahead %s ms, give or take %s ms",
+		m, c.host.Name, ms, aheadMS, marginMS)
 	r.links = append(r.links,
 		record.Measurement{Name: fmt.Sprintf("machine %d round trip to the server", m), Value: ms, Unit: "ms"},
-		record.Measurement{Name: fmt.Sprintf("machine %d clock ahead", m), Value: aheadMS, Unit: "ms"})
+		record.Measurement{Name: fmt.Sprintf("machine %d clock ahead", m), Value: aheadMS, Unit: "ms"},
+		record.Measurement{Name: fmt.Sprintf("machine %d clock ahead, give or take", m), Value: marginMS, Unit: "ms"})
 	if ahead.Abs()-round/2 > clockApartMax {
 		how := "ahead of"
 		if ahead < 0 {

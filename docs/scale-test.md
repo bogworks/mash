@@ -51,15 +51,18 @@ One of the machines can run on a second host, so that its mail crosses a real ne
 
 - `--second-host` is what you would give `ssh` to reach the second host. ssh must get in without asking for anything.
 - `--publish` is an IP address of the first host, and a free port on it, that both hosts can reach. The test's server
-  listens there while the run lasts. It takes TLS connections and signed-in users only.
+  listens there while the run lasts. It takes TLS connections and signed-in users only. An address in `10.0.2.0/24`,
+  as many virtual machines have, does not work where rootless podman uses that network for its containers
+  (slirp4netns): the run then stops with `the server at tls://... did not answer`.
 
 The second host needs:
 
 - Linux on amd64 with podman and network access, and room for one container with the limits above.
 - podman's socket, for the user that ssh signs in as: `systemctl --user enable --now podman.socket`.
 - That user's services running without a login: `loginctl enable-linger`.
-- A clock within one second of the first host's. The run stops at the start if it is not. Keep both on time synchronization: a
-  smaller difference is in the record (`clock ahead`) but is not taken off the times that are judged (#3453).
+- A clock within one second of the first host's. The run stops at the start if it is not. Keep both on time
+  synchronization: a smaller difference is in the record (`clock ahead`, and `give or take` for how exact that figure
+  is) but is not taken off the times that are judged (#3453).
 
 It needs no Go and no checkout. The run copies the programs there, and removes its container at the end.
 
