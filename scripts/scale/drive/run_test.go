@@ -178,6 +178,66 @@ func tries(t *testing.T, r result) (sent map[string][]record.Event, refused, aft
 
 // The mail accepted before the stop wakes nobody, so it is still unread when the server stops, and is read after the
 // start only because its receivers are prompted.
+func TestRunStartsSessionsInBatches(t *testing.T) {
+	m := newMesh(record.Standard())
+	m.onTakes = time.Second
+	r := runFake(t, m, Options{Batch: 8}, nil, 0)
+	if r.code != 0 || len(m.started) != 100 {
+		t.Fatalf("code %d, %d started:\n%s", r.code, len(m.started), r.output)
+	}
+	for i, on := range m.onAt {
+		if on != i/8*8 {
+			t.Fatalf("start %d with %d sessions on, want %d", i, on, i/8*8)
+		}
+	}
+	first := map[int]bool{}
+	for _, e := range m.started[:8] {
+		first[e.Machine] = true
+	}
+	if len(first) != 3 {
+		t.Errorf("the first batch is on machines %v", first)
+	}
+}
+
+// The wait is for all batches together, and no batch follows one that did not come up.
+func TestRunBatchNotUp(t *testing.T) {
+	p, err := plan.New(record.Standard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		stuck   string
+		onTakes time.Duration
+		started int
+		said    string
+	}{
+		{"one stays down", p.SpreadOut()[8], 0, 16, "15 of 100"},
+		{"slow together", "", 30 * time.Second, 80, "72 of 100"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newMesh(record.Standard())
+			m.stuck, m.onTakes = c.stuck, c.onTakes
+			r := runFake(t, m, Options{Batch: 8}, nil, 0)
+			if r.code != 5 || len(m.started) != c.started || !strings.Contains(r.log, c.said) || r.took > 7*time.Minute {
+				t.Errorf("code %d, %d started, took %v:\n%s", r.code, len(m.started), r.took, r.log)
+			}
+		})
+	}
+}
+
+func TestLimits(t *testing.T) {
+	for n, want := range map[int][2]time.Duration{
+		20: {5 * time.Minute, 45 * time.Minute}, 100: {5 * time.Minute, 45 * time.Minute},
+		300: {15 * time.Minute, 62*time.Minute + 30*time.Second}, 500: {25 * time.Minute, 80 * time.Minute},
+		1000: {50 * time.Minute, 80 * time.Minute},
+	} {
+		if startUp, whole := Limits(n); startUp != want[0] || whole != want[1] {
+			t.Errorf("%d endpoints: %v and %v, want %v", n, startUp, whole, want)
+		}
+	}
+}
+
 func TestRunReadsWaitingMailAfterTheStart(t *testing.T) {
 	small := record.Standard()
 	small.Endpoints = 20 // each receiver waits for two

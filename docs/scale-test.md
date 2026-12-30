@@ -24,7 +24,7 @@ From a clean checkout of the candidate:
 
     scripts/scale-test <commit>
 
-A run is expected to take 20 to 30 minutes (an estimate), and is ended after 45. Progress is shown while it runs. At the
+A run is expected to take 20 to 30 minutes (an estimate), and is ended after 45. With more than 100 endpoints it is ended later, by up to 80 minutes; its first lines say the limits. Progress is shown while it runs. At the
 end there is one line for each of the six checks, then the result:
 
 | Line | What it checks |

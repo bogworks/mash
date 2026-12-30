@@ -184,6 +184,38 @@ func TestErrorsFit80Columns(t *testing.T) {
 	}
 }
 
+func TestBatchSize(t *testing.T) {
+	for _, c := range []struct {
+		processors, machines int
+		cpus                 float64
+		want                 int
+	}{{4, 3, 2, 32}, {64, 3, 2, 48}, {64, 3, 0.5, 12}, {4, 3, 0.01, 1}, {64, 3, 0.3, 8}} {
+		if got := batchSize(c.processors, c.machines, c.cpus); got != c.want {
+			t.Errorf("%d processors, %d machines of %v: %d, want %d", c.processors, c.machines, c.cpus, got, c.want)
+		}
+	}
+}
+
+func TestCheckDisk(t *testing.T) {
+	const need = 4 << 30 // 3 GiB and 2 MiB for each of 512
+	if err := checkDisk(need, 512); err != nil {
+		t.Error(err)
+	}
+	err := checkDisk(need-1, 512)
+	if err == nil || !strings.Contains(err.Error(), "needs 4096 MiB, 4095 MiB are free") {
+		t.Errorf("one byte short: %v", err)
+	}
+}
+
+func TestLimitsAreSaid(t *testing.T) {
+	var out, errOut bytes.Buffer
+	run(context.Background(), []string{"--endpoints", "500", "HEAD"}, repo(t), &out, &errOut)
+	const want = "Limits: 25 min for all sessions to start, 80 min for the whole run.\n"
+	if !strings.Contains(errOut.String(), want) {
+		t.Errorf("no %q:\n%s", want, errOut.String())
+	}
+}
+
 func TestWrap(t *testing.T) {
 	a, b := strings.Repeat("a", 50), strings.Repeat("é", 100)
 	for in, want := range map[string]string{
