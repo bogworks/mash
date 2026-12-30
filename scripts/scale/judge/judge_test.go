@@ -747,6 +747,8 @@ func TestRefusedWhileReconnecting(t *testing.T) {
 		{"accepted at the third try", tried(1660, 1650, 1655), record.Pass, ""},
 		{"accepted at the limit", tried(1740, 1650, 1655), record.Pass, ""},
 		{"accepted past the limit", tried(1740.001, 1650, 1655), record.Fail, "accepted later than 120 s after the server start"},
+		{"accepted at its first try, at the limit", tried(1740), record.Pass, ""},
+		{"accepted at its first try, past the limit", tried(1740.001), record.Fail, "accepted later than 120 s after the server start"},
 		{"never accepted", tried(0, 1650, 1655), record.Fail, "failed and was never accepted"},
 		{"refused past the limit", tried(0, 1650, 1740.001), record.Fail, "failed while the server was not stopped"},
 		{"one refusal does not say so", silent, record.Fail, "without saying so"},
