@@ -348,7 +348,7 @@ func (r *run) stop() *outcome {
 		if s.ExpectRefused && len(tries) > 0 && !slices.ContainsFunc(tries, isAccepted) {
 			failed++
 		}
-		if len(tries) == 0 || isAccepted(tries[0]) || s.ExpectRefused {
+		if len(tries) == 0 || s.ExpectRefused {
 			continue
 		}
 		switch a := tries[r.answer(s)]; {
