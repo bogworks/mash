@@ -319,7 +319,8 @@ when the endpoint answered; false does not prove that it is down.
 
 ## Try it
 
-While your program runs as Alice, write to it as Bob:
+The first program ends at once. While [the example](../example/main.go) runs as
+Alice, write to it as Bob:
 
 ```sh
 MASH_ENDPOINT=team.dev.bob mash send team.dev.alice "hello"
