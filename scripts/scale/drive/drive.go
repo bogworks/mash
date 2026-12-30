@@ -47,6 +47,10 @@ type Options struct {
 	Stderr   io.Writer         // where the rows and the error go
 	Live     bool              // Stderr is a terminal
 	Stage    Stage
+	Hosts    int // how many hosts the containers are on; 0: 1
+	// Lost, when not nil, is closed when the connection to the host named Second is lost: the run then stops.
+	Lost   <-chan struct{}
+	Second string
 }
 
 // Names are the files of a run of a commit.
@@ -69,10 +73,38 @@ func (e stopError) Unwrap() error { return e.err }
 
 func stoppedBy(cause string, err error) error { return stopError{cause, err} }
 
+// StoppedBy gives err the screen's words for why the run was not made, for the cause that Run is given.
+func StoppedBy(cause string, err error) error { return stoppedBy(cause, err) }
+
+// lostGrace is how long a run that broke waits for the news of a lost connection: what it broke over may be the loss,
+// noticed first.
+const lostGrace = 2 * time.Second
+
+// isLost says whether lost is closed, waiting up to d for it. A nil lost never is.
+func isLost(lost <-chan struct{}, d time.Duration) bool {
+	if lost == nil {
+		return false
+	}
+	select {
+	case <-lost:
+		return true
+	default:
+	}
+	select {
+	case <-lost:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
 // whyStopped is the screen's words for a run that did not go to its end. otherwise is for an error that has none.
 func whyStopped(ctx context.Context, err error, otherwise string) string {
 	var s stopError
 	switch {
+	// Before the next case: a run ended for a cause of its own was not cancelled by anyone.
+	case errors.As(context.Cause(ctx), &s):
+		return s.cause
 	case errors.Is(ctx.Err(), context.Canceled):
 		return "cancelled"
 	case ctx.Err() != nil:
@@ -96,7 +128,21 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	logPath := filepath.Join(o.Out, logName)
 	shown := &bytes.Buffer{}
 	scr := screen.New(io.MultiWriter(o.Stdout, shown), io.MultiWriter(o.Stderr, shown), o.Live)
-	scr.Start(o.Commit, o.Profile, hosts, expected)
+	scr.Start(o.Commit, o.Profile, max(o.Hosts, 1), expected)
+	lostWords := "the connection to " + o.Second + " was lost"
+	lostError := stoppedBy(lostWords, errors.New(lostWords))
+	if o.Lost != nil {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		go func(ctx context.Context) {
+			select {
+			case <-o.Lost:
+				cancel(lostError)
+			case <-ctx.Done():
+			}
+		}(ctx)
+	}
 
 	var (
 		events   []record.Event
@@ -107,9 +153,20 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		ran      bool // the phases were begun
 		complete bool // and went to their end
 		stopped  screen.Stopped
+		lost     bool // the connection to the second host, before the run's end
 	)
 	stop := func(err error, otherwise string) {
 		stopped = screen.Stopped{Cause: whyStopped(ctx, err, otherwise), At: time.Since(start)}
+	}
+	// lostBy looks, at the end of the run, whether the connection is gone. broke is how the run ended.
+	lostBy := func(broke error) {
+		grace := time.Duration(0)
+		if broke != nil {
+			grace = lostGrace
+		}
+		if lost = isLost(o.Lost, grace); lost && stopped.Cause != "cancelled" {
+			stopped = screen.Stopped{Cause: lostWords, At: time.Since(start)}
+		}
 	}
 	otherwise := "the programs were not built"
 	err := cause
@@ -117,6 +174,9 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	if err == nil {
 		otherwise = "the run could not be planned"
 		p, err = plan.New(o.Profile)
+	}
+	if err == nil && isLost(o.Lost, 0) { // while the programs were built
+		err = lostError
 	}
 	if err == nil {
 		otherwise = "the machines did not start"
@@ -126,6 +186,7 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 				if complete = ferr == nil; !complete {
 					stop(ferr, "the run broke off")
 				}
+				lostBy(ferr) // before the machines are taken down: a loss after this changes nothing
 			}()
 			ledger = filepath.Join(dir, "ledger-"+e.RunID+".jsonl")
 			w, ferr := record.OpenWriter(ledger)
@@ -144,12 +205,17 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 	}
 	if !ran {
 		stop(err, otherwise)
+		lostBy(err)
 	}
 
 	report := judge.Judge(events, o.Profile, finished)
 	result := record.Verdict(report.Checks)
 	// A run that did not go to its end may have left every check passing: it still cannot say it passed.
 	if result == record.Passed && !complete {
+		result = record.CouldNotDecide
+	}
+	// Nor can one that lost a host, whatever its checks had seen by then.
+	if result == record.Passed && lost {
 		result = record.CouldNotDecide
 	}
 	if env.RunID == "" {
@@ -176,6 +242,9 @@ func Run(ctx context.Context, o Options, log io.Writer, cause error) int {
 		result, rec.Result = record.CouldNotDecide, record.CouldNotDecide
 		note("the binaries or the machines of this run are not known")
 		warnings = append(warnings, "warning: the binaries or the machines of this run are not known.")
+	}
+	if lost {
+		note(lostWords)
 	}
 	if err != nil {
 		msg := err.Error()

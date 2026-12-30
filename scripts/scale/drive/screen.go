@@ -9,9 +9,6 @@ import (
 	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
-// hosts is how many hosts the run's containers are on: the rig makes them all on the one it runs on.
-const hosts = 1
-
 // expected is about how long a run takes, the building of the machines included.
 const expected = 35 * time.Minute
 

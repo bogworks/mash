@@ -17,7 +17,7 @@ func RigStage(cfg rig.Config, pluginDir string, log io.Writer) Stage {
 		cfg.Dir, cfg.Log = dir, log
 		var out Outcome
 		err := rig.Run(ctx, cfg, func(ctx context.Context, r *rig.Rig) error {
-			defer func() { out.Measurements = rig.Measurements(r.Usage()) }()
+			defer func() { out.Measurements = append(rig.Measurements(r.Usage()), r.Links()...) }()
 			for m := 1; m <= cfg.Profile.Machines; m++ {
 				if err := r.CopyIn(ctx, m, pluginDir, PluginDir); err != nil {
 					return err

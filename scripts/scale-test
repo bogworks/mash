@@ -1,5 +1,8 @@
 #!/bin/sh
-# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n] <commit>
+# The scale test. Usage: scripts/scale-test [--endpoints n] [--machines n] [--cpus n]
+#   [--second-host destination --publish ip:port] <commit>
+# With --second-host one machine runs on the host that ssh reaches as destination, and every machine reaches the server
+# at ip:port of this host.
 # The command is built first and run directly, so its exit code reaches the caller: 0 pass, 1 fail, 2 wrong usage,
 # 3 cancelled, 5 could not decide.
 # The record, the log and the run's directory are written to the repository root.
