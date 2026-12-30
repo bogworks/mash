@@ -118,13 +118,13 @@ func newAuthority(endpoints int) (authority, error) {
 	}
 	a.operatorJWT, a.operatorSeed, a.accountSeed = []byte(opJWT+"\n"), append(opSeed, '\n'), append(accSeed, '\n')
 	a.systemAccount, a.sharedAccount = sysPub, accPub
-	a.serverConf = []byte(serverConf(sysPub, sysJWT, accPub, accJWT))
+	a.serverConf = []byte(serverConf(sysPub, sysJWT, accPub, accJWT, accountDisk(endpoints)))
 	return a, nil
 }
 
 // serverConf is server.conf: TLS only, operator mode with a full resolver preloaded with the two accounts, and a
 // JetStream store that stays when the server is stopped.
-func serverConf(sysPub, sysJWT, accPub, accJWT string) string {
+func serverConf(sysPub, sysJWT, accPub, accJWT string, disk int64) string {
 	q := strconv.Quote
 	var b strings.Builder
 	fmt.Fprintf(&b, "server_name: mash-scale\nlisten: \"0.0.0.0:%d\"\n", serverPort)
@@ -133,7 +133,8 @@ func serverConf(sysPub, sysJWT, accPub, accJWT string) string {
 	fmt.Fprintf(&b, "operator: %s\nsystem_account: %s\n", q(serverDir+"/operator.jwt"), sysPub)
 	fmt.Fprintf(&b, "resolver: {\n  type: full\n  dir: %s\n  allow_delete: true\n}\n", q(serverDir+"/resolver"))
 	fmt.Fprintf(&b, "resolver_preload: {\n  %s: %s\n  %s: %s\n}\n", sysPub, q(sysJWT), accPub, q(accJWT))
-	fmt.Fprintf(&b, "jetstream: {\n  store_dir: %s\n}\n", q(serverDir+"/jetstream"))
+	// Unset, the server takes 75% of the free disk and refuses an account whose limit is more.
+	fmt.Fprintf(&b, "jetstream: {\n  store_dir: %s\n  max_file_store: %d\n}\n", q(serverDir+"/jetstream"), disk)
 	return b.String()
 }
 

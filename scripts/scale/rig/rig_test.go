@@ -563,7 +563,7 @@ func TestAuthority(t *testing.T) {
 		t.Errorf("admin user: %v", err)
 	}
 	conf := string(a.serverConf)
-	for _, want := range []string{"tls: {", a.systemAccount + ": \"", a.sharedAccount + ": \"", "store_dir", "type: full"} {
+	for _, want := range []string{"tls: {", a.systemAccount + ": \"", a.sharedAccount + ": \"", "store_dir", "type: full", fmt.Sprintf("max_file_store: %d\n", accountDisk(500))} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("server.conf lacks %q", want)
 		}
