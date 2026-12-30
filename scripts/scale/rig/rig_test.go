@@ -79,6 +79,10 @@ func (f *fakeRuntime) Run(_ context.Context, c Cmd) (int, error) {
 		out = "10.89.7.2\n"
 	case slices.Contains(args, "sha256sum"):
 		out = strings.Join(f.sums, "  x\n")
+	case slices.Contains(args, roundTripScript): // 0.4 ms each
+		out = strings.Repeat("1000.000000 1000.000400\n", 5)
+	case slices.Contains(args, clockScript):
+		out = epoch(time.Now())
 	}
 	for part, a := range f.answers {
 		if strings.Contains(strings.Join(args, " "), part) {
