@@ -757,9 +757,9 @@ func TestRedactPrivateKey(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	var p sampler
-	t0 := time.Unix(1000, 0)
-	p.add("machine 1", parseSample("peak 3145728\ncurrent 1048576\nusage_usec 1000000\noom_kill 0\n", t0))
-	p.add("machine 1", parseSample("current 2097152\nusage_usec 4000000\noom_kill 1\n", t0.Add(2*time.Second)))
+	p.add("machine 1", parseSample("peak 3145728\ncurrent 1048576\nup 1000.10\nusage_usec 1000000\noom_kill 0\n"))
+	p.add("machine 1", parseSample("current 1048576\nup 1000.15\nusage_usec 1500000\noom_kill 0\n")) // too soon: 10 CPUs
+	p.add("machine 1", parseSample("current 2097152\nup 1002.10\nusage_usec 4000000\noom_kill 1\n"))
 	got := Measurements([]Usage{*p.used["machine 1"]})
 	want := []record.Measurement{
 		{Name: "machine 1 peak memory", Value: "3", Unit: "MiB"},
