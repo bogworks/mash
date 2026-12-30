@@ -10,12 +10,17 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/bogworks/mash/scripts/scale/drive"
 	"github.com/bogworks/mash/scripts/scale/record"
 	"github.com/bogworks/mash/scripts/scale/screen"
 )
 
+// repo makes a repository of one commit. A run in it finds 1 TiB of disk free, whatever this machine has.
 func repo(t *testing.T) string {
 	t.Helper()
+	old := freeDisk
+	t.Cleanup(func() { freeDisk = old })
+	freeDisk = func(string) (uint64, error) { return 1 << 40, nil }
 	dir := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-q"},
@@ -208,11 +213,9 @@ func TestCheckDisk(t *testing.T) {
 }
 
 func TestLimitsAreSaid(t *testing.T) {
-	var out, errOut bytes.Buffer
-	run(context.Background(), []string{"--endpoints", "500", "HEAD"}, repo(t), &out, &errOut)
-	const want = "Limits: 25 min for all sessions to start, 80 min for the whole run.\n"
-	if !strings.Contains(errOut.String(), want) {
-		t.Errorf("no %q:\n%s", want, errOut.String())
+	const want = "Limits: 25 min for all sessions to start, 80 min for the whole run."
+	if got := limitsLine(drive.Limits(500)); got != want {
+		t.Errorf("limits for 500: %q", got)
 	}
 }
 

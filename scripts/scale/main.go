@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -112,11 +113,11 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		return broke(err)
 	}
 	// Before anything is written: a run that would fill the disk is refused.
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(root, &st); err != nil {
+	free, err := freeDisk(root)
+	if err != nil {
 		return broke(fmt.Errorf("the free disk of %s: %w", root, err))
 	}
-	if err := checkDisk(st.Bavail*uint64(st.Bsize), p.Endpoints); err != nil {
+	if err := checkDisk(free, p.Endpoints); err != nil {
 		return broke(err)
 	}
 	startUp, wholeRun := drive.Limits(p.Endpoints)
@@ -135,8 +136,7 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	limits := fmt.Sprintf("Limits: %.3g min for all sessions to start, %.3g min for the whole run.",
-		startUp.Minutes(), wholeRun.Minutes())
+	limits := limitsLine(startUp, wholeRun)
 	_, _ = fmt.Fprintln(stderr, limits)
 	_, _ = fmt.Fprintln(log, limits)
 
@@ -169,6 +169,21 @@ func run(ctx context.Context, args []string, root string, stdout, stderr io.Writ
 		o.Stage = drive.RigStage(cfg, built.plugin, log)
 	}
 	return drive.Run(ctx, o, log, cause)
+}
+
+// freeDisk says how many bytes are free to write in dir. Tests give their own.
+var freeDisk = func(dir string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// limitsLine says which limits hold for the run.
+func limitsLine(startUp, whole time.Duration) string {
+	return fmt.Sprintf("Limits: %.3g min for all sessions to start, %.3g min for the whole run.",
+		startUp.Minutes(), whole.Minutes())
 }
 
 // batchSize is how many sessions are started together: 8 for each processor the containers can use.
