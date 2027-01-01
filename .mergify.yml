@@ -255,6 +255,7 @@ priority_rules:
 # approvals when new commits are pushed" setting would do the same for every author, but it is a target in
 # docs/branch-protection.md, not set today (the ruleset has no pull-request rule).
 # Labels and notices, so a session sets only `critical` by hand (Workflow Automation, a dashboard setting).
+# A label goes on and off by two rules, not by one `toggle`: a toggle takes the label off whenever its conditions do not match, so from a fork's pull request too.
 pull_request_rules:
   - name: dismiss approvals when an outside author pushes
     conditions:
@@ -278,7 +279,19 @@ pull_request_rules:
       - -files ~= ^(?!docs/|.*\.md$)
     actions:
       label:
-        toggle:
+        add:
+          - docs
+  - name: docs label off when that no longer holds
+    conditions:
+      - -from-fork
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
+      - label = docs
+      - files ~= ^(?!docs/|.*\.md$)
+    actions:
+      label:
+        remove:
           - docs
   - name: pipeline label when the pipeline changes
     conditions:
@@ -300,7 +313,19 @@ pull_request_rules:
       - title ~= (?i)^revert
     actions:
       label:
-        toggle:
+        add:
+          - critical
+  - name: critical label off when that no longer holds
+    conditions:
+      - -from-fork
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
+      - label = critical
+      - -title ~= (?i)^revert
+    actions:
+      label:
+        remove:
           - critical
   - name: tell the author about a conflict
     conditions:
@@ -312,10 +337,22 @@ pull_request_rules:
       - -closed
     actions:
       label:
-        toggle:
+        add:
           - conflict
       comment:
         message: "@{{author}} this pull request conflicts with {{base}}: rebase it onto origin/{{base}} and push; the review watcher reviews the new head."
+  - name: conflict label off when that no longer holds
+    conditions:
+      - -from-fork
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
+      - label = conflict
+      - -conflict
+    actions:
+      label:
+        remove:
+          - conflict
   - name: tell the author about an ejection
     conditions:
       - -from-fork

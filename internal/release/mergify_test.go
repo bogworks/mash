@@ -383,8 +383,13 @@ func TestMergify_forksWaitForAPerson(t *testing.T) {
 		}
 	}
 	for _, r := range m.PullRequestRules {
-		if _, ok := r.Actions["dismiss_reviews"]; !ok && !has(r.Conditions) {
-			t.Errorf("rule %q labels or writes on a pull request from a fork", r.Name)
+		for action, args := range r.Actions {
+			if action != "dismiss_reviews" && !has(r.Conditions) {
+				t.Errorf("rule %q: %s acts on a pull request from a fork", r.Name, action)
+			}
+			if _, ok := args["toggle"]; ok {
+				t.Errorf("rule %q: a toggle takes the label off a pull request from a fork; use an add rule and a remove rule", r.Name)
+			}
 		}
 	}
 }
@@ -1271,6 +1276,9 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 		"pipeline label when the pipeline changes",
 		"label reverts critical",
 		"tell the author about a conflict",
+		"docs label off when that no longer holds",
+		"critical label off when that no longer holds",
+		"conflict label off when that no longer holds",
 	} {
 		conds, ok := rules[name]
 		if !ok {
