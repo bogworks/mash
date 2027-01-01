@@ -56,11 +56,12 @@ Docs-only means every changed path is a `*.md` file (anywhere, whatever its name
 
 mash queues with Mergify (`.mergify.yml`), which tests a queued pull request on its own branch and pull request, so the required workflows' `pull_request` trigger already runs on queued merges. If GitHub's native merge queue is ever enabled instead, first add a `merge_group` trigger to every required workflow, or queued merges will wait for checks that never start.
 
-**Entry conditions.** A pull request enters a queue only when all of that queue's `queue_conditions` in `.mergify.yml` hold, and Mergify takes the first queue whose conditions it meets. Each list below is one queue's conditions, in the file's order; `or` joins the members of an `or` group. `<code-paths>` stands for the regex of what is not documentation and `<exception-paths>` for the regex of the exception paths, both written in `.mergify.yml`. `internal/release/mergify_test.go` fails when these lists and the file differ.
+**Entry conditions.** A pull request enters a queue only when all of that queue's `queue_conditions` in `.mergify.yml` hold, and Mergify takes the first queue whose conditions it meets. No queue takes a pull request from a fork: an accepted outside contribution comes in through a branch of this repository, with the contributor as the author of its commits ([ADR 0332](decisions/0332-a-pull-request-from-a-fork-never-enters-the-merge-queue.md)). Each list below is one queue's conditions, in the file's order; `or` joins the members of an `or` group. `<code-paths>` stands for the regex of what is not documentation and `<exception-paths>` for the regex of the exception paths, both written in `.mergify.yml`. `internal/release/mergify_test.go` fails when these lists and the file differ.
 
 Queue `docs` (docs-only pull requests into `main` or a release line):
 
 - `base = main` or `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
@@ -77,6 +78,7 @@ Queue `docs` (docs-only pull requests into `main` or a release line):
 Queue `default` (other pull requests into `main`):
 
 - `base = main`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
@@ -92,6 +94,7 @@ Queue `default` (other pull requests into `main`):
 Queue `release-lines` (other pull requests into a release line):
 
 - `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
