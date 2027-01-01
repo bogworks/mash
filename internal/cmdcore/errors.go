@@ -28,9 +28,9 @@ func RefusedFor(n int, class string) *cliframe.Error {
 	return cliframe.Failf("message %d was refused: %s", n, reason).WithHint("mash doctor")
 }
 
-// RecipientSuspended is the failure for a send to an endpoint that is suspended or was deleted: its inbox takes no mail (exit 1).
+// RecipientSuspended reports that no stream answered. The inbox's server may just be down (exit 1).
 func RecipientSuspended(addr string) *cliframe.Error {
-	return cliframe.Failf("%s is suspended or was deleted; nothing was sent", addr).WithHint("mash who")
+	return cliframe.Failf("the mailbox of %s takes no mail at the moment; nothing was sent", addr).WithHint("mash who")
 }
 
 // NoCredentials is the failure for an endpoint whose creds file is not there (exit 1). path is shown as the person

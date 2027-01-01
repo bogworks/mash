@@ -20,7 +20,7 @@ import (
 var (
 	// ErrNoSuchEndpoint: the recipient address is not an endpoint.
 	ErrNoSuchEndpoint = errors.New("no such endpoint")
-	// ErrRecipientSuspended: the recipient is suspended, so its inbox takes no mail.
+	// ErrRecipientSuspended: no stream answered the publish. The sender cannot tell why.
 	ErrRecipientSuspended = errors.New("recipient suspended")
 	// ErrNotSignedIn: the server refused the sender's credentials.
 	ErrNotSignedIn = errors.New("not signed in")

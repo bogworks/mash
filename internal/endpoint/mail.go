@@ -1117,7 +1117,7 @@ func (e *Endpoint) SendDetailed(ctx context.Context, to, text string, o SendOpti
 			return SendResult{}, &SendTimeoutError{To: to, Key: key, Err: err, Ambiguous: e.refusals.sawAmbiguous(msg.Subject)}
 		}
 		// A suspended recipient's inbox stream takes no subject its senders can reach (ADR 0057), so no stream answers
-		// the publish. The sender can see nothing more of it than that.
+		// the publish. A deleted inbox or an unavailable inbox server looks the same to the sender.
 		if errors.Is(err, jetstream.ErrNoStreamResponse) || errors.Is(err, nats.ErrNoResponders) {
 			return SendResult{}, &RecipientSuspendedError{To: sap.Display(to), Err: err}
 		}

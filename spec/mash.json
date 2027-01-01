@@ -334,8 +334,8 @@
         "exit": 1
        },
        {
-        "case": "The recipient is suspended or was deleted",
-        "text": "error: acme.demo.alice is suspended or was deleted; nothing was sent\nhint: mash who",
+        "case": "The recipient's inbox is unavailable",
+        "text": "error: the mailbox of acme.demo.alice takes no mail at the moment; nothing was sent\nhint: mash who",
         "stream": "stderr",
         "exit": 1
        },
