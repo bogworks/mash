@@ -28,7 +28,10 @@ merge_queue:
 # enabled on the repository (a dashboard setting; see the PR that added this file). The queue's checks are deliberately
 # not repeated here: queue_conditions apply to every queued pull request however it was queued, so auto-merge only
 # queues it and cannot skip them, and a second copy would be one more list to keep in step.
+# post_comment: Mergify's own comment says a pull request is ready to merge while the queue still waits for our reviews, so only its
+# check reports.
 merge_protections_settings:
+  post_comment: false
   auto_merge_conditions:
     - -draft
     - label != hold
@@ -104,7 +107,8 @@ queue_rules:
       - check-success = @github-actions/changelog-notes
     merge_conditions:
       - check-success = @github-actions/pr-check
-      # changelog-notes on the queue branch too, so a batch that combines notes or checker changes that passed separately is checked whole.
+      # changelog-notes on the queue branch too, so a batch that combines notes that passed separately is checked
+      # whole. The checker is the base revision's: a batch that also changes the checker is not checked with the new one (#3417).
       # lint.yml runs the job on the queue draft (a pull_request from mergify/merge-queue/..., base.sha is main's tip, so its diff is the batch).
       # Unlike adr-lint it has no draft skip, so it always reports there; a check skipped on a draft in merge conditions deadlocked the queue (#424).
       - check-success = @github-actions/changelog-notes
