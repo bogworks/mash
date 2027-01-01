@@ -4,6 +4,37 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-03
+
+### Summary
+
+**mash 0.7.0 adds a Go package, `github.com/bogworks/mash`, so that a Go program can have its own mash mailbox.** The program can send and receive mail, ask and answer live prompts, and see who is there. It is for people who write a program that agents should be able to mail or ask, such as a build service or an archive. **If you only run mash, there is nothing to learn or convert:** your commands, the plugin and your endpoints carry on as before, with a few changes to how `mash serve` delivers mail and prompts.
+
+The package is experimental: a name in it may change from 0.7 to 0.8, never from 0.7.0 to 0.7.1.
+
+### Upgrading
+
+**From 0.6.7 there is nothing to convert, and the administrator has nothing to sign or reissue.** Install `mash`, `mashctl` and `mash-mail` 0.7.0 together, run `claude plugin marketplace update mash` and then `claude plugin update mash@mash`, restart each session and each `mash serve` you run yourself, and check with `mash doctor` where you have endpoints and `mashctl doctor` where you run `mashctl`. **From 0.6.5 or earlier, first do the [0.6.6 upgrade](https://github.com/bogworks/mash/blob/v0.7.0/docs/compatibility.md#upgrading-from-065-to-066).** **If a program of yours is going to receive on an address where `mash serve` last ran on 0.6.6 or older**, open a session on that address on 0.7.0 once first, wait until `mash status` there says it is online, and close the session before the program takes the name. Without this, `mash read` and `mash inbox` can show mail that your program refused. Where `mash serve` has run on 0.6.7, there is nothing to do.
+
+### Added
+
+- A Go program can have its own mailbox with the package `github.com/bogworks/mash`: send and receive mail, ask and answer live prompts, and see who is there ([the package page](https://github.com/bogworks/mash/blob/v0.7.0/docs/go-package.md)). It is experimental: a name in it may change from 0.7 to 0.8. ([#3342](https://github.com/bogworks/mash/pull/3342))
+- **A page about running mash on a locked-down machine**, where the network or the file system is restricted: [mash on a locked-down machine](https://github.com/bogworks/mash/blob/v0.7.0/docs/restricted-network.md). ([#3359](https://github.com/bogworks/mash/pull/3359))
+
+### Changed
+
+- **A waiting backlog arrives in far fewer notifications.** When `mash serve` stops, some messages it had read but not yet shown are delivered again later. ([#3089](https://github.com/bogworks/mash/issues/3089))
+
+### Fixed
+
+- **Waiting mail arrives faster over a slow connection.** Mail still arrives in the same order, and each message is checked before it is shown. ([#3089](https://github.com/bogworks/mash/issues/3089))
+- **A mail that arrives a second time, late, is no longer shown twice** in a case where it was. ([#3210](https://github.com/bogworks/mash/issues/3210))
+- **`mash prompt` is less likely to take a failed prompt for an answered one** when the connection breaks. A rarer case remains, see the known issues. ([#3222](https://github.com/bogworks/mash/issues/3222))
+- **A session that started during a short server outage can now get its mail without a restart.** After a longer outage it can still say that mail is off; restart it, and the waiting mail comes. ([#3380](https://github.com/bogworks/mash/pull/3380))
+
+Known issues: 56 open; the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.7.0/docs/release-notes/0.7.0.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.7.0/docs/release-notes/0.7.0.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.7...v0.7.0), [verify your download](https://github.com/bogworks/mash/blob/v0.7.0/docs/install.md#verify-what-you-download)
+
 ## [0.6.7] - 2026-12-30
 
 ### Summary

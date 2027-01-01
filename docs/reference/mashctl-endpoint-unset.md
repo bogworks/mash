@@ -4,7 +4,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 Remove a value from an endpoint's record.
 
-Release: 0.6.7. Group: Endpoints.
+Release: 0.7.0. Group: Endpoints.
 
 ## Usage
 
