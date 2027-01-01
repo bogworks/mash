@@ -32,7 +32,7 @@ The package is experimental: a name in it may change from 0.7 to 0.8, never from
 - **`mash prompt` is less likely to take a failed prompt for an answered one** when the connection breaks. A rarer case remains, see the known issues. ([#3222](https://github.com/bogworks/mash/issues/3222))
 - **A session that started during a short server outage can now get its mail without a restart.** After a longer outage it can still say that mail is off; restart it, and the waiting mail comes. ([#3380](https://github.com/bogworks/mash/pull/3380))
 
-Known issues: 52 open; the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.7.0/docs/release-notes/0.7.0.md#known-issues)
+Known issues: 56 open; the ones you are most likely to meet are in the [release notes](https://github.com/bogworks/mash/blob/v0.7.0/docs/release-notes/0.7.0.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.7.0/docs/release-notes/0.7.0.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.7...v0.7.0), [verify your download](https://github.com/bogworks/mash/blob/v0.7.0/docs/install.md#verify-what-you-download)
 
 ## [0.6.7] - 2026-12-30
