@@ -355,6 +355,40 @@ func TestWorkflows_labelResetRemovesApprovalLabels(t *testing.T) {
 	}
 }
 
+// A pull request from a fork is never queued, by itself or by a command, and Mergify writes nothing on it: an outside
+// contributor waits for a person's answer, not a bot's.
+func TestMergify_forksWaitForAPerson(t *testing.T) {
+	raw, err := os.ReadFile("../../.mergify.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\nmerge_protections_settings:\n  post_comment: false\n") {
+		t.Error("merge_protections_settings must set post_comment: false")
+	}
+	m := loadMergify(t)
+	has := func(conds []any) bool {
+		for _, c := range conds {
+			if c == "-from-fork" {
+				return true
+			}
+		}
+		return false
+	}
+	if !slices.Contains(m.Protections.AutoMerge, "-from-fork") {
+		t.Error("auto_merge_conditions must leave out a fork")
+	}
+	for _, q := range m.QueueRules {
+		if !has(q.QueueConditions) {
+			t.Errorf("queue %q takes a pull request from a fork", q.Name)
+		}
+	}
+	for _, r := range m.PullRequestRules {
+		if _, ok := r.Actions["dismiss_reviews"]; !ok && !has(r.Conditions) {
+			t.Errorf("rule %q labels or writes on a pull request from a fork", r.Name)
+		}
+	}
+}
+
 // A maintainer's approval must not carry over to code an outside author pushes afterwards: a rule dismisses approvals on
 // every push by anyone but the maintainer.
 func TestMergify_outsiderApprovalsDieOnPush(t *testing.T) {
@@ -724,7 +758,7 @@ func TestMergify_docsQueue(t *testing.T) {
 		t.Errorf("the docs queue merge_conditions %v lack changelog-notes", d.MergeConditions)
 	}
 	re := docsQueueRegex(t, m)
-	want := []string{"-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
+	want := []string{"-from-fork", "-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
 		"check-success = @github-actions/pr-check", "check-success = @github-actions/adr-lint", "check-success = @github-actions/label-reset", "check-success = @github-actions/changelog-notes"}
 	got := append([]string{}, plain...)
 	sort.Strings(got)

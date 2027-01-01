@@ -30,9 +30,11 @@ merge_queue:
 # queues it and cannot skip them, and a second copy would be one more list to keep in step.
 # post_comment: Mergify's own comment says a pull request is ready to merge while the queue still waits for our reviews, so only its
 # check reports.
+# An outside contributor's pull request (from a fork) waits for a person: no queue below takes it, and only the queue may update main.
 merge_protections_settings:
   post_comment: false
   auto_merge_conditions:
+    - -from-fork
     - -draft
     - label != hold
 
@@ -80,6 +82,7 @@ queue_rules:
       - or:
           - base = main
           - base ~= ^release/[0-9]+\.[0-9]+$
+      - -from-fork # an outside contribution comes in through a branch of this repository, after a person has read it
       - -draft
       - -conflict
       - label != hold
@@ -127,6 +130,7 @@ queue_rules:
     # by label-reset, ADR 0182); `hold` is the other brake, and its reason is written on the pull request.
     queue_conditions:
       - base = main
+      - -from-fork # an outside contribution comes in through a branch of this repository, after a person has read it
       - -draft
       - -conflict
       - label != hold
@@ -184,6 +188,7 @@ queue_rules:
   - name: release-lines
     queue_conditions:
       - base ~= ^release/[0-9]+\.[0-9]+$
+      - -from-fork # an outside contribution comes in through a branch of this repository, after a person has read it
       - -draft
       - -conflict
       - label != hold
@@ -265,6 +270,7 @@ pull_request_rules:
         message: "A new commit was pushed after this approval, so it is dismissed: a maintainer approves the new head."
   - name: docs label when every changed file is docs/** or *.md
     conditions:
+      - -from-fork
       - or:
           - base = main
           - base ~= ^release/[0-9]+\.[0-9]+$
@@ -276,6 +282,7 @@ pull_request_rules:
           - docs
   - name: pipeline label when the pipeline changes
     conditions:
+      - -from-fork
       - or:
           - base = main
           - base ~= ^release/[0-9]+\.[0-9]+$
@@ -286,6 +293,7 @@ pull_request_rules:
           - pipeline
   - name: label reverts critical
     conditions:
+      - -from-fork
       - or:
           - base = main
           - base ~= ^release/[0-9]+\.[0-9]+$
@@ -296,6 +304,7 @@ pull_request_rules:
           - critical
   - name: tell the author about a conflict
     conditions:
+      - -from-fork
       - or:
           - base = main
           - base ~= ^release/[0-9]+\.[0-9]+$
@@ -309,6 +318,7 @@ pull_request_rules:
         message: "@{{author}} this pull request conflicts with {{base}}: rebase it onto origin/{{base}} and push; the review watcher reviews the new head."
   - name: tell the author about an ejection
     conditions:
+      - -from-fork
       - queue-dequeue-reason = checks-failed
     actions:
       comment:

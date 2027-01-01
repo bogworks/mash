@@ -61,6 +61,7 @@ mash queues with Mergify (`.mergify.yml`), which tests a queued pull request on 
 Queue `docs` (docs-only pull requests into `main` or a release line):
 
 - `base = main` or `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
@@ -77,6 +78,7 @@ Queue `docs` (docs-only pull requests into `main` or a release line):
 Queue `default` (other pull requests into `main`):
 
 - `base = main`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
@@ -92,6 +94,7 @@ Queue `default` (other pull requests into `main`):
 Queue `release-lines` (other pull requests into a release line):
 
 - `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-from-fork`
 - `-draft`
 - `-conflict`
 - `label != hold`
