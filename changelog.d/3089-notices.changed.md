@@ -1,1 +1,0 @@
-**A waiting backlog arrives in far fewer notifications.** When `mash serve` stops, some messages it had read but not yet shown are delivered again later. ([#3089](https://github.com/bogworks/mash/issues/3089))

@@ -35,6 +35,8 @@ Notes:
 
 ## Upgrading from 0.6.7 to 0.7.0
 
+0.7.0 adds a [Go package](go-package.md) for programs that send and receive mail. Nobody has to use it.
+
 **From 0.6.7 there is nothing to convert, and the administrator has nothing to sign or reissue.** **From 0.6.5 or earlier, first do the [0.6.6 upgrade](#upgrading-from-065-to-066).**
 
 No command or option is removed. A waiting backlog arrives in far fewer notifications, and when `mash serve` stops, some messages it had read but not yet shown are delivered again later.
@@ -44,7 +46,7 @@ No command or option is removed. A waiting backlog arrives in far fewer notifica
 Do these steps on each machine that has endpoints, and on each machine where you run `mashctl`:
 
 1. Check what you run now. `mash version` says `mash v0.6.7`. Where you have endpoints, `mash doctor` ends with no problem. Where you run `mashctl`, `mashctl doctor` does too.
-2. Install `mash`, `mashctl` and `mash-mail` 0.7.0 together.
+2. Install `mash`, `mashctl` and `mash-mail` 0.7.0 together. What the lines check, and what a failure means, is in [the steps from 0.6.4](#upgrading-from-064-to-065).
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.7.0

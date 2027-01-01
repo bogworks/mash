@@ -3,7 +3,7 @@
  "opencli": "0.1",
  "info": {
   "title": "mashctl",
-  "version": "0.6.7-spec.0",
+  "version": "0.7.0-spec.0",
   "description": "Speaks for the mesh, through a server: set it up, check it, make and remove endpoints.",
   "x-source": "v0.6.5 (c898d9d)"
  },
@@ -173,7 +173,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-output",
@@ -348,7 +348,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-output",
@@ -491,7 +491,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-output",
@@ -701,7 +701,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -783,7 +783,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -848,7 +848,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-mcp",
@@ -937,7 +937,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1137,7 +1137,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1393,7 +1393,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1526,7 +1526,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1663,7 +1663,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1759,7 +1759,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1841,7 +1841,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -1929,7 +1929,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -2043,7 +2043,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -2222,7 +2222,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -2357,7 +2357,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -2511,7 +2511,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.7"
+        "value": "0.7.0"
        },
        {
         "name": "x-output",
@@ -2581,7 +2581,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-mcp",
@@ -2684,7 +2684,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.7"
+      "value": "0.7.0"
      },
      {
       "name": "x-output",

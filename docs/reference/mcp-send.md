@@ -18,7 +18,7 @@ message itself. Do not send a reply that only acknowledges. A reply marked
 question that asks nothing is sent as fyi. Use id when you retry after a
 timeout, so the message is not delivered twice.
 
-Release: 0.6.7. Command line equivalent: `mash send`.
+Release: 0.7.0. Command line equivalent: `mash send`.
 
 ## Parameters
 

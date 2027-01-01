@@ -5,7 +5,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 Give an endpoint new credentials and cancel the old ones. Mail it sent that is
 not read yet will be refused: let the receivers read it first.
 
-Release: 0.6.7. Group: Endpoints.
+Release: 0.7.0. Group: Endpoints.
 
 ## Usage
 

@@ -1,1 +1,0 @@
-**`mash prompt` is less likely to take a failed prompt for an answered one** when the connection breaks. A rarer case remains, see the known issues. ([#3222](https://github.com/bogworks/mash/issues/3222))

@@ -1,1 +1,0 @@
-**A session that started during a short server outage can now get its mail without a restart.** After a longer outage it can still say that mail is off; restart it, and the waiting mail comes. ([#3380](https://github.com/bogworks/mash/pull/3380))

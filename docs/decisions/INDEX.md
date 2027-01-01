@@ -288,6 +288,7 @@
 | [0312](0312-the-package-installs-a-renewed-credential.md) | The package installs a renewed credential, and that is all it writes | accepted | 2026-12-27 |
 | [0313](0313-serve-records-which-mail-it-judged-itself.md) | Serve records which mail it judged itself | accepted | 2026-12-27 |
 | [0314](0314-two-statements-of-adr-0297-are-corrected.md) | Two statements of ADR 0297 about a pending file are corrected | accepted | 2026-12-27 |
+| [0315](0315-the-core-still-holds-part-of-delivery-and-a-test-names-it.md) | The core still holds part of delivery, and a test names it | accepted | 2026-12-27 |
 | [0316](0316-mash-join-copies-what-it-overwrites-and-refuses-creds-it-cannot-read.md) | mash join copies what it overwrites and refuses creds it cannot read | accepted | 2026-12-27 |
 | [0317](0317-an-output-elsewhere-has-another-lock-and-a-linked-credentials-file-has-two.md) | An output elsewhere has another lock, and a linked credentials file has two | accepted | 2026-12-27 |
 | [0318](0318-a-refusal-for-a-deleted-address-names-no-new-key.md) | A refusal of a key for a deleted address names no new key | accepted | 2026-12-27 |
@@ -295,4 +296,11 @@
 | [0320](0320-three-statements-of-adr-0313-are-corrected.md) | Three statements of ADR 0313 about judged mail are corrected | accepted | 2026-12-27 |
 | [0321](0321-a-running-serve-keeps-trying-and-says-when-only-a-restart-helps.md) | A running serve keeps trying, and says when only a restart helps | accepted | 2026-12-27 |
 | [0322](0322-an-operation-ends-at-once-when-its-name-lock-is-lost.md) | An operation ends at once when its name lock is lost | accepted | 2026-12-27 |
+| [0323](0323-a-patch-release-may-be-published-without-the-macos-tests.md) | A patch release may be published when test (macos) never started on a runner | accepted | 2026-12-28 |
+| [0324](0324-the-go-package-is-public-at-the-module-root.md) | The Go package is public at the module root | accepted | 2026-12-28 |
 | [0325](0325-the-nightly-job-may-be-dispatched-on-a-release-branch.md) | The nightly job may be dispatched on a release branch | accepted | 2026-12-28 |
+| [0326](0326-the-policy-end-to-end-suite-runs-nightly-on-main.md) | The policy end-to-end suite runs nightly on main | accepted | 2026-12-28 |
+| [0328](0328-a-spool-that-failed-at-start-is-retried-under-mash-spool-from-start-too.md) | A spool that failed at start is retried under MASH_SPOOL_FROM_START too | accepted | 2026-12-29 |
+| [0329](0329-the-nightly-policy-end-to-end-job-may-take-130-minutes.md) | The nightly policy end-to-end job may take 130 minutes | accepted | 2026-12-29 |
+| [0330](0330-a-push-tests-what-it-touches-the-queue-tests-in-two-halves-and-the-policy-build-when-policy-changes.md) | A push tests what it touches, the queue runs the suite in two halves, and the policy build is tested when policy code changes | accepted | 2026-12-29 |
+| [0331](0331-the-pre-tag-gate-requires-a-passing-scale-test-record-from-0-7-1.md) | From 0.7.1 the pre-tag gate requires a passing scale-test record | accepted | 2026-12-29 |

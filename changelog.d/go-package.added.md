@@ -1,1 +1,0 @@
-A Go program can have its own mailbox with the package `github.com/bogworks/mash`: send and receive mail, ask and answer live prompts, and see who is there ([the package page](https://github.com/bogworks/mash/blob/v0.7.0/docs/go-package.md)). It is experimental: a name in it may change from 0.7 to 0.8. ([#3342](https://github.com/bogworks/mash/pull/3342))
