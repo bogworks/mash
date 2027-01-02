@@ -120,12 +120,12 @@ error: no endpoint acme.demo.alise
 hint: mash who
 ```
 
-### The recipient is suspended or was deleted
+### The recipient's inbox is unavailable
 
 Stream: stderr. Exit code: 1.
 
 ```text
-error: acme.demo.alice is suspended or was deleted; nothing was sent
+error: the mailbox of acme.demo.alice takes no mail at the moment; nothing was sent
 hint: mash who
 ```
 

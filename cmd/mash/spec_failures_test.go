@@ -45,11 +45,11 @@ func checkCase(t *testing.T, c specCase, text string, code int, out, errs string
 	}
 }
 
-// A send to a suspended endpoint says so, in the specification's words, from the command line and from the tool.
+// A sender sees an unavailable inbox, not the cause, from both the command line and the tool.
 func TestSendToSuspendedMatchesSpec(t *testing.T) {
-	c, ok := specCases(t, "send")["The recipient is suspended or was deleted"]
+	c, ok := specCases(t, "send")["The recipient's inbox is unavailable"]
 	if !ok {
-		t.Fatal("spec/mash.json no longer has the send case \"The recipient is suspended\"")
+		t.Fatal("spec/mash.json no longer has the unavailable inbox case")
 	}
 	w := tlsWorld(t, "a", "b")
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)

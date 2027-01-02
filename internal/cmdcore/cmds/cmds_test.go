@@ -159,7 +159,7 @@ func TestSendFailures(t *testing.T) {
 		want string
 	}{
 		{"no such endpoint", fmt.Errorf("lookup: %w", cmds.ErrNoSuchEndpoint), "error: no endpoint acme.demo.alise\nhint: mash who\n"},
-		{"recipient suspended", fmt.Errorf("send: %w", cmds.ErrRecipientSuspended), "error: acme.demo.alise is suspended or was deleted; nothing was sent\nhint: mash who\n"},
+		{"recipient suspended", fmt.Errorf("send: %w", cmds.ErrRecipientSuspended), "error: the mailbox of acme.demo.alise takes no mail at the moment; nothing was sent\nhint: mash who\n"},
 		{"not signed in", &cmds.SignInError{Addr: "acme.demo.bob"}, "error: acme.demo.bob cannot sign in: the server refused its credentials\nhint: mash doctor\n"},
 		{"not signed in, no name", cmds.ErrNotSignedIn, "error: this endpoint cannot sign in: the server refused its credentials\nhint: mash doctor\n"},
 		{"other", errors.New("boom"), "error: boom\n"},
@@ -682,16 +682,16 @@ func specCommand(t *testing.T, name string) (map[string]any, map[string]any) {
 // sendCasesComparedInCmdMash are the send x-output cases that are the process's error cases (stderr, exit code). This package
 // cannot produce them; cmd/mash compares them, in the file named. An unlisted unhandled case still fails.
 var sendCasesComparedInCmdMash = map[string]string{
-	"An address in another form":                "cmd/mash/send_cmd_test.go",
-	"Nothing arrives on standard input":         "cmd/mash/prerun_errors_test.go",
-	"No such endpoint":                          "cmd/mash/send_cmd_test.go",
-	"The recipient is suspended or was deleted": "cmd/mash/spec_failures_test.go (TestSendToSuspendedMatchesSpec)",
-	"A deleted endpoint here":                   "cmd/mash/deleted_here_test.go (TestEverydayCommandsDeletedHereMatchSpec, reads the spec text)",
-	"No credentials here":                       "cmd/mash/spec_failures_test.go (TestMissingCredsMatchesSpec, reads the spec text)",
-	"Not signed in":                             "cmd/mash/frame_auth_test.go",
-	"mash send --help":                          "cmd/mash/help_cases_test.go (TestHelpCasesMatchSpec)",
-	"A send that signing refuses":               "internal/cmdcore/cmds/cmds_test.go (TestSigningRefusalMatchesSpec)",
-	"A reply that signing refuses":              "internal/cmdcore/cmds/cmds_test.go (TestSigningRefusalMatchesSpec)",
+	"An address in another form":           "cmd/mash/send_cmd_test.go",
+	"Nothing arrives on standard input":    "cmd/mash/prerun_errors_test.go",
+	"No such endpoint":                     "cmd/mash/send_cmd_test.go",
+	"The recipient's inbox is unavailable": "cmd/mash/spec_failures_test.go (TestSendToSuspendedMatchesSpec)",
+	"A deleted endpoint here":              "cmd/mash/deleted_here_test.go (TestEverydayCommandsDeletedHereMatchSpec, reads the spec text)",
+	"No credentials here":                  "cmd/mash/spec_failures_test.go (TestMissingCredsMatchesSpec, reads the spec text)",
+	"Not signed in":                        "cmd/mash/frame_auth_test.go",
+	"mash send --help":                     "cmd/mash/help_cases_test.go (TestHelpCasesMatchSpec)",
+	"A send that signing refuses":          "internal/cmdcore/cmds/cmds_test.go (TestSigningRefusalMatchesSpec)",
+	"A reply that signing refuses":         "internal/cmdcore/cmds/cmds_test.go (TestSigningRefusalMatchesSpec)",
 }
 
 // The descriptions, examples, tool description and objects are the specification's, word for word.
