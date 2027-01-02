@@ -781,7 +781,7 @@ func TestExecRunner(t *testing.T) {
 	}
 	in, w := io.Pipe()
 	defer func() { _ = w.Close() }()
-	if code, err := (execRunner{}).Run(context.Background(), Cmd{Argv: []string{"/bin/true"}, Stdin: in}); code != 0 || err != nil {
+	if code, err := (execRunner{}).Run(context.Background(), Cmd{Argv: []string{"/bin/sh", "-c", "exit 0"}, Stdin: in}); code != 0 || err != nil {
 		t.Errorf("input left open: %d %v", code, err)
 	}
 }
